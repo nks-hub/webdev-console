@@ -144,7 +144,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onActivated, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { Loading } from '@element-plus/icons-vue'
 import AttentionList from '../overview/AttentionList.vue'
 import StackTable from '../overview/StackTable.vue'
@@ -234,7 +234,7 @@ async function loadNodeProcessCount() {
 
 // Last backup age, recomputed from the timestamp as time passes instead of
 // frozen at the moment the page was first opened.
-const now = useNow({ interval: 30_000 })
+const now = useNow({ scheduler: cb => useIntervalFn(cb, 30_000) })
 const lastBackupAge = computed(() => {
   const at = lastBackup.value.createdAt
   if (at === null) return ''
