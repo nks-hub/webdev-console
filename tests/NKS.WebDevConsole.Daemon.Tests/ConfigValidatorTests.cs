@@ -36,7 +36,7 @@ public class ConfigValidatorTests
             x => x.Log(
                 LogLevel.Error,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, _) => v.ToString()!.Contains("Failed to validate")),
+                It.Is<It.IsAnyType>((v, _) => v != null && v.ToString()!.Contains("Failed to validate")),
                 It.IsAny<Exception>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once);
