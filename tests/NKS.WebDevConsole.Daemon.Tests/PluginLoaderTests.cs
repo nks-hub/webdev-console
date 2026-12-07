@@ -33,7 +33,7 @@ public class PluginLoaderTests
             x => x.Log(
                 LogLevel.Warning,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, _) => v.ToString()!.Contains("not found")),
+                It.Is<It.IsAnyType>((v, _) => v != null && v.ToString()!.Contains("not found")),
                 null,
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once);
