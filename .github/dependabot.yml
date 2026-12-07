@@ -16,6 +16,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: sunday
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      major:
+        patterns: ["*"]
+        update-types: [major]
     open-pull-requests-limit: 5
     # Keep future major action bumps manual. Artifact and cache actions
     # are coupled with CI packaging/smoke jobs, so they need a planned
@@ -32,6 +40,14 @@ updates:
     directory: /src/frontend
     schedule:
       interval: weekly
+      day: sunday
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      major:
+        patterns: ["*"]
+        update-types: [major]
     open-pull-requests-limit: 5
     # Ignore major-version bumps on the Electron + packaging stack —
     # those need coordinated code changes and should be manually
@@ -65,6 +81,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: sunday
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      major:
+        patterns: ["*"]
+        update-types: [major]
     open-pull-requests-limit: 5
     # coverlet 6→10 skips 4 majors; breaking API changes suspected.
     # Hold until we audit the migration path manually. Microsoft.NET.Test.Sdk
