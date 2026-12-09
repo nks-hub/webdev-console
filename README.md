@@ -5,11 +5,13 @@
 [![Latest Release](https://img.shields.io/github/v/release/nks-hub/webdev-console?label=release)](https://github.com/nks-hub/webdev-console/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-9.0-512BD4)](https://dotnet.microsoft.com/)
-[![Electron](https://img.shields.io/badge/Electron-34-47848F)](https://www.electronjs.org/)
+[![Electron](https://img.shields.io/badge/Electron-44-47848F)](https://www.electronjs.org/)
 [![Vue 3](https://img.shields.io/badge/Vue-3-42b883)](https://vuejs.org/)
 [![Cross-platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/nks-hub/webdev-console/releases)
 
 > Local development environment for **Windows, macOS, and Linux** that manages Apache, PHP, MySQL/MariaDB, SSL, mail catching, Redis, Node, Cloudflare tunnels and DNS for `.local` / `.test` domains. An alternative to MAMP PRO, XAMPP, WampServer and Laragon.
+
+![Overview page of NKS WebDev Console 0.5.6 with the Czech interface: running services with their ports and versions, and a stopped PostgreSQL service with its error](assets/screenshots/overview.webp)
 
 ## Features
 
@@ -74,17 +76,7 @@ Output lands in `src/frontend/release/`.
 
 ## Quick Start
 
-Start the daemon + Electron in development:
-
-```bash
-# Terminal 1 — daemon
-dotnet run --project src/daemon/NKS.WebDevConsole.Daemon
-
-# Terminal 2 — Electron with hot-reload
-cd src/frontend && npm run dev
-```
-
-On Windows, `run.cmd` from the repo root does both (supports `--no-build`, `--daemon-only`, `--frontend-only`).
+Download the installer for your system from [GitHub Releases](https://github.com/nks-hub/webdev-console/releases) (file names are listed under [Installation](#installation)) and start the app. On Windows it asks for administrator rights once, at launch.
 
 Create your first site (with the app running, see [CLI](#cli) for installing `wdc`):
 
@@ -225,7 +217,7 @@ webdev-console/
 │   │   ├── NKS.WebDevConsole.Core           # shared services + models
 │   │   ├── NKS.WebDevConsole.Cli            # `wdc` CLI (System.CommandLine)
 │   │   └── NKS.WebDevConsole.Plugin.SDK     # plugin contract
-│   └── frontend/                            # Electron 34 + Vue 3 + Element Plus + Tailwind v4
+│   └── frontend/                            # Electron 44 + Vue 3 + Element Plus + Tailwind v4
 ├── services/
 │   ├── catalog-api/                         # FastAPI sidecar (binary + version catalog)
 │   └── mcp-server/                          # TypeScript stdio MCP server (72 tools, Phase 8 audit log)
@@ -248,6 +240,20 @@ NKS WebDev Console ships as four co-operating public repositories:
 A single `v*` tag push to this repo triggers **Build & Release** (Win/macOS/Linux installers), **Publish Plugin SDK** (GitHub Packages NuGet), **Defender Submission** and **Release Security Scan** in parallel.
 
 ## Development
+
+### Run from source
+
+Start the daemon and the Electron frontend with hot reload:
+
+```bash
+# Terminal 1: daemon
+dotnet run --project src/daemon/NKS.WebDevConsole.Daemon
+
+# Terminal 2: Electron with hot reload
+cd src/frontend && npm run dev
+```
+
+On Windows, `run.cmd` from the repo root does both (supports `--no-build`, `--daemon-only`, `--frontend-only`).
 
 ### Tests
 
