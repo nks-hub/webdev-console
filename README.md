@@ -288,6 +288,7 @@ Contributions are welcome! For major changes, please open an issue first. Keep `
 
 - 📧 **Email:** dev@nks-hub.cz
 - 🐛 **Bug reports:** [GitHub Issues](https://github.com/nks-hub/webdev-console/issues)
+- ⭐ **Stars:** if you use NKS WebDev Console, a star on GitHub helps other people find it.
 
 ## License
 
