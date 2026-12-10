@@ -302,7 +302,7 @@ MIT License — see [LICENSE](LICENSE) for details.
 
 ## Star history
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nks-hub/webdev-console&type=Date)](https://www.star-history.com/#nks-hub/webdev-console&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=nks-hub/webdev-console&type=Date)](https://www.star-history.com/?repos=nks-hub%2Fwebdev-console&type=date)
 
 ---
 
