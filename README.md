@@ -296,11 +296,13 @@ Contributions are welcome! For major changes, please open an issue first. Keep `
 - 🐛 **Bug reports:** [GitHub Issues](https://github.com/nks-hub/webdev-console/issues)
 - ⭐ **Stars:** if you use NKS WebDev Console, a star on GitHub helps other people find it.
 
-[![GitHub stars](https://img.shields.io/github/stars/nks-hub/webdev-console?style=social)](https://github.com/nks-hub/webdev-console/stargazers)
-
 ## License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=nks-hub/webdev-console&type=Date)](https://www.star-history.com/#nks-hub/webdev-console&Date)
 
 ---
 
