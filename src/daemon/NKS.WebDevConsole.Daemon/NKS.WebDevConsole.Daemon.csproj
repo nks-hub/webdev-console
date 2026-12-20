@@ -12,12 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="CliWrap" Version="3.10.5" />
+    <PackageReference Include="CliWrap" Version="3.12.0" />
     <PackageReference Include="Dapper" Version="2.1.100" />
     <PackageReference Include="dbup-core" Version="6.1.1" />
     <PackageReference Include="dbup-sqlite" Version="6.0.4" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="9.0.23" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Native MySQL/MariaDB client for the database explorer.
          Replaces shell-out to mysql.exe for browse/paging/structure
          operations: streamed binary-safe row reads, parameterised
@@ -25,7 +25,7 @@
          for mysqldump-based import/export only. -->
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
     <PackageReference Include="NReco.Logging.File" Version="1.4.0" />
-    <PackageReference Include="Scriban" Version="7.6.1" />
+    <PackageReference Include="Scriban" Version="7.7.0" />
     <PackageReference Include="Sentry" Version="6.13.0" />
     <!-- ASP.NET Core integration: auto-captures HTTP request context,
          correlates exceptions with request path + method, adds SDK
@@ -36,7 +36,7 @@
          was doing just before the crash. -->
     <PackageReference Include="Sentry.Extensions.Logging" Version="6.13.0" />
     <PackageReference Include="SharpCompress" Version="1.0.0" />
-    <PackageReference Include="Tomlyn" Version="2.11.1" />
+    <PackageReference Include="Tomlyn" Version="2.11.6" />
   </ItemGroup>
 
   <PropertyGroup>
