@@ -38,7 +38,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, copyFileSync, rmSync, statSync, createWriteStream, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
@@ -132,6 +132,17 @@ function stagePluginBuild(fromDir, projectName) {
   return to
 }
 
+/** Windows has no `unzip`; its bundled bsdtar reads zip archives (GNU tar from Git does not). */
+function extractZip(zipPath, to) {
+  mkdirSync(to, { recursive: true })
+  if (process.platform === 'win32') {
+    const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    execFileSync(tar, ['-xf', zipPath, '-C', to])
+  } else {
+    execFileSync('unzip', ['-o', '-q', zipPath, '-d', to])
+  }
+}
+
 /** Staged plugin DLLs at the top level and one folder down: [{ name, dir }]. */
 function stagedPluginDlls() {
   const dirs = [destDir, ...readdirSync(destDir)
@@ -208,7 +219,7 @@ if (!sourceUsed && process.env.WDC_SKIP_PLUGIN_DOWNLOAD !== '1') {
       await downloadToFile(asset.browser_download_url, zipPath)
       const projectName = asset.name.replace(/\.zip$/, '')
       const extracted = join(extractRoot, projectName)
-      execSync(`unzip -o -q "${zipPath}" -d "${extracted}"`)
+      extractZip(zipPath, extracted)
       // Most release zips carry no plugin.json; take it from the plugins repo
       // at the release tag so the manifest matches the build.
       const manifestPath = join(extracted, 'plugin.json')
