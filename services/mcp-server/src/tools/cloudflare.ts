@@ -159,7 +159,7 @@ export function registerCloudflareTools(server: McpServer, opts: RegisterOptions
       description:
         'Update Cloudflare plugin settings. Pass any subset of fields — omitted fields keep ' +
         'current value. Empty strings are rejected to prevent accidental credential wipes. ' +
-        'cloudflaredPath, tunnelToken, apiToken and accountId need the operator to enable ' +
+        'cloudflaredPath, tunnelToken, tunnelId, tunnelName, apiToken and accountId need the operator to enable ' +
         '"Cloudflare credentials" in WDC → Settings → AI clients (MCP), plus an approved intent ' +
         '(wdc_request_confirmation, operation cloudflare_credentials, target "config"). ' +
         'Returns the new redacted config.',

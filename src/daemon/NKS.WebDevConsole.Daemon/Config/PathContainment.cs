@@ -11,7 +11,9 @@ public static class PathContainment
 {
     public static bool IsUnder(string root, string candidate)
     {
-        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        // A drive root keeps its separator.
+        if (!Path.EndsInDirectorySeparator(rootFull)) rootFull += Path.DirectorySeparatorChar;
         var candidateFull = Path.GetFullPath(candidate);
         var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase

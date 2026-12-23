@@ -87,6 +87,21 @@ public interface IMcpSessionGrantsRepository
         CancellationToken ct);
 
     /// <summary>
+    /// Same, for an intent bound to <paramref name="host"/>: the grant's
+    /// <see cref="McpSessionGrantRow.HostPattern"/> must be '*' or that host. The
+    /// overload without a host finds only grants for any host.
+    /// </summary>
+    Task<McpSessionGrantRow?> FindMatchingActiveAsync(
+        string? sessionId,
+        string? instanceId,
+        string? apiKeyId,
+        string kind,
+        string target,
+        string host,
+        CancellationToken ct) =>
+        FindMatchingActiveAsync(sessionId, instanceId, apiKeyId, kind, target, ct);
+
+    /// <summary>
     /// Phase 7.5+++ — bump <c>match_count</c> and <c>last_matched_at</c>
     /// for the given grant id. Called by <c>DeployIntentValidator</c>
     /// when a <see cref="FindMatchingActiveAsync"/> hit auto-confirms an
@@ -119,4 +134,8 @@ public sealed record McpSessionGrantRow(
     int MatchCount = 0,
     string? LastMatchedAt = null,
     // Phase 7.5+++ — rate limit (0 = no cooldown, current behavior).
-    int MinCooldownSeconds = 0);
+    int MinCooldownSeconds = 0)
+{
+    /// <summary>'*' for any host, otherwise the one host the grant covers (a deploy target, for example).</summary>
+    public string HostPattern { get; init; } = "*";
+}

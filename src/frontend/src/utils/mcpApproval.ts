@@ -5,6 +5,7 @@ import { mcpKindLabel } from './mcpKindLabel'
 
 /** What the banner, the toast and the Requests page know about an AI request. */
 export interface McpApprovalItem {
+  intentId?: string
   kind?: string | null
   kindLabel?: string | null
   kindDanger?: string | null
@@ -27,6 +28,68 @@ export function mcpTargetLabel(item: McpApprovalItem): string {
 }
 
 /**
+ * True when a rule made from this request covers what the operator saw and
+ * nothing more. The daemon reads '*' in a target as a wildcard.
+ */
+export function canBecomeRule(item: McpApprovalItem): boolean {
+  return !!item.kind && !!item.domain && !item.domain.includes('*')
+    && (isMcpTargetMarker(item.host) || !item.host!.includes('*'))
+}
+
+/** Host a rule from this request is limited to; '*' when the operation has no real host. */
+export function ruleHost(item: McpApprovalItem): string {
+  return isMcpTargetMarker(item.host) ? '*' : item.host!
+}
+
+// The request whose confirmation dialog is open, and how to end the wait for it.
+let openRequest: { intentId: string; cancel: () => void } | null = null
+
+/** Closes the confirmation of a request that has ended (expired, rejected, settled elsewhere). */
+export function closeMcpApproval(intentId: string): void {
+  if (openRequest?.intentId !== intentId) return
+  openRequest.cancel()
+  ElMessageBox.close()
+}
+
+/** Shows the dialog; anything not known to be reversible needs `expected` typed in. */
+async function ask(item: McpApprovalItem, lines: string[], titles: { plain: string; irreversible: string }, button: string): Promise<boolean> {
+  const t = i18n.global.t
+  const message = (rows: string[]) => h('div', { class: 'mcp-approval-message' }, rows.map((r) => h('p', r)))
+  const cancelButtonText = t('common.cancel')
+  const cancelled = new Promise<never>((_, reject) => {
+    openRequest = item.intentId ? { intentId: item.intentId, cancel: () => reject(new Error('settled')) } : null
+  })
+  try {
+    if (item.kindDanger !== 'reversible') {
+      const expected = isMcpTargetMarker(item.domain) ? t('mcpApproval.word') : item.domain!
+      await Promise.race([cancelled, ElMessageBox.prompt(message([...lines, t('mcpApproval.typeToConfirm', { expected })]), titles.irreversible, {
+        type: 'warning',
+        confirmButtonText: button,
+        cancelButtonText,
+        inputValidator: (value: string) => value.trim() === expected || t('mcpApproval.mismatch', { expected }),
+      })])
+    } else {
+      await Promise.race([cancelled, ElMessageBox.confirm(message(lines), titles.plain, { type: 'info', confirmButtonText: button, cancelButtonText })])
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    openRequest = null
+  }
+}
+
+/**
+ * Asks the operator to confirm a rule that approves `item` from now on
+ * without asking; `rule` says what it covers and for whom.
+ */
+export function confirmMcpRule(item: McpApprovalItem, rule: string): Promise<boolean> {
+  const t = i18n.global.t
+  const title = t('mcpApproval.ruleTitle')
+  return ask(item, [rule], { plain: title, irreversible: title }, t('mcpApproval.ruleCreate'))
+}
+
+/**
  * Asks the operator to approve one AI request. Anything not known to be
  * reversible needs the target typed in (or a confirmation word when there
  * is no target), so neither Enter nor a stray click can approve it.
@@ -44,25 +107,5 @@ export async function confirmMcpApproval(item: McpApprovalItem, extra = ''): Pro
     item.prompt ? t('mcpApproval.aiSays', { prompt: item.prompt }) : t('mcpApproval.aiSaysNothing'),
   ]
   if (extra) lines.push(extra)
-  const message = (rows: string[]) => h('div', { class: 'mcp-approval-message' }, rows.map((r) => h('p', r)))
-  try {
-    if (item.kindDanger !== 'reversible') {
-      const expected = isMcpTargetMarker(item.domain) ? t('mcpApproval.word') : item.domain!
-      await ElMessageBox.prompt(message([...lines, t('mcpApproval.typeToConfirm', { expected })]), t('mcpApproval.titleIrreversible'), {
-        type: 'warning',
-        confirmButtonText: t('mcpApproval.approve'),
-        cancelButtonText: t('common.cancel'),
-        inputValidator: (value: string) => value.trim() === expected || t('mcpApproval.mismatch', { expected }),
-      })
-    } else {
-      await ElMessageBox.confirm(message(lines), t('mcpApproval.title'), {
-        type: 'info',
-        confirmButtonText: t('mcpApproval.approve'),
-        cancelButtonText: t('common.cancel'),
-      })
-    }
-    return true
-  } catch {
-    return false
-  }
+  return ask(item, lines, { plain: t('mcpApproval.title'), irreversible: t('mcpApproval.titleIrreversible') }, t('mcpApproval.approve'))
 }

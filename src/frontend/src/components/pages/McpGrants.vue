@@ -182,6 +182,7 @@
       <el-table-column prop="targetPattern" :label="t('mcpGrants.col.target')" min-width="160">
         <template #default="{ row }">
           <code class="mono">{{ row.targetPattern }}</code>
+          <div v-if="ruleHasHost(row)" class="muted">{{ t('mcpGrants.onHost', { host: row.hostPattern }) }}</div>
         </template>
       </el-table-column>
       <el-table-column prop="grantedAt" :label="t('mcpGrants.col.grantedAt')" min-width="170">
@@ -291,6 +292,9 @@
           <el-input v-model="testMatchForm.target"
             :placeholder="t('mcpGrants.testMatch.targetPlaceholder')" />
         </el-form-item>
+        <el-form-item :label="t('mcpGrants.dialog.host')">
+          <el-input v-model="testMatchForm.host" :placeholder="t('mcpGrants.testMatch.hostPlaceholder')" clearable />
+        </el-form-item>
       </el-form>
 
       <div v-if="testMatchResult !== null" class="test-match-result"
@@ -300,7 +304,7 @@
           <div class="muted" style="margin-top: var(--wdc-space-1); font-size: 12px">
             <div>{{ t('mcpGrants.testMatch.resultId') }} <code class="mono">{{ testMatchResult.grant?.id }}</code></div>
             <div>{{ t('mcpGrants.col.scope') }}: {{ scopeLabel(testMatchResult.grant?.scopeType ?? '') }}<code v-if="testMatchResult.grant?.scopeValue" class="mono"> = {{ testMatchResult.grant.scopeValue }}</code></div>
-            <div>{{ t('mcpGrants.col.kind') }}: <code class="mono">{{ testMatchResult.grant?.kindPattern }}</code> · {{ t('mcpGrants.col.target') }}: <code class="mono">{{ testMatchResult.grant?.targetPattern }}</code></div>
+            <div>{{ t('mcpGrants.col.kind') }}: <code class="mono">{{ testMatchResult.grant?.kindPattern }}</code> · {{ t('mcpGrants.col.target') }}: <code class="mono">{{ testMatchResult.grant?.targetPattern }}</code><template v-if="testMatchResult.grant && ruleHasHost(testMatchResult.grant)"> · {{ t('mcpGrants.onHost', { host: testMatchResult.grant.hostPattern }) }}</template></div>
             <div>{{ t('mcpGrants.testMatch.previousMatches', { n: testMatchResult.grant?.matchCount ?? 0 }) }}</div>
           </div>
         </template>
@@ -356,6 +360,10 @@
           <el-input v-model="form.targetPattern"
             :placeholder="t('mcpGrants.dialog.targetPatternPlaceholder')" />
           <div class="hint">{{ t('mcpGrants.dialog.targetHint') }}</div>
+        </el-form-item>
+        <el-form-item :label="t('mcpGrants.dialog.host')">
+          <el-input v-model="form.hostPattern" />
+          <div class="hint">{{ t('mcpGrants.dialog.hostHint') }}</div>
         </el-form-item>
         <el-form-item :label="t('mcpGrants.dialog.expiry')">
           <el-radio-group v-model="form.expiryMode">
@@ -532,7 +540,7 @@ const testingMatch = ref(false)
 const testMatchResult = ref<McpGrantTestMatchResult | null>(null)
 const testMatchForm = ref({
   sessionId: '', instanceId: '', apiKeyId: '',
-  kind: 'deploy', target: 'blog.loc',
+  kind: 'deploy', target: 'blog.loc', host: '',
 })
 
 async function onRunTestMatch(): Promise<void> {
@@ -545,6 +553,7 @@ async function onRunTestMatch(): Promise<void> {
       apiKeyId:   testMatchForm.value.apiKeyId.trim() || null,
       kind:       testMatchForm.value.kind.trim(),
       target:     testMatchForm.value.target.trim(),
+      host:       testMatchForm.value.host.trim() || null,
     })
   } catch (e) {
     ElMessage.error((e as Error).message)
@@ -737,6 +746,7 @@ const form = ref<{
   scopeValue: string
   kindPattern: string
   targetPattern: string
+  hostPattern: string
   expiryMode: 'permanent' | '30m' | '2h' | '24h'
   note: string
   minCooldownSeconds: number
@@ -745,10 +755,16 @@ const form = ref<{
   scopeValue: '',
   kindPattern: '*',
   targetPattern: '*',
+  hostPattern: '*',
   expiryMode: '30m',
   note: '',
   minCooldownSeconds: 0,
 })
+
+/** Whether the rule covers one host only. */
+function ruleHasHost(rule: { hostPattern?: string }): boolean {
+  return !!rule.hostPattern && rule.hostPattern !== '*'
+}
 
 const scopeValuePlaceholder = computed(() => {
   switch (form.value.scopeType) {
@@ -961,6 +977,7 @@ async function submitCreate(): Promise<void> {
       scopeValue: form.value.scopeType === 'always' ? null : form.value.scopeValue.trim(),
       kindPattern: form.value.kindPattern.trim(),
       targetPattern: form.value.targetPattern.trim(),
+      hostPattern: form.value.hostPattern.trim() || '*',
       expiresAt,
       grantedBy: 'gui-admin',
       note: form.value.note || undefined,

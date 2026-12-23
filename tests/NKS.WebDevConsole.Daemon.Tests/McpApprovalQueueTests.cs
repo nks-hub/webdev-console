@@ -41,11 +41,12 @@ public sealed class McpApprovalQueueTests : IDisposable
         }
     }
 
-    private Task<string> AddAlwaysGrant(string kind, string target) =>
+    private Task<string> AddAlwaysGrant(string kind, string target, string host = "*") =>
         _grants.InsertAsync(new McpSessionGrantRow(
             Id: null, ScopeType: "always", ScopeValue: null,
             KindPattern: kind, TargetPattern: target,
-            GrantedAt: "", ExpiresAt: null, GrantedBy: "test", RevokedAt: null, Note: null),
+            GrantedAt: "", ExpiresAt: null, GrantedBy: "test", RevokedAt: null, Note: null)
+            { HostPattern = host },
             CancellationToken.None);
 
     private Task<McpSessionGrantRow?> Find(string kind, string target) =>
@@ -138,8 +139,20 @@ public sealed class McpApprovalQueueTests : IDisposable
     public async Task SuggestedPair_IsCoveredOnlyByAGrantTheValidatorApplies(
         string grantKind, string grantTarget, string kind, string target, bool covered)
     {
-        Assert.False(await McpEndpoints.IsCoveredForEveryClientAsync(_grants, kind, target, CancellationToken.None));
+        Assert.False(await McpEndpoints.IsCoveredAsync(_grants, null, kind, target, "*db*", CancellationToken.None));
         await AddAlwaysGrant(grantKind, grantTarget);
-        Assert.Equal(covered, await McpEndpoints.IsCoveredForEveryClientAsync(_grants, kind, target, CancellationToken.None));
+        Assert.Equal(covered, await McpEndpoints.IsCoveredAsync(_grants, null, kind, target, "*db*", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task GrantForOneHost_DoesNotCoverAnotherHost()
+    {
+        await AddAlwaysGrant("deploy", "shop.loc", "staging");
+
+        Assert.NotNull(await _grants.FindMatchingActiveAsync(null, null, null, "deploy", "shop.loc", "Staging", CancellationToken.None));
+        Assert.Null(await _grants.FindMatchingActiveAsync(null, null, null, "deploy", "shop.loc", "production", CancellationToken.None));
+        // Asked without a host, only a grant for any host answers.
+        Assert.Null(await Find("deploy", "shop.loc"));
+        Assert.Equal("staging", Assert.Single(await _grants.ListActiveAsync(CancellationToken.None)).HostPattern);
     }
 }

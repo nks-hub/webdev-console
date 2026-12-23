@@ -54,7 +54,7 @@ export function registerSettingsTools(server: McpServer, opts: RegisterOptions):
         'Update one or more daemon settings atomically (single SQLite transaction). ' +
         'Pass a partial dict — keys not in the body are untouched. mcp.* keys are never ' +
         'writable by an AI client. deploy.*, daemon.*, plugins.*, sync.*, paths.*, telemetry.* ' +
-        'and backup.dir need the operator to enable "Operator settings" in WDC → Settings → AI clients (MCP).\n\n' +
+        'and backup.* need the operator to enable "Operator settings" in WDC → Settings → AI clients (MCP).\n\n' +
         'Args:\n  settings: Map of "category.key" → string/number/boolean.',
       inputSchema: {
         settings: z

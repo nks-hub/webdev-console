@@ -1662,7 +1662,8 @@ record GrantCreateBody(
     string? ExpiresAt,
     string? GrantedBy,
     string? Note,
-    int? MinCooldownSeconds);
+    int? MinCooldownSeconds,
+    string? HostPattern = null);
 
 record ConfigValidateRequest(string ConfigPath, string? Content, string? ServiceId);
 record ServiceConfigWriteRequest(string Path, string? Content);

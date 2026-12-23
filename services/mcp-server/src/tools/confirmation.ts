@@ -29,6 +29,8 @@ export const CONFIRMABLE_OPERATIONS = {
   ssl_cert_delete: { kind: 'ssl_cert_delete', host: '*ssl*', describe: 'revoke the certificate of' },
   dns_record_delete: { kind: 'dns_record_delete', host: '*dns*', describe: 'delete a DNS record in zone' },
   binary_install: { kind: 'binary_install', host: '*binary*', describe: 'install binary' },
+  binary_uninstall: { kind: 'binary_uninstall', host: '*binary*', describe: 'uninstall binary' },
+  site_root: { kind: 'site_root', host: '*site*', describe: 'publish as a website the folder' },
   plugin_install: { kind: 'plugin_install', host: '*plugin*', describe: 'install plugin' },
   plugin_uninstall: { kind: 'plugin_uninstall', host: '*plugin*', describe: 'uninstall plugin' },
   backup_restore: { kind: 'backup_restore', host: '*backup*', describe: 'restore over the current state the backup' },
@@ -353,7 +355,8 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
       title: 'Ask the user to approve a destructive operation',
       description:
         'Destructive operations (dropping or changing databases, deleting sites, stopping services, ' +
-        'revoking certificates, deleting DNS records, installing binaries or plugins, restoring or deleting ' +
+        'revoking certificates, deleting DNS records, installing or uninstalling binaries and plugins, ' +
+        'publishing a new folder as a site, restoring or deleting ' +
         'backups, dropping MySQL accounts or resetting their passwords, creating MySQL accounts with admin ' +
         'privileges or a non-local host, resetting or changing the MySQL root password, importing SQL dumps, ' +
         'rewriting service config files, starting Node.js site processes) ' +
@@ -363,7 +366,7 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
         'An intentToken works once, for exactly this operation and target.\n\n' +
         'Args:\n  operation: One of ' + operations.join(', ') + '.\n' +
         '  target: What the operation acts on (database name, site domain, service id, zone id, ' +
-        'binary app, plugin id, MySQL account as userName@host for mysql_user_drop, mysql_user_password and ' +
+        'binary app, "app version" for binary_uninstall, full folder path for site_root, plugin id, MySQL account as userName@host for mysql_user_drop, mysql_user_password and ' +
         'mysql_user_admin, "config" or the ' +
         'tunnel id for cloudflare_credentials, site domain for node_process, service id for ' +
         'service_config_write, backup file name for backup_restore and backup_delete, restart/shutdown/reset/uninstall for ' +
@@ -378,7 +381,7 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
         'is still returned, with a warning.',
       inputSchema: {
         operation: z.enum(operations),
-        target: z.string().min(1).max(255),
+        target: z.string().min(1).max(1024),
         reason: z.string().min(1).max(500),
         ttlSeconds: z.number().int().min(60).max(3600).default(600),
         waitSeconds: WaitSecondsSchema,

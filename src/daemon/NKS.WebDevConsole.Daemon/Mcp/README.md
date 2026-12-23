@@ -94,12 +94,15 @@ auto-approved until the operator picks another profile.
 | 🎯 Manual            | none — opens Rules tab                                                | Build your own                        |
 
 Grant target patterns accept `*` as a wildcard (`*_dev`), matched
-case-insensitively.
+case-insensitively. `hostPattern` limits a grant to one deploy host; `*` (the
+default) covers every host.
 
 ### Suggested grants
 Yellow banner. Polls `/api/mcp/grants/suggested` (last 7 d, ≥ 3 manual
-approvals on identical kind+domain+host). Click "Auto-approve" to mint
-an `always` grant matching `kind × domain/*`.
+approvals on identical kind+domain+host, targets without a name left out).
+"Approve automatically…" asks first, then mints a permanent grant for that
+kind, domain and host, scoped to the AI client when all approvals came from
+one (`clientId`), otherwise to every client.
 
 ### Inline approve toast
 Element Plus `ElNotification` in `bottom-right`, 60 s duration, three

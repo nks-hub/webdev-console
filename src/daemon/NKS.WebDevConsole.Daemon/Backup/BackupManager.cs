@@ -810,6 +810,10 @@ public sealed class BackupManager
                 ? target.Intersect(Columns("live", table)).Where(c => table != "settings" || c != "id").ToList()
                 : [];
             if (shared.Count == 0) return;
+            // An older archive cannot say that a grant covers one host only; without
+            // that limit the grant would cover every host, so leave it out.
+            if (Columns("live", table).Contains("host_pattern") && !target.Contains("host_pattern"))
+                where += " AND host_pattern = '*'";
             var columns = string.Join(", ", shared.Select(c => $"\"{c}\""));
             db.Execute($"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM live.{table} WHERE {where}");
         }

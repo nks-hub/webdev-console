@@ -202,11 +202,16 @@ internal static class BinaryEndpoints
             }
         });
 
-        app.MapDelete("/api/binaries/{app}/{version}", (string app, string version, BinaryManager bm) =>
+        app.MapDelete("/api/binaries/{app}/{version}", async (
+            string app, string version, HttpContext ctx, BinaryManager bm,
+            NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator) =>
         {
             try
             {
                 BinaryManager.ValidateAppVersion(app, version);
+                if (await NKS.WebDevConsole.Daemon.Mcp.McpIntentGate.CheckAsync(
+                        ctx, intentValidator, "binary_uninstall", $"{app} {version}", "*binary*", ctx.RequestAborted) is { } denied)
+                    return denied;
                 bm.Uninstall(app, version);
                 return Results.NoContent();
             }

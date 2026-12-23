@@ -43,8 +43,7 @@ public static class McpTokenPolicy
     public static bool IsOperatorSetting(string key)
     {
         var k = key.Trim().ToLowerInvariant();
-        return McpCapabilities.OperatorSettingKeys.Contains(k)
-               || McpCapabilities.OperatorSettingPrefixes.Any(p => k.StartsWith(p, StringComparison.Ordinal));
+        return McpCapabilities.OperatorSettingPrefixes.Any(p => k.StartsWith(p, StringComparison.Ordinal));
     }
 
     /// <summary>Routes the MCP token can never call, whatever the capabilities say.</summary>
@@ -126,19 +125,24 @@ public static class McpTokenPolicy
                        ?? new JsonSerializerOptions(JsonSerializerDefaults.Web);
             currentSite = domain => sites.Get(domain) is { } site ? JsonSerializer.SerializeToElement(site, json) : null;
         }
-        return EvaluateAsync(ctx, isEnabled, ctx.RequestServices.GetService<IDeployIntentValidator>(), currentSite);
+        return EvaluateAsync(ctx, isEnabled, ctx.RequestServices.GetService<IDeployIntentValidator>(), currentSite,
+            sites?.Sites.Values.Select(s => s.DocumentRoot).ToList());
     }
+
+    private static readonly Lazy<McpSiteFolderGuard> MachineFolders = new(McpSiteFolderGuard.ForThisMachine);
 
     /// <summary>
     /// Returns why the request is refused, or null when it may proceed.
     /// <paramref name="currentSite"/> gives the current config of a site as
     /// JSON (null when there is none): a PUT /api/sites/{domain} body carries
     /// the whole config, and only the fields it changes are judged. Without
-    /// it every field in the body counts as a change.
+    /// it every field in the body counts as a change. <paramref name="siteRoots"/>
+    /// are the document roots of the existing sites (see <see cref="McpSiteFolderGuard"/>).
     /// </summary>
     public static async Task<McpDenial?> EvaluateAsync(
         HttpContext ctx, Func<string, bool> isEnabled, IDeployIntentValidator? intentValidator,
-        Func<string, JsonElement?>? currentSite = null)
+        Func<string, JsonElement?>? currentSite = null, IReadOnlyList<string>? siteRoots = null,
+        McpSiteFolderGuard? siteFolders = null)
     {
         var method = NormalizedMethod(ctx.Request.Method);
         // The router has already run (WebApplication adds UseRouting ahead of
@@ -218,11 +222,23 @@ public static class McpTokenPolicy
                 .ToArray();
             if (extra.Length > 0 && !isEnabled(McpCapabilities.SiteAdvancedFields))
                 return CapabilityDisabled(McpCapabilities.Get(McpCapabilities.SiteAdvancedFields), "site fields: " + string.Join(", ", extra));
+            if (setsStartCommand && !isEnabled(McpCapabilities.NodeProcess))
+                return CapabilityDisabled(McpCapabilities.Get(McpCapabilities.NodeProcess), "nodeStartCommand runs a shell command");
+            var folders = body.Where(p => p.Name.Equals("documentRoot", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (folders.Count > 1)
+                return Forbidden("documentRoot is given more than once");
+            // An empty or non-string folder is refused by the endpoint.
+            var folder = folders is [{ Text: { } text }] && !string.IsNullOrWhiteSpace(text)
+                ? (siteFolders ?? MachineFolders.Value).Check(text, siteRoots ?? [])
+                : null;
+            if (folder?.Refusal is { } refusal)
+                return Forbidden($"documentRoot: {refusal}");
+            if (folder is { NeedsApproval: true }
+                && await IntentGateAsync(ctx, intentValidator, null, McpSiteFolderGuard.IntentKind, folder.RealPath, McpSiteFolderGuard.IntentHost, body) is { } notApproved)
+                return notApproved;
             if (setsStartCommand)
             {
                 var node = McpCapabilities.Get(McpCapabilities.NodeProcess);
-                if (!isEnabled(node.Id))
-                    return CapabilityDisabled(node, "nodeStartCommand runs a shell command");
                 var fields = node.BodyFields.First(f => (f.Method.ToUpperInvariant(), CanonicalPattern(f.Pattern)) == key);
                 if (await IntentGateAsync(ctx, intentValidator, node, fields.IntentKind!, fields.IntentTarget!, McpCapabilities.IntentHost, body) is { } denied)
                     return denied;
@@ -302,7 +318,7 @@ public static class McpTokenPolicy
     private static async Task<McpDenial?> IntentGateAsync(
         HttpContext ctx,
         IDeployIntentValidator? validator,
-        McpCapability capability,
+        McpCapability? capability,
         string kind,
         string targetTemplate,
         string host,
@@ -315,16 +331,27 @@ public static class McpTokenPolicy
             return new(StatusCodes.Status403Forbidden, new
             {
                 error = "intent_rejected", reason = "validator_unavailable", detail = (string?)null,
-                capability = capability.Id, intentKind = kind, intentDomain = domain, intentHost = host, hint,
+                capability = capability?.Id, intentKind = kind, intentDomain = domain, intentHost = host, hint,
             });
 
-        var token = ctx.Request.Headers["X-Intent-Token"].FirstOrDefault() ?? "";
-        var verdict = await validator.ValidateAndConsumeAsync(token, kind, domain, host, allowUnconfirmed: false, ctx.RequestAborted);
-        if (verdict.Ok) return null;
+        // One request can need two approvals (a new site with a start command in a
+        // new folder), so the header may list several tokens. A token of another
+        // kind is refused before it is used up.
+        var tokens = (ctx.Request.Headers["X-Intent-Token"].FirstOrDefault() ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Take(2).DefaultIfEmpty("");
+        IntentValidationResult? denied = null;
+        foreach (var token in tokens)
+        {
+            var result = await validator.ValidateAndConsumeAsync(token, kind, domain, host, allowUnconfirmed: false, ctx.RequestAborted);
+            if (result.Ok) return null;
+            if (denied is null || denied.Reason == "kind_mismatch") denied = result;
+        }
+        var verdict = denied!;
         return new(verdict.Reason == "pending_confirmation" ? 425 : StatusCodes.Status403Forbidden, new
         {
             error = "intent_rejected", reason = verdict.Reason, detail = verdict.Detail,
-            capability = capability.Id, intentKind = kind, intentDomain = domain, intentHost = host, hint,
+            capability = capability?.Id, intentKind = kind, intentDomain = domain, intentHost = host, hint,
         });
     }
 

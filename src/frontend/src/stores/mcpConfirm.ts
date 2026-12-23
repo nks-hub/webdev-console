@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { confirmIntent, fetchPendingIntents, revokeIntent, type IntentInventoryEntry } from '../api/daemon'
+import { closeMcpApproval } from '../utils/mcpApproval'
 
 /**
  * Pinia store for MCP destructive-operation confirmation banners (Phase 5.5
@@ -220,6 +221,8 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
   }
 
   function remove(intentId: string): void {
+    // Confirming a request that has ended would do nothing.
+    closeMcpApproval(intentId)
     if (!pending.value.has(intentId)) return
     const next = new Map(pending.value)
     next.delete(intentId)

@@ -435,12 +435,13 @@
     },
     "suggested": {
       "title": "{n} suggested rule | {n} suggested rules",
-      "hint": "You approved these actions by hand again and again over the last 7 days. \"Approve automatically\" creates a rule for every AI client.",
+      "hint": "You approved these actions by hand again and again over the last 7 days. A rule approves them without asking.",
       "occurrences": "approved by hand {n}×",
-      "autoApprove": "Approve automatically",
+      "autoApprove": "Approve automatically…",
       "created": "Rule created: {kind} – {domain}",
       "failed": "Could not create the rule: {error}",
-      "dismiss": "Hide suggestions"
+      "dismiss": "Hide suggestions",
+      "rule": "This creates a permanent rule: approve \"{kind}\" on {target} without asking, {who}. Remove it under Rules."
     },
     "off": {
       "title": "MCP is off",
@@ -655,7 +656,10 @@
       "backup_delete": "Delete a WDC backup",
       "mysql_user_admin": "Create or grant a MySQL account with admin privileges or a non-local host",
       "mysql_user_password": "Reset a MySQL user account's password",
-      "backup_restore": "Restore a WDC backup over the current state"
+      "backup_restore": "Restore a WDC backup over the current state",
+      "binary_uninstall": "Uninstall a binary (PHP, MySQL, …)",
+      "site_root": "Publish a folder as a website",
+      "deploy_group": "Deploy a new release to several hosts"
     },
     "empty": "The daemon returned no actions yet.",
     "col": {
@@ -3317,7 +3321,9 @@
       "noKnownValues": "WDC has not seen any yet; you can type one.",
       "targetHint": "The target is a site domain, a database name or a service ID. * means anything, *_dev everything ending in _dev.",
       "expiry2h": "2 hours",
-      "anyKindHint": "Does not cover the actions of the groups in Settings → AI clients (MCP); a rule has to name them."
+      "anyKindHint": "Does not cover the actions of the groups in Settings → AI clients (MCP); a rule has to name them.",
+      "host": "Host",
+      "hostHint": "For deploys: the host the rule covers, for example staging. * means every host."
     },
     "confirmRevoke": {
       "title": "Revoke the rule?",
@@ -3357,7 +3363,8 @@
       "resultNoMatch": "No rule matches",
       "resultNoMatchHint": "The AI would have to ask and the request would wait for your approval. Check who the rule applies to, the action and the target.",
       "previousMatches": "The rule has approved {n}× so far.",
-      "resultId": "Rule ID:"
+      "resultId": "Rule ID:",
+      "hostPlaceholder": "staging, production (deploys only)"
     },
     "bulk": {
       "selected": "Selected: {n}",
@@ -3380,7 +3387,8 @@
       "apiKeyHint": "Only for the client with this name, for example client:claude-code. The MCP server reports the name itself; it is not authentication.",
       "sessionHint": "Only for one run of the MCP server. Stops applying when the AI client restarts.",
       "instanceHint": "For MCP servers with this installation ID (file ~/.wdc/mcp-instance-id)."
-    }
+    },
+    "onHost": "host {host}"
   },
   "mcp": {
     "toast": {
@@ -3866,7 +3874,7 @@
     "groups": {
       "settings_operator": {
         "title": "Operator settings",
-        "description": "Change deploy, daemon, plugin, sync, path and telemetry settings and the backup folder."
+        "description": "Change deploy, daemon, plugin, sync, path, telemetry and backup settings."
       },
       "service_config": {
         "title": "Service configuration",
@@ -3886,7 +3894,7 @@
       },
       "cloudflare_credentials": {
         "title": "Cloudflare credentials",
-        "description": "Set the cloudflared path, tunnel and API tokens, the account and tunnel routing. Each change needs your approval."
+        "description": "Set the cloudflared path, tunnel and API tokens, the account, the tunnel and its routing. Each change needs your approval."
       },
       "plugin_install": {
         "title": "Plugin installation",
@@ -4184,7 +4192,9 @@
     "typeToConfirm": "To approve, type {expected}.",
     "word": "APPROVE",
     "mismatch": "Type exactly {expected}.",
-    "approve": "Approve"
+    "approve": "Approve",
+    "ruleTitle": "Create a rule that approves without asking?",
+    "ruleCreate": "Create rule"
   },
   "sslSiteTab": {
     "hint": "Local certificates via mkcert",

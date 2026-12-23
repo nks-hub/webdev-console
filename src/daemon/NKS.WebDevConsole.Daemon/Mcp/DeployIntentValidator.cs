@@ -186,7 +186,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
             string? matchedGrantId = null;
             if (!allowUnconfirmed)
             {
-                var (grant, alwaysConfirm) = await FindAutoApprovingGrantAsync(row.Kind, row.Domain, ct);
+                var (grant, alwaysConfirm) = await FindAutoApprovingGrantAsync(row.Kind, row.Domain, row.Host, ct);
                 if (grant is null)
                     // Phase 7.5+++ — when the always-confirm override forced the
                     // skip (rather than no-grant-found), tag the deny with
@@ -257,7 +257,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
             return IntentAutoApproval.Unavailable("expired");
         if (!string.IsNullOrEmpty(row.ConfirmedAt)) return IntentAutoApproval.WasConfirmed();
 
-        var (grant, alwaysConfirm) = await FindAutoApprovingGrantAsync(row.Kind, row.Domain, ct);
+        var (grant, alwaysConfirm) = await FindAutoApprovingGrantAsync(row.Kind, row.Domain, row.Host, ct);
         if (grant is null) return IntentAutoApproval.NeedsOperator(alwaysConfirm);
 
         var grantId = string.IsNullOrEmpty(grant.Id) ? null : grant.Id;
@@ -294,7 +294,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
     /// </para>
     /// </summary>
     private async Task<(McpSessionGrantRow? Grant, bool AlwaysConfirm)> FindAutoApprovingGrantAsync(
-        string kind, string domain, CancellationToken ct)
+        string kind, string domain, string host, CancellationToken ct)
     {
         // Phase 7.5+++ — always-confirm override. When the operator
         // marks a kind as always-confirm via Settings, skip grant
@@ -314,6 +314,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
             McpCallerContext.ApiKeyId,
             kind,
             domain,
+            host,
             ct);
         // A catch-all grant (e.g. the onboarding Full Trust preset) predates the
         // capability groups; it must not silently approve their operator kinds.

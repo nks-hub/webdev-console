@@ -240,6 +240,8 @@ public sealed class LocalDeployBackend
             await PhaseAsync(deployId, "Building", $"Validating source {sourcePath}");
             if (!Directory.Exists(sourcePath))
                 throw new DirectoryNotFoundException($"Source path does not exist: {sourcePath}");
+            if (sharedDirs.Concat(sharedFiles).FirstOrDefault(LeavesRelease) is { } outside)
+                throw new InvalidOperationException($"Shared path '{outside}' must lie inside the release.");
 
             var tree = new ReleaseTree(targetPath);
             targetLock = await tree.LockAsync(TimeSpan.FromSeconds(Math.Max(1, options.LockTimeoutSeconds)), deployCt);
@@ -781,6 +783,13 @@ public sealed class LocalDeployBackend
         Array.Exists(SkipDirs, s => string.Equals(s, name, StringComparison.OrdinalIgnoreCase))
         || ((name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase))
             && Directory.EnumerateFiles(parent, "*.??proj").Any());
+
+    /// <summary>True for a shared path that is not strictly below the release folder (<c>../other</c>, <c>.</c>).</summary>
+    private static bool LeavesRelease(string relPath)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "release");
+        return !Config.PathContainment.IsUnder(root, Path.Combine(root, relPath.TrimStart('/', '\\')));
+    }
 
     /// <summary>
     /// Replaces a release-side directory with a link into shared/. The first deploy that has the

@@ -33,16 +33,37 @@ public static class McpEndpoints
             .GetBool("mcp", "enabled", defaultValue: false);
 
     /// <summary>
-    /// True when an active grant for every AI client (scope 'always')
-    /// auto-approves <paramref name="kind"/> on <paramref name="target"/>,
-    /// by the validator's rule: a '*' kind grant never covers a capability kind.
+    /// True when an active grant auto-approves <paramref name="kind"/> on
+    /// <paramref name="target"/> and <paramref name="host"/> for
+    /// <paramref name="clientId"/> (null: for every AI client), by the
+    /// validator's rule: a '*' kind grant never covers a capability kind.
     /// </summary>
-    internal static async Task<bool> IsCoveredForEveryClientAsync(
-        NKS.WebDevConsole.Core.Interfaces.IMcpSessionGrantsRepository grants, string kind, string target, CancellationToken ct)
+    internal static async Task<bool> IsCoveredAsync(
+        NKS.WebDevConsole.Core.Interfaces.IMcpSessionGrantsRepository grants,
+        string? clientId, string kind, string target, string host, CancellationToken ct)
     {
-        var grant = await grants.FindMatchingActiveAsync(null, null, null, kind, target, ct);
+        var grant = await grants.FindMatchingActiveAsync(null, null, clientId, kind, target, host, ct);
         return grant is not null && !(grant.KindPattern == "*" && McpCapabilities.CapabilityIntentKinds.Contains(kind));
     }
+
+    /// <summary>
+    /// Why an intent can no longer be approved, or null while it can:
+    /// 409 <c>already_used</c> (used or rejected), 410 <c>expired</c>.
+    /// </summary>
+    private static IResult? SettledIntent(string intentId, string? usedAt, string expiresAt)
+    {
+        if (!string.IsNullOrEmpty(usedAt)) return UnavailableIntent(intentId, "already_used");
+        return DateTimeOffset.TryParse(expiresAt, out var exp) && exp < DateTimeOffset.UtcNow
+            ? UnavailableIntent(intentId, "expired")
+            : null;
+    }
+
+    private static IResult UnavailableIntent(string intentId, string reason) => reason switch
+    {
+        "not_found" => Results.NotFound(new { error = "intent_not_found", intentId }),
+        "expired" => Results.Json(new { error = "expired", intentId }, statusCode: StatusCodes.Status410Gone),
+        _ => Results.Conflict(new { error = reason, intentId }),
+    };
 
     /// <summary>Body of GET /api/mcp/capabilities (contract in MapMcpEndpoints).</summary>
     internal static object CapabilitiesResponse(Func<string, bool> isEnabled) => new
@@ -233,6 +254,10 @@ public static class McpEndpoints
                     matchedGrantId = autoApproval.MatchedGrantId,
                 });
             }
+            // Nobody can approve a used, rejected or expired intent any more: say so
+            // instead of raising its banner again.
+            if (autoApproval.Reason is { } reason) return UnavailableIntent(intentId!, reason);
+
             // Phase 6.14b — include expiresAt + kind so the GUI banner can show a
             // live countdown and surface what verb is about to fire. Best-effort
             // lookup; if the row vanished (intent never persisted, race with
@@ -345,16 +370,15 @@ public static class McpEndpoints
             }
             using var conn = db.CreateConnection();
             await conn.OpenAsync();
-            // Pre-check existence so we can distinguish 404 from 409 cleanly —
-            // SQLite's UPDATE rowcount alone collapses both into 0.
-            var exists = await Dapper.SqlMapper.QuerySingleOrDefaultAsync<int?>(conn,
-                "SELECT 1 FROM deploy_intents WHERE id = @Id",
+            var row = await Dapper.SqlMapper.QuerySingleOrDefaultAsync<dynamic>(conn,
+                "SELECT used_at, expires_at FROM deploy_intents WHERE id = @Id",
                 new { Id = intentId });
-            if (exists is null) return Results.NotFound(new { error = "intent_not_found", intentId });
+            if (row is null) return Results.NotFound(new { error = "intent_not_found", intentId });
+            if (SettledIntent(intentId, (string?)row.used_at, (string)row.expires_at) is { } settled) return settled;
 
             var now = DateTimeOffset.UtcNow.ToString("o");
             var rows = await Dapper.SqlMapper.ExecuteAsync(conn,
-                "UPDATE deploy_intents SET confirmed_at = @Now WHERE id = @Id AND confirmed_at IS NULL",
+                "UPDATE deploy_intents SET confirmed_at = @Now WHERE id = @Id AND confirmed_at IS NULL AND used_at IS NULL",
                 new { Id = intentId, Now = now });
             if (rows == 0)
             {
@@ -648,6 +672,7 @@ public static class McpEndpoints
         //   "scopeValue":  "<id>" | null (must be null when scopeType='always'),
         //   "kindPattern": "*" or "deploy" | "rollback" | "cancel" | "restore",
         //   "targetPattern":"*" or specific target (e.g. domain),
+        //   "hostPattern": "*" (default) or the one host, e.g. a deploy target,
         //   "expiresAt":   ISO-8601 UTC or null (null = permanent),
         //   "note":        free-form, optional
         // }
@@ -689,7 +714,10 @@ public static class McpEndpoints
                 RevokedAt: null,
                 Note: body.Note,
                 // Phase 7.5+++ — optional rate limit. Math.Max in repo clamps negatives.
-                MinCooldownSeconds: body.MinCooldownSeconds ?? 0);
+                MinCooldownSeconds: body.MinCooldownSeconds ?? 0)
+            {
+                HostPattern = string.IsNullOrWhiteSpace(body.HostPattern) ? "*" : body.HostPattern,
+            };
 
             var id = await grants.InsertAsync(row, ct);
             // Phase 7.5+++ — broadcast lifecycle event so any open McpHub Grants
@@ -704,6 +732,7 @@ public static class McpEndpoints
                     scopeType = body.ScopeType,
                     kindPattern = row.KindPattern,
                     targetPattern = row.TargetPattern,
+                    hostPattern = row.HostPattern,
                 });
             }
             catch { /* SSE best-effort */ }
@@ -795,9 +824,9 @@ public static class McpEndpoints
         // through the same `FindMatchingActiveAsync` path.
         //
         // Body: { sessionId?: string, instanceId?: string, apiKeyId?: string,
-        //         kind: string, target: string }
+        //         kind: string, target: string, host?: string }
         // Returns: { matched: bool, grant?: { id, scopeType, scopeValue,
-        //            kindPattern, targetPattern, matchCount, lastMatchedAt } }
+        //            kindPattern, targetPattern, hostPattern, matchCount, lastMatchedAt } }
         //
         // Use cases: debugging "why isn't my grant matching?" without firing
         // destructive ops; pre-flight checks from the MCP CLI; admin auditing.
@@ -814,11 +843,12 @@ public static class McpEndpoints
             var apiKeyId   = root.TryGetProperty("apiKeyId",   out var aEl) ? aEl.GetString() : null;
             var kind       = root.TryGetProperty("kind",       out var kEl) ? kEl.GetString() : null;
             var target     = root.TryGetProperty("target",     out var tEl) ? tEl.GetString() : null;
+            var host       = root.TryGetProperty("host",       out var hEl) ? hEl.GetString() : null;
             if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(target))
                 return Results.BadRequest(new { error = "kind and target are required" });
 
             var grant = await grants.FindMatchingActiveAsync(
-                sessionId, instanceId, apiKeyId, kind!, target!, ct);
+                sessionId, instanceId, apiKeyId, kind!, target!, string.IsNullOrWhiteSpace(host) ? "*" : host, ct);
             if (grant is null)
             {
                 return Results.Ok(new { matched = false });
@@ -835,6 +865,7 @@ public static class McpEndpoints
                     scopeValue    = grant.ScopeValue,
                     kindPattern   = grant.KindPattern,
                     targetPattern = grant.TargetPattern,
+                    hostPattern   = grant.HostPattern,
                     matchCount    = grant.MatchCount,
                     lastMatchedAt = grant.LastMatchedAt,
                 },
@@ -932,7 +963,7 @@ public static class McpEndpoints
         // Phase 7.5+++ — bulk import grants from a previously-exported envelope.
         // Payload shape (matches the GUI export):
         //   { "formatVersion": 1, "entries": [ { id?, scopeType, scopeValue?,
-        //     kindPattern, targetPattern, expiresAt?, grantedBy?, note? }, … ] }
+        //     kindPattern, targetPattern, hostPattern?, expiresAt?, grantedBy?, note? }, … ] }
         //
         // Strategy: skip rows whose `id` already exists (idempotent re-import
         // of the same backup). Rows without an id get a fresh UUID. Validation
@@ -989,7 +1020,10 @@ public static class McpEndpoints
                         ExpiresAt: e.TryGetProperty("expiresAt", out var ea) ? ea.GetString() : null,
                         GrantedBy: e.TryGetProperty("grantedBy", out var gb) ? (gb.GetString() ?? "import") : "import",
                         RevokedAt: null, // imported grants always start active; ignore source revoked_at
-                        Note: e.TryGetProperty("note", out var note) ? note.GetString() : null);
+                        Note: e.TryGetProperty("note", out var note) ? note.GetString() : null)
+                    {
+                        HostPattern = e.TryGetProperty("hostPattern", out var hp) ? (hp.GetString() ?? "*") : "*",
+                    };
                     await grants.InsertAsync(row, ct);
                     imported++;
                 }
@@ -1193,6 +1227,7 @@ public static class McpEndpoints
             NKS.WebDevConsole.Daemon.Data.Database db,
             NKS.WebDevConsole.Core.Interfaces.IDestructiveOperationKinds kindsRegistry,
             NKS.WebDevConsole.Core.Interfaces.IMcpSessionGrantsRepository grants,
+            SettingsStore settings,
             int? withinDays,
             int? minOccurrences,
             CancellationToken ct) =>
@@ -1207,11 +1242,15 @@ public static class McpEndpoints
             var rows = await Dapper.SqlMapper.QueryAsync<dynamic>(conn, @"
                 SELECT kind, domain, host,
                        COUNT(*) AS occurrences,
-                       MAX(confirmed_at) AS last_confirmed_at
+                       MAX(confirmed_at) AS last_confirmed_at,
+                       CASE WHEN COUNT(DISTINCT requested_by_client) = 1
+                             AND COUNT(requested_by_client) = COUNT(*)
+                            THEN MIN(requested_by_client) END AS client_id
                 FROM deploy_intents
                 WHERE confirmed_at IS NOT NULL
                   AND matched_grant_id IS NULL
                   AND confirmed_at >= @Cutoff
+                  AND instr(domain, '*') = 0
                 GROUP BY kind, domain, host
                 HAVING COUNT(*) >= @MinN
                 ORDER BY COUNT(*) DESC, MAX(confirmed_at) DESC
@@ -1219,11 +1258,15 @@ public static class McpEndpoints
                 new { Cutoff = cutoff, MinN = minN });
 
             // The past manual approvals stay in the window after the operator
-            // accepts a suggestion, so drop pairs a grant already covers.
+            // accepts a suggestion, so drop pairs a grant already covers, and kinds
+            // set to "always ask", which no grant approves.
+            var alwaysAsk = (settings.GetString("mcp", "always_confirm_kinds") ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var uncovered = new List<dynamic>();
             foreach (var r in rows)
             {
-                if (!await IsCoveredForEveryClientAsync(grants, (string)r.kind, (string)r.domain, ct))
+                if (!alwaysAsk.Contains((string)r.kind, StringComparer.OrdinalIgnoreCase)
+                    && !await IsCoveredAsync(grants, (string?)r.client_id, (string)r.kind, (string)r.domain, (string)r.host, ct))
                     uncovered.Add(r);
             }
 
@@ -1238,6 +1281,9 @@ public static class McpEndpoints
                     kindDanger = registered?.Danger.ToString().ToLowerInvariant(),
                     domain = (string)r.domain,
                     host = (string)r.host,
+                    // The one AI client all these approvals came from, null when
+                    // there were more or the daemon does not know.
+                    clientId = (string?)r.client_id,
                     occurrences = (long)r.occurrences,
                     lastConfirmedAt = (string?)r.last_confirmed_at,
                 };

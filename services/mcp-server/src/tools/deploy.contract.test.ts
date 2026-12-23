@@ -284,10 +284,13 @@ describe('intent (kind, host) matches what the daemon route checks', () => {
     expect(deployIntentFor('deploy', 'production')).toEqual({ kind: 'deploy', host: 'production' })
   })
 
-  it('group deploy checks kind deploy for hosts[0] and needs two hosts', () => {
+  it('group deploy checks an intent bound to every host and needs two hosts', () => {
     const code = handler('Post', '/sites/{domain}/groups')
-    expect(gate(code)).toEqual({ kind: 'deploy', host: 'hosts[0]' })
+    expect(gate(code)).toEqual({ kind: 'deploy_group', host: 'GroupIntentHost' })
     expect(code).toMatch(/hosts\.Count < 2/)
+    // The same string as the daemon's GroupIntentHost: lower case, ordinal order.
+    expect(deployIntentFor('group', undefined, ['web_2', 'Staging', 'web-1'])).toEqual({ kind: 'deploy_group', host: 'staging, web-1, web_2' })
+    expect(() => deployIntentFor('group', 'staging', ['staging'])).toThrow()
   })
 
   it('snapshot restore checks kind restore for *restore*', () => {

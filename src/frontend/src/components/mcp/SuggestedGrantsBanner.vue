@@ -31,7 +31,7 @@
             effect="plain"
           >{{ t('mcpKinds.danger.destructive') }}</el-tag>
           <span class="muted">–</span>
-          <code class="mono target">{{ s.domain }}</code>
+          <code class="mono target">{{ mcpTargetLabel(s) }}</code>
           <span class="occurrences">
             {{ t('mcpHub.suggested.occurrences', { n: s.occurrences }) }}
           </span>
@@ -56,6 +56,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Close } from '@element-plus/icons-vue'
 import { mcpKindLabel } from '../../utils/mcpKindLabel'
+import { canBecomeRule, confirmMcpRule, mcpTargetLabel, ruleHost } from '../../utils/mcpApproval'
 import {
   fetchMcpSuggestedGrants,
   createMcpGrant,
@@ -74,7 +75,7 @@ const suggestions = computed(() => (dismissed.value ? [] : allSuggestions.value)
 async function refresh(): Promise<void> {
   try {
     const data = await fetchMcpSuggestedGrants(7, 3)
-    allSuggestions.value = data.suggestions
+    allSuggestions.value = data.suggestions.filter(canBecomeRule)
   } catch (err) {
     // Not shown to the operator: suggestions are optional, and the page
     // reports a daemon that is down elsewhere.
@@ -83,23 +84,28 @@ async function refresh(): Promise<void> {
 }
 
 async function approve(s: McpGrantSuggestion, idx: number): Promise<void> {
+  // Only the client that kept asking, when the daemon knows it was one.
+  const who = s.clientId
+    ? t('mcp.banner.forClient', { client: s.clientId.replace(/^client:/, '') })
+    : t('mcp.banner.forAll')
+  const target = mcpTargetLabel(s)
+  if (!(await confirmMcpRule(s, t('mcpHub.suggested.rule', { kind: mcpKindLabel(s), target, who })))) return
   pendingIdx.value = idx
   try {
-    // An "always" grant for exactly this (kind, domain) pair. The daemon
-    // matches the target pattern against the intent's domain alone, so the
-    // target is the domain itself (a "domain/*" pattern never matched).
+    // The daemon matches the target against the intent's domain and the host
+    // against its host (a "domain/*" target never matched).
     await createMcpGrant({
-      scopeType: 'always',
-      scopeValue: null,
+      scopeType: s.clientId ? 'api_key' : 'always',
+      scopeValue: s.clientId ?? null,
       kindPattern: s.kind,
       targetPattern: s.domain,
+      hostPattern: ruleHost(s),
       grantedBy: 'auto-suggest',
       note: `Suggested from ${s.occurrences} manual approvals (last 7 days)`,
     })
-    ElMessage.success(t('mcpHub.suggested.created', { kind: mcpKindLabel(s), domain: s.domain }))
-    // The daemon leaves out pairs a grant covers, so the next refresh
-    // agrees; drop every row of this pair now (one per host).
-    allSuggestions.value = allSuggestions.value.filter((x) => x.kind !== s.kind || x.domain !== s.domain)
+    ElMessage.success(t('mcpHub.suggested.created', { kind: mcpKindLabel(s), domain: target }))
+    // The daemon leaves out what a grant covers, so the next refresh agrees.
+    allSuggestions.value = allSuggestions.value.filter((x) => x !== s)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     ElMessage.error(t('mcpHub.suggested.failed', { error: msg }))

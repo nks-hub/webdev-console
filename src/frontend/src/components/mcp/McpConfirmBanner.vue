@@ -131,7 +131,7 @@ import { Warning, Lock } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useMcpConfirmStore, type PendingConfirm } from '../../stores/mcpConfirm'
 import { createMcpGrant, revokeIntent, type McpGrantCreateBody } from '../../api/daemon'
-import { confirmMcpApproval, isMcpTargetMarker, mcpTargetLabel } from '../../utils/mcpApproval'
+import { canBecomeRule, confirmMcpApproval, mcpTargetLabel, ruleHost } from '../../utils/mcpApproval'
 import { mcpKindLabel } from '../../utils/mcpKindLabel'
 import { useUiModeStore } from '../../stores/uiMode'
 
@@ -175,7 +175,7 @@ async function approve(item: PendingConfirm): Promise<void> {
 
 // Simple mode has no Rules tab, so a rule made here could not be seen or revoked.
 function canTrust(item: PendingConfirm): boolean {
-  return uiMode.isAdvanced && !!item.kind && !isMcpTargetMarker(item.domain) && !item.alwaysConfirm
+  return uiMode.isAdvanced && canBecomeRule(item) && !item.alwaysConfirm
 }
 
 /**
@@ -196,7 +196,7 @@ function trustScopeText(item: PendingConfirm, minutes: number | null): string {
     : scope.scopeType === 'api_key'
       ? t('mcp.banner.forClient', { client: (scope.scopeValue ?? '').replace(/^client:/, '') })
       : t('mcp.banner.forAll')
-  const rule = { kind: mcpKindLabel(item), target: item.domain ?? '', who }
+  const rule = { kind: mcpKindLabel(item), target: mcpTargetLabel(item), who }
   return minutes === null
     ? t('mcp.banner.trustAlwaysRule', rule)
     : t('mcp.banner.trustMinutesRule', { ...rule, minutes })
@@ -204,28 +204,34 @@ function trustScopeText(item: PendingConfirm, minutes: number | null): string {
 
 /**
  * Phase 7.3 — approve THIS intent AND create a grant for the same kind on
- * the same target (never a wildcard), so the next identical request is
- * approved without asking. `expiresMin === null` means the grant never
+ * the same target and host (never a wildcard), so the next identical request
+ * is approved without asking. `expiresMin === null` means the grant never
  * expires. The confirmation spells out the rule before anything is saved.
  *
- * A failed grant does not block the approval the operator asked for.
+ * The rule is saved only once the request really was approved.
  */
 async function approveAndTrust(item: PendingConfirm, expiresMin: number | null): Promise<void> {
   if (busy.value.has(item.intentId) || !canTrust(item)) return
   if (!(await confirmMcpApproval(item, trustScopeText(item, expiresMin)))) return
   setBusy(item.intentId, true)
   try {
+    if (!(await store.approve(item.intentId))) {
+      ElMessage.info(t('mcp.banner.toastAlreadyConsumed'))
+      return
+    }
+    const target = mcpTargetLabel(item)
     const body: McpGrantCreateBody = {
       ...trustScope(item, expiresMin),
       kindPattern: item.kind!,
       targetPattern: item.domain!,
+      hostPattern: ruleHost(item),
       expiresAt: expiresMin === null
         ? null
         : new Date(Date.now() + expiresMin * 60_000).toISOString(),
       grantedBy: 'banner',
       note: expiresMin === null
-        ? `Always trust ${item.kind} on ${item.domain}`
-        : `Trust ${item.kind} on ${item.domain} for ${expiresMin} min`,
+        ? `Always trust ${item.kind} on ${target}`
+        : `Trust ${item.kind} on ${target} for ${expiresMin} min`,
     }
     try {
       await createMcpGrant(body)
@@ -237,7 +243,6 @@ async function approveAndTrust(item: PendingConfirm, expiresMin: number | null):
         error: err instanceof Error ? err.message : String(err),
       }))
     }
-    await store.approve(item.intentId)
   } catch (err) {
     ElMessage.error(t('mcp.toast.approveFailed', { error: err instanceof Error ? err.message : String(err) }))
   } finally {

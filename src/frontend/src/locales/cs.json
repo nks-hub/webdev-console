@@ -435,12 +435,13 @@
     },
     "suggested": {
       "title": "{n} návrh na automatické schválení | {n} návrhy na automatické schválení | {n} návrhů na automatické schválení",
-      "hint": "Tyto akce za posledních 7 dní opakovaně schvalujete ručně. „Schvalovat samo“ vytvoří pravidlo pro všechny AI klienty.",
+      "hint": "Tyto akce za posledních 7 dní opakovaně schvalujete ručně. Pravidlo je schválí bez ptaní.",
       "occurrences": "{n}× schváleno ručně",
-      "autoApprove": "Schvalovat samo",
+      "autoApprove": "Schvalovat samo…",
       "created": "Pravidlo vytvořeno: {kind} – {domain}",
       "failed": "Pravidlo se nepodařilo vytvořit: {error}",
-      "dismiss": "Skrýt návrhy"
+      "dismiss": "Skrýt návrhy",
+      "rule": "Vznikne trvalé pravidlo: „{kind}“ na {target} se bude schvalovat bez ptaní, {who}. Zrušíte ho v záložce Pravidla."
     },
     "off": {
       "title": "MCP je vypnuté",
@@ -655,7 +656,10 @@
       "backup_delete": "Smazat zálohu WDC",
       "mysql_user_admin": "Vytvořit nebo oprávnit účet MySQL s administrátorskými právy nebo nelokálním hostem",
       "mysql_user_password": "Resetovat heslo uživatelského účtu MySQL",
-      "backup_restore": "Obnovit zálohu WDC přes současný stav"
+      "backup_restore": "Obnovit zálohu WDC přes současný stav",
+      "binary_uninstall": "Odinstalovat binárku (PHP, MySQL, …)",
+      "site_root": "Zveřejnit složku jako web",
+      "deploy_group": "Nasadit novou verzi na více hostitelů"
     },
     "empty": "Démon zatím nevrátil žádné akce.",
     "col": {
@@ -3317,7 +3321,9 @@
       "noKnownValues": "WDC zatím žádnou hodnotu nevidělo, můžete ji napsat.",
       "targetHint": "Cíl je doména webu, název databáze nebo ID služby. * znamená cokoli, *_dev všechno, co končí na _dev.",
       "expiry2h": "2 hodiny",
-      "anyKindHint": "Neplatí pro akce skupin z Nastavení → AI klienti (MCP). Ty musí pravidlo jmenovat."
+      "anyKindHint": "Neplatí pro akce skupin z Nastavení → AI klienti (MCP). Ty musí pravidlo jmenovat.",
+      "host": "Hostitel",
+      "hostHint": "Pro deploy: hostitel, na kterém pravidlo platí, třeba staging. * znamená všechny."
     },
     "confirmRevoke": {
       "title": "Odvolat pravidlo?",
@@ -3357,7 +3363,8 @@
       "resultNoMatch": "Žádné pravidlo neodpovídá",
       "resultNoMatchHint": "AI by se musela zeptat a žádost by čekala na vaše schválení. Zkontrolujte, pro koho pravidlo platí, akci a cíl.",
       "previousMatches": "Pravidlo už schválilo {n}×.",
-      "resultId": "ID pravidla:"
+      "resultId": "ID pravidla:",
+      "hostPlaceholder": "staging, production (jen u deploye)"
     },
     "bulk": {
       "selected": "Vybráno: {n}",
@@ -3380,7 +3387,8 @@
       "apiKeyHint": "Jen pro klienta s tímto jménem, třeba client:claude-code. Jméno hlásí MCP server sám, nejde o ověření.",
       "sessionHint": "Jen pro jedno spuštění MCP serveru. Po restartu AI klienta přestane platit.",
       "instanceHint": "Pro MCP servery s tímto ID instalace (soubor ~/.wdc/mcp-instance-id)."
-    }
+    },
+    "onHost": "hostitel {host}"
   },
   "mcp": {
     "toast": {
@@ -3866,7 +3874,7 @@
     "groups": {
       "settings_operator": {
         "title": "Provozní nastavení",
-        "description": "Měnit nastavení deploye, démona, pluginů, synchronizace, cest a telemetrie a složku záloh."
+        "description": "Měnit nastavení deploye, démona, pluginů, synchronizace, cest, telemetrie a záloh."
       },
       "service_config": {
         "title": "Konfigurace služeb",
@@ -3886,7 +3894,7 @@
       },
       "cloudflare_credentials": {
         "title": "Přístupy ke Cloudflare",
-        "description": "Nastavovat cestu k cloudflared, tokeny tunelu a API, účet a směrování tunelu. Každou změnu musíte schválit."
+        "description": "Nastavovat cestu k cloudflared, tokeny tunelu a API, účet, tunel a jeho směrování. Každou změnu musíte schválit."
       },
       "plugin_install": {
         "title": "Instalace pluginů",
@@ -4184,7 +4192,9 @@
     "typeToConfirm": "Pro schválení napište {expected}.",
     "word": "SCHVALUJI",
     "mismatch": "Napište přesně {expected}.",
-    "approve": "Schválit"
+    "approve": "Schválit",
+    "ruleTitle": "Vytvořit pravidlo, které schvaluje bez ptaní?",
+    "ruleCreate": "Vytvořit pravidlo"
   },
   "sslSiteTab": {
     "hint": "Místní certifikáty přes mkcert",

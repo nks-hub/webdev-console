@@ -96,7 +96,8 @@ public static class McpCapabilities
         new("GET", "/api/system"),
         new("GET", "/api/activity"),
         // sites.ts (POST and PUT /api/sites: nodeStartCommand and the fields
-        // beyond BasicSiteFields are capability-scoped). Rollback only restores
+        // beyond BasicSiteFields are capability-scoped, a documentRoot away from
+        // the existing sites needs an intent, see McpSiteFolderGuard). Rollback only restores
         // the site's own config history; the tool keeps its confirm.
         new("GET", "/api/sites"),
         new("GET", "/api/sites/{domain}"),
@@ -136,7 +137,7 @@ public static class McpCapabilities
         new("GET", "/api/backup/list"),
         new("GET", "/api/backup/stats"),
         new("POST", "/api/backup"),
-        // binaries.ts
+        // binaries.ts (install and uninstall keep their intent gate)
         new("GET", "/api/binaries/catalog"),
         new("GET", "/api/binaries/catalog/{app}"),
         new("GET", "/api/binaries/installed"),
@@ -196,7 +197,8 @@ public static class McpCapabilities
         new("POST", "/api/ssl/install-ca"),
         new("POST", "/api/ssl/generate"),
         new("DELETE", "/api/ssl/certs/{domain}"),
-        // deploy.ts (the deploy, rollback, cancel and restore routes keep their intent gate)
+        // deploy.ts (the deploy, rollback, cancel and restore routes keep their
+        // intent gate; the paths of a deploy come from the settings, never the body)
         new("GET", "/api/nks.wdc.deploy/sites/{domain}/history"),
         new("GET", "/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}"),
         new("DELETE", "/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}"),
@@ -211,8 +213,7 @@ public static class McpCapabilities
 
     /// <summary>Protected setting prefixes/keys other than <c>mcp.*</c>; writing them needs <see cref="SettingsOperator"/>.</summary>
     public static readonly string[] OperatorSettingPrefixes =
-        ["deploy.", "daemon.", "plugins.", "sync.", "paths.", "telemetry."];
-    public static readonly string[] OperatorSettingKeys = ["backup.dir"];
+        ["deploy.", "daemon.", "plugins.", "sync.", "paths.", "telemetry.", "backup."];
 
     /// <summary>Site fields of the wdc_create_site schema (services/mcp-server/src/tools/sites.ts).</summary>
     public static readonly string[] BasicSiteFields =
@@ -229,17 +230,17 @@ public static class McpCapabilities
         ["privileges=admin", "host other than localhost, 127.0.0.1, ::1"];
 
     public static readonly string[] CloudflareCredentialFields =
-        ["cloudflaredPath", "tunnelToken", "apiToken", "accountId"];
+        ["cloudflaredPath", "tunnelToken", "tunnelId", "tunnelName", "apiToken", "accountId"];
 
     public static readonly IReadOnlyList<McpCapability> All =
     [
         new(SettingsOperator,
             "Operator settings",
-            "Write settings under deploy.*, daemon.*, plugins.*, sync.*, paths.*, telemetry.* and backup.dir " +
-            "(catalog URL, data paths, deploy and sync switches). mcp.* settings are never writable with the MCP token.",
+            "Write settings under deploy.*, daemon.*, plugins.*, sync.*, paths.*, telemetry.* and backup.* " +
+            "(catalog URL, data paths, deploy and sync switches, how many backups are kept). mcp.* settings are never writable with the MCP token.",
             DefaultEnabled: false,
             Routes: [],
-            BodyFields: [new("PUT", "/api/settings", [.. OperatorSettingPrefixes.Select(p => p + "*"), .. OperatorSettingKeys])],
+            BodyFields: [new("PUT", "/api/settings", [.. OperatorSettingPrefixes.Select(p => p + "*")])],
             Tools: ["wdc_update_settings"]),
         new(ServiceConfig,
             "Service configuration files",
@@ -293,7 +294,7 @@ public static class McpCapabilities
             Tools: ["wdc_create_site", "wdc_update_site"]),
         new(CloudflareCredentials,
             "Cloudflare credentials and tunnel routing",
-            "Set the Cloudflare API token, account id, tunnel token and cloudflared path, rewrite tunnel ingress and run " +
+            "Set the Cloudflare API token, account id, tunnel, tunnel token and cloudflared path, rewrite tunnel ingress and run " +
             "auto-setup. Each needs an approved intent.",
             DefaultEnabled: false,
             Routes:

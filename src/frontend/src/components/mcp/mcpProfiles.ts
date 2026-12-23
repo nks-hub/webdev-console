@@ -59,13 +59,15 @@ export const MCP_PROFILES: McpProfileDefinition[] = [
   { id: 'custom', grants: [] },
 ]
 
+interface ProfileGrant { kindPattern?: string | null; targetPattern?: string | null; hostPattern?: string | null }
+
 /**
  * The profile whose grants are exactly the given ones: 'minimal' for none,
  * 'custom' when no profile fits.
  */
-export function detectProfile(grants: Array<{ kindPattern?: string | null; targetPattern?: string | null }>): McpProfileId {
-  const key = (g: { kindPattern?: string | null; targetPattern?: string | null }) =>
-    `${g.kindPattern || '*'}|${g.targetPattern || '*'}`
+export function detectProfile(grants: ProfileGrant[]): McpProfileId {
+  const key = (g: ProfileGrant) =>
+    `${g.kindPattern || '*'}|${g.targetPattern || '*'}|${g.hostPattern || '*'}`
   const active = new Set(grants.map(key))
   for (const profile of MCP_PROFILES) {
     if (profile.id === 'custom') continue

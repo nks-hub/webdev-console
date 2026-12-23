@@ -393,6 +393,8 @@ export interface McpGrantSuggestion {
   kindDanger: string | null
   domain: string
   host: string
+  /** The one AI client that asked every time; null when there were more or it is unknown. */
+  clientId?: string | null
   occurrences: number
   lastConfirmedAt: string | null
 }
@@ -422,6 +424,8 @@ export interface McpGrantRow {
   scopeValue: string | null
   kindPattern: string
   targetPattern: string
+  /** '*' or the one host the rule covers; absent from older daemons. */
+  hostPattern?: string
   grantedAt: string
   expiresAt: string | null
   grantedBy: string
@@ -441,6 +445,8 @@ export interface McpGrantCreateBody {
   scopeValue: string | null
   kindPattern?: string
   targetPattern?: string
+  /** Defaults to '*', any host. */
+  hostPattern?: string
   expiresAt?: string | null
   grantedBy?: string
   note?: string
@@ -544,6 +550,7 @@ export interface McpGrantTestMatchBody {
   apiKeyId?: string | null
   kind: string
   target: string
+  host?: string | null
 }
 
 export interface McpGrantTestMatchResult {
@@ -554,6 +561,7 @@ export interface McpGrantTestMatchResult {
     scopeValue: string | null
     kindPattern: string
     targetPattern: string
+    hostPattern?: string
     matchCount?: number
     lastMatchedAt?: string | null
   }

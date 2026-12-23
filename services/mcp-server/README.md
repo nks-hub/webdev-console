@@ -137,7 +137,7 @@ Read tools are registered in every mode; mutate and destructive tools are left o
 | `wdc_create_site` / `wdc_update_site` / `wdc_apply_site` / `wdc_reapply_all_sites` / `wdc_detect_framework` / `wdc_duplicate_site` | mutate |
 | `wdc_delete_site` (intent `site_delete`) / `wdc_site_rollback` | **destructive** |
 
-`wdc_create_site` takes `domain`, `documentRoot`, `phpVersion`, `sslEnabled`, `aliases`, `framework`, `httpPort`, `httpsPort`, `nodeUpstreamPort`, `nodeStartCommand`, `environment` and `phpSettings`, and returns either the SiteInfo or `{ site, warnings, hints }` when an apply step failed or WDC has a suggestion. `wdc_update_site` changes only the fields it is given. Fields beyond `domain`, `documentRoot`, `phpVersion`, `sslEnabled`, `aliases` and `framework` need capability `site_advanced_fields`; a `nodeStartCommand` needs capability `node_process` and intent `node_process`. `wdc_site_rollback` only restores the site's own config history.
+`wdc_create_site` takes `domain`, `documentRoot`, `phpVersion`, `sslEnabled`, `aliases`, `framework`, `httpPort`, `httpsPort`, `nodeUpstreamPort`, `nodeStartCommand`, `environment` and `phpSettings`, and returns either the SiteInfo or `{ site, warnings, hints }` when an apply step failed or WDC has a suggestion. `wdc_update_site` changes only the fields it is given. Fields beyond `domain`, `documentRoot`, `phpVersion`, `sslEnabled`, `aliases` and `framework` need capability `site_advanced_fields`; a `nodeStartCommand` needs capability `node_process` and intent `node_process`. A `documentRoot` that is not next to an existing site needs intent `site_root` with the folder as its target; system, temporary and application data folders are always refused. `wdc_site_rollback` only restores the site's own config history.
 
 ### Services (8)
 | Tool | Type |
@@ -203,7 +203,7 @@ Composer runs the project's and the packages' scripts, so install, require and r
 |---|---|
 | `wdc_list_catalog` / `wdc_list_installed_binaries` | read |
 | `wdc_refresh_catalog` / `wdc_install_binary` (intent `binary_install`) | mutate |
-| `wdc_uninstall_binary` | **destructive** |
+| `wdc_uninstall_binary` (intent `binary_uninstall`) | **destructive** |
 
 ### Plugins (6)
 | Tool | Type |
@@ -248,7 +248,7 @@ Registered per deploy scope from the port file's `scope:` line (`deploy:read`, `
 | `wdc_deploy_preflight` (dry run; uses up a deploy intent) | mutate |
 | `wdc_deploy_site` / `wdc_deploy_rollback` / `wdc_deploy_cancel` / `wdc_deploy_group_start` / `wdc_deploy_group_rollback` / `wdc_deploy_restore_snapshot` | **destructive**, need an approved `intentToken` |
 
-`wdc_deploy_list_targets` reads the site's deploy settings (which also hold hooks, webhooks and env vars), so it needs capability `deploy_config`. A group deploy is approved with one deploy intent for the first host of the group. Rollback, cancel and snapshot restore can also be requested with `wdc_request_confirmation` (`deploy_rollback`, `deploy_cancel`, `deploy_restore`, target = site domain).
+`wdc_deploy_list_targets` reads the site's deploy settings (which also hold hooks, webhooks and env vars), so it needs capability `deploy_config`. A group deploy is approved with one intent that names every host of the group (`wdc_deploy_create_intent`, operation `group`). Rollback, cancel and snapshot restore can also be requested with `wdc_request_confirmation` (`deploy_rollback`, `deploy_cancel`, `deploy_restore`, target = site domain).
 
 ## Daemon discovery
 

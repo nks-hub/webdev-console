@@ -32,7 +32,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
             "granted_at AS GrantedAt, expires_at AS ExpiresAt, granted_by AS GrantedBy, " +
             "revoked_at AS RevokedAt, note AS Note, " +
             "match_count AS MatchCount, last_matched_at AS LastMatchedAt, " +
-            "min_cooldown_seconds AS MinCooldownSeconds " +
+            "min_cooldown_seconds AS MinCooldownSeconds, host_pattern AS HostPattern " +
             "FROM mcp_session_grants " +
             "WHERE revoked_at IS NULL " +
             "  AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
@@ -51,7 +51,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
             "granted_at AS GrantedAt, expires_at AS ExpiresAt, granted_by AS GrantedBy, " +
             "revoked_at AS RevokedAt, note AS Note, " +
             "match_count AS MatchCount, last_matched_at AS LastMatchedAt, " +
-            "min_cooldown_seconds AS MinCooldownSeconds " +
+            "min_cooldown_seconds AS MinCooldownSeconds, host_pattern AS HostPattern " +
             "FROM mcp_session_grants " +
             "ORDER BY granted_at DESC");
         return rows.Select(ToRecord).ToList();
@@ -65,9 +65,9 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
         await conn.ExecuteAsync(
             "INSERT INTO mcp_session_grants " +
             "(id, scope_type, scope_value, kind_pattern, target_pattern, " +
-            " granted_at, expires_at, granted_by, note, min_cooldown_seconds) " +
+            " granted_at, expires_at, granted_by, note, min_cooldown_seconds, host_pattern) " +
             "VALUES (@Id, @ScopeType, @ScopeValue, @KindPattern, @TargetPattern, " +
-            " @GrantedAt, @ExpiresAt, @GrantedBy, @Note, @MinCooldownSeconds)",
+            " @GrantedAt, @ExpiresAt, @GrantedBy, @Note, @MinCooldownSeconds, @HostPattern)",
             new
             {
                 Id = id,
@@ -82,6 +82,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
                 row.GrantedBy,
                 row.Note,
                 MinCooldownSeconds = Math.Max(0, row.MinCooldownSeconds),
+                HostPattern = string.IsNullOrWhiteSpace(row.HostPattern) ? "*" : row.HostPattern.Trim(),
             });
         return id;
     }
@@ -97,12 +98,17 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
         return rows > 0;
     }
 
+    public Task<McpSessionGrantRow?> FindMatchingActiveAsync(
+        string? sessionId, string? instanceId, string? apiKeyId, string kind, string target, CancellationToken ct) =>
+        FindMatchingActiveAsync(sessionId, instanceId, apiKeyId, kind, target, host: "*", ct);
+
     public async Task<McpSessionGrantRow?> FindMatchingActiveAsync(
         string? sessionId,
         string? instanceId,
         string? apiKeyId,
         string kind,
         string target,
+        string host,
         CancellationToken ct)
     {
         // Build the scope OR clause: 'always' grants always match; identity
@@ -113,6 +119,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
         var p = new DynamicParameters();
         p.Add("Kind", kind);
         p.Add("Target", target);
+        p.Add("Host", host);
 
         if (!string.IsNullOrEmpty(sessionId))
         {
@@ -136,7 +143,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
             "granted_at AS GrantedAt, expires_at AS ExpiresAt, granted_by AS GrantedBy, " +
             "revoked_at AS RevokedAt, note AS Note, " +
             "match_count AS MatchCount, last_matched_at AS LastMatchedAt, " +
-            "min_cooldown_seconds AS MinCooldownSeconds " +
+            "min_cooldown_seconds AS MinCooldownSeconds, host_pattern AS HostPattern " +
             "FROM mcp_session_grants " +
             "WHERE revoked_at IS NULL " +
             "  AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
@@ -147,6 +154,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
             // '[' and '?' are escaped so only '*' is special.
             "       OR (instr(target_pattern, '*') > 0 AND lower(@Target) GLOB " +
             "           replace(replace(lower(target_pattern), '[', '[[]'), '?', '[?]'))) " +
+            "  AND (host_pattern = '*' OR lower(host_pattern) = lower(@Host)) " +
             "  AND (" + string.Join(" OR ", clauses) + ") " +
             // A grant naming the kind wins over a wildcard one.
             "ORDER BY (kind_pattern = '*') ASC, granted_at DESC LIMIT 1";
@@ -219,7 +227,7 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
     private static McpSessionGrantRow ToRecord(RawRow r) => new(
         r.Id, r.ScopeType, r.ScopeValue, r.KindPattern, r.TargetPattern,
         r.GrantedAt, r.ExpiresAt, r.GrantedBy, r.RevokedAt, r.Note,
-        r.MatchCount, r.LastMatchedAt, r.MinCooldownSeconds);
+        r.MatchCount, r.LastMatchedAt, r.MinCooldownSeconds) { HostPattern = r.HostPattern };
 
     /// <summary>Internal Dapper row.</summary>
     private sealed class RawRow
@@ -237,5 +245,6 @@ public sealed class McpSessionGrantsRepository : IMcpSessionGrantsRepository
         public int MatchCount { get; set; }
         public string? LastMatchedAt { get; set; }
         public int MinCooldownSeconds { get; set; }
+        public string HostPattern { get; set; } = "*";
     }
 }

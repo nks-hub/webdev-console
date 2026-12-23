@@ -41,11 +41,21 @@ const PhpSettingsSchema = z
   .strict()
   .describe('Per-site php.ini overrides; omitted keys inherit the PHP version defaults')
 
+// Two approved tokens fit when a new site needs both (see wdc_create_site).
+const IntentPairSchema = z.string().min(10).max(1025).optional()
+  .describe('Approved intent token from wdc_request_confirmation, or two separated by a comma.')
+
 // Site fields beyond domain, documentRoot, phpVersion, sslEnabled, aliases and
 // framework are the daemon's site_advanced_fields capability; a
 // nodeStartCommand also needs node_process and an approved intent.
 const ADVANCED_FIELDS = capabilityNote('Advanced site fields')
 const NODE_PROCESS = capabilityNote('Node.js start commands')
+
+// The daemon's McpSiteFolderGuard decides; the refusal names the folder to ask for.
+const FOLDER_APPROVAL =
+  'A documentRoot outside the folders that already hold sites needs the user\'s approval: ' +
+  'wdc_request_confirmation(operation: "site_root", target: the folder; use intentDomain when the daemon refuses). ' +
+  'System, temporary and application data folders are always refused.'
 
 const HistoryTimestampSchema = z
   .string()
@@ -285,7 +295,9 @@ export function registerSitesTools(server: McpServer, opts: RegisterOptions): vo
         '  nodeStartCommand: Command WDC runs to start the Node.js app (e.g. "npm run start").\n' +
         '  environment: Environment variables for the site (Node process / PHP env).\n' +
         '  phpSettings: Per-site php.ini overrides (memoryLimit, maxExecutionTime, xdebugEnabled, ...).\n' +
-        '  intentToken: Approved intent, only with a nodeStartCommand.\n\n' +
+        '  intentToken: Approved intent, for a nodeStartCommand or a new folder. When both need one, get ' +
+        'both approved first and pass them separated by a comma.\n\n' +
+        `${FOLDER_APPROVAL}\n\n` +
         `httpPort, httpsPort, nodeUpstreamPort, environment and phpSettings: ${ADVANCED_FIELDS} ` +
         `nodeStartCommand (a shell command the daemon runs): ${NODE_PROCESS} It also needs the user's ` +
         'approval: wdc_request_confirmation(operation: "node_process", target: domain). Without them, ' +
@@ -327,7 +339,7 @@ export function registerSitesTools(server: McpServer, opts: RegisterOptions): vo
           .optional()
           .describe('Environment variables for the site'),
         phpSettings: PhpSettingsSchema.optional(),
-        intentToken: IntentTokenSchema,
+        intentToken: IntentPairSchema,
       },
       annotations: {
         readOnlyHint: false,
@@ -383,7 +395,8 @@ export function registerSitesTools(server: McpServer, opts: RegisterOptions): vo
         '  domain: Site to change.\n' +
         '  documentRoot, phpVersion, aliases (replaces the list), sslEnabled, httpPort, httpsPort, framework, ' +
         'phpSettings (replaces the overrides): new values.\n\n' +
-        `Changing httpPort, httpsPort or phpSettings: ${ADVANCED_FIELDS}\n\n` +
+        '  intentToken: Approved intent, only for a new documentRoot.\n\n' +
+        `Changing httpPort, httpsPort or phpSettings: ${ADVANCED_FIELDS} ${FOLDER_APPROVAL}\n\n` +
         'Returns: the updated SiteInfo, or { site, warnings } when an apply step failed.',
       inputSchema: {
         domain: DomainSchema,
@@ -395,16 +408,18 @@ export function registerSitesTools(server: McpServer, opts: RegisterOptions): vo
         httpsPort: PortSchema.optional(),
         framework: z.string().max(64).optional(),
         phpSettings: PhpSettingsSchema.optional(),
+        intentToken: IntentTokenSchema,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ domain, ...changes }) =>
+    async ({ domain, intentToken, ...changes }) =>
       safe(async () => {
         if (Object.values(changes).every(v => v === undefined)) {
           throw new Error('Nothing to change: pass at least one field to update.')
         }
         const current = await daemonClient.get<Record<string, unknown>>(`/api/sites/${encodeURIComponent(domain)}`)
-        return daemonClient.put(`/api/sites/${encodeURIComponent(domain)}`, mergeSiteUpdate(current, changes))
+        return daemonClient.put(
+          `/api/sites/${encodeURIComponent(domain)}`, mergeSiteUpdate(current, changes), intentHeaders(intentToken))
       }),
   )
 

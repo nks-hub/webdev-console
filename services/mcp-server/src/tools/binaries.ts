@@ -123,12 +123,16 @@ export function registerBinariesTools(server: McpServer, opts: RegisterOptions):
       description:
         'DESTRUCTIVE: Remove an installed binary version. Sites currently using it will ' +
         'fail to start until reconfigured.\n\n' +
-        'Args:\n  app: App identifier.\n  version: Version to remove.\n  confirm: Must be "YES".\n\n' +
+        'Needs the user\'s approval: wdc_request_confirmation(operation: "binary_uninstall", ' +
+        'target: "<app> <version>"), then pass the approved intentToken.\n\n' +
+        'Args:\n  app: App identifier.\n  version: Version to remove.\n  confirm: Must be "YES".\n' +
+        '  intentToken: Approved intent.\n\n' +
         'You MUST list sites that use this binary before passing confirm="YES".',
       inputSchema: {
         app: AppNameSchema,
         version: VersionSchema,
         confirm: ConfirmYesSchema,
+        intentToken: IntentTokenSchema,
       },
       annotations: {
         readOnlyHint: false,
@@ -137,10 +141,11 @@ export function registerBinariesTools(server: McpServer, opts: RegisterOptions):
         openWorldHint: false,
       },
     },
-    async ({ app, version }) =>
+    async ({ app, version, intentToken }) =>
       safe(() =>
         daemonClient.delete(
           `/api/binaries/${encodeURIComponent(app)}/${encodeURIComponent(version)}`,
+          intentHeaders(intentToken),
         ),
       ),
   )

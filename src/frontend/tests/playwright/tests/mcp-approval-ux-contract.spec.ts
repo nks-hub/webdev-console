@@ -49,8 +49,10 @@ test.describe('MCP approval UX contract', () => {
   test('trust shortcuts never create a wildcard grant and scope to the asking client', () => {
     const banner = read('components', 'mcp', 'McpConfirmBanner.vue')
     expect(banner).not.toMatch(/\?\? '\*'/)
-    expect(banner).toMatch(/function canTrust[\s\S]*?!!item\.kind && !isMcpTargetMarker\(item\.domain\) && !item\.alwaysConfirm/)
-    expect(banner).toMatch(/kindPattern: item\.kind!,\s*targetPattern: item\.domain!/)
+    expect(banner).toMatch(/function canTrust[\s\S]*?canBecomeRule\(item\) && !item\.alwaysConfirm/)
+    expect(banner).toMatch(/kindPattern: item\.kind!,\s*targetPattern: item\.domain!,\s*hostPattern: ruleHost\(item\)/)
+    // The rule is saved only after the approval went through.
+    expect(banner).toMatch(/async function approveAndTrust[\s\S]*?if \(!\(await store\.approve\(item\.intentId\)\)\)[\s\S]*?return[\s\S]*?createMcpGrant\(body\)/)
     expect(banner).toMatch(/minutes !== null && item\.sessionId\) return \{ scopeType: 'session'/)
     expect(banner).toMatch(/item\.clientId\) return \{ scopeType: 'api_key'/)
     // The daemon reports who asked, live and after a reload.
@@ -63,6 +65,9 @@ test.describe('MCP approval UX contract', () => {
     const banner = read('components', 'mcp', 'SuggestedGrantsBanner.vue')
     expect(banner).toContain('targetPattern: s.domain,')
     expect(banner).not.toContain('/*`')
+    // One click never creates a rule, and it says whom it covers.
+    expect(banner).toMatch(/if \(!\(await confirmMcpRule\(s, [\s\S]*?return[\s\S]*?createMcpGrant\(/)
+    expect(banner).toContain("scopeType: s.clientId ? 'api_key' : 'always'")
   })
 
   test('hub shows one off state instead of failing lists while MCP is off', () => {

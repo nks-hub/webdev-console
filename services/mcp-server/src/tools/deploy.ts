@@ -34,6 +34,13 @@ const HostSchema = z
   .regex(/^[a-z0-9_.-]+$/i, 'Host name uses only [A-Za-z0-9_.-]')
   .describe('Deploy host name from the site\'s deploy settings (e.g. "production", "staging"); see wdc_deploy_list_targets.')
 
+const GroupHostsSchema = z
+  .array(HostSchema)
+  .min(2)
+  .max(20)
+  .refine(h => new Set(h.map(name => name.toLowerCase())).size === h.length, 'hosts must not repeat')
+  .describe('Target host names (2-20, no repeats).')
+
 const DeployIdSchema = z
   .string()
   .min(1)
@@ -67,6 +74,7 @@ function intentTokenSchema(howToMint: string) {
 /** Intent kinds wdc_deploy_create_intent can mint, with the host the daemon checks. */
 export const DEPLOY_INTENT_OPERATIONS = {
   deploy: { kind: 'deploy', describe: 'deploy' },
+  group: { kind: 'deploy_group', describe: 'deploy' },
   rollback: { kind: 'rollback', host: '*', describe: 'roll back the live release of' },
   cancel: { kind: 'cancel', host: '*', describe: 'cancel the running deploy of' },
   restore: { kind: 'restore', host: '*restore*', describe: 'restore a pre-deploy database snapshot over the live data of' },
@@ -75,10 +83,20 @@ export const DEPLOY_INTENT_OPERATIONS = {
 export type DeployIntentOperation = keyof typeof DEPLOY_INTENT_OPERATIONS
 
 /** The (kind, host) the daemon's intent gate checks for a deploy operation. */
-export function deployIntentFor(operation: DeployIntentOperation, host: string | undefined): { kind: string; host: string } {
+export function deployIntentFor(
+  operation: DeployIntentOperation,
+  host: string | undefined,
+  hosts: readonly string[] = [],
+): { kind: string; host: string } {
   const op = DEPLOY_INTENT_OPERATIONS[operation]
   if ('host' in op) return { kind: op.kind, host: op.host }
-  if (!host) throw new Error('host is required to mint a deploy intent (for a group deploy, the first host of the group).')
+  if (operation === 'group') {
+    if (hosts.length < 2) throw new Error('hosts (every host of the group) is required to mint a group deploy intent.')
+    // Bound to the whole list, in the form the daemon builds it from the request.
+    const names = hosts.map(h => h.toLowerCase()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    return { kind: op.kind, host: names.join(', ') }
+  }
+  if (!host) throw new Error('host is required to mint a deploy intent.')
   return { kind: op.kind, host }
 }
 
@@ -322,10 +340,10 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           'on that site (and host, for deploys), and expires after ttlSeconds. It never skips the approval.\n\n' +
           'Args:\n' +
           '  domain: Site domain.\n' +
-          '  operation: deploy (wdc_deploy_site, wdc_deploy_preflight; for wdc_deploy_group_start use the ' +
-          'FIRST host of the group), rollback (wdc_deploy_rollback, wdc_deploy_group_rollback), cancel ' +
+          '  operation: deploy (wdc_deploy_site, wdc_deploy_preflight), group (wdc_deploy_group_start), rollback (wdc_deploy_rollback, wdc_deploy_group_rollback), cancel ' +
           '(wdc_deploy_cancel), restore (wdc_deploy_restore_snapshot). Default deploy.\n' +
           '  host: Target host; required for operation=deploy, ignored otherwise.\n' +
+          '  hosts: Every host of the group; required for operation=group, ignored otherwise.\n' +
           '  ttlSeconds: TTL (60-3600, default 900).\n\n' +
           'Returns: { intentId, intentToken, expiresAt, kind, host, next } and a warning if the approval ' +
           'banner could not be shown. status ready with autoApproved: true means a trust grant the user created ' +
@@ -334,21 +352,22 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           domain: DomainSchema,
           operation: z.enum(operations).default('deploy'),
           host: HostSchema.optional(),
+          hosts: GroupHostsSchema.optional(),
           ttlSeconds: z.number().int().min(60).max(3600).default(900),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
-      async ({ domain, operation, host, ttlSeconds }) =>
+      async ({ domain, operation, host, hosts, ttlSeconds }) =>
         // Intents live on the daemon (cross-plugin), not under the deploy
         // prefix. After creation a confirm-request makes the WDC app show
         // the Approve banner.
         safe(async () => {
-          const intent = deployIntentFor(operation, host)
+          const intent = deployIntentFor(operation, host, hosts)
           const created = await daemonClient.post<{ intentId: string; intentToken: string; expiresAt: string }>(
             '/api/mcp/intents',
             { domain, host: intent.host, kind: intent.kind, expiresIn: ttlSeconds },
           )
-          const what = operation === 'deploy'
+          const what = operation === 'deploy' || operation === 'group'
             ? `deploy ${domain} → ${intent.host}`
             : `${DEPLOY_INTENT_OPERATIONS[operation].describe} ${domain}`
           const result = { ...created, kind: intent.kind, domain, host: intent.host }
@@ -525,22 +544,17 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           'Start a deploy group: one site, 2-20 hosts deployed together (in parallel unless the site\'s ' +
           'deploy settings say otherwise). Every host needs local paths in the settings, otherwise nothing ' +
           'starts. When a host fails, the hosts already switched go back to their previous release.\n\n' +
-          'Needs the user\'s approval: ONE deploy intent for the FIRST host in `hosts` authorises the whole ' +
-          'group — wdc_deploy_create_intent(operation: "deploy", host: hosts[0]). Do not mint per-host intents.\n\n' +
+          'Needs the user\'s approval: one intent that names all the hosts, ' +
+          'wdc_deploy_create_intent(operation: "group", hosts). It is refused for any other list of hosts.\n\n' +
           'Args:\n' +
           '  domain: Site domain.\n' +
-          '  hosts: 2-20 host names from the deploy settings (the intent is checked against the first).\n' +
-          '  intentToken: Approved deploy intent for hosts[0].\n\n' +
+          '  hosts: 2-20 host names from the deploy settings.\n' +
+          '  intentToken: Approved group intent for exactly these hosts.\n\n' +
           'Returns: { groupId, hostCount }. Follow it with wdc_deploy_group_status.',
         inputSchema: {
           domain: DomainSchema,
-          hosts: z
-            .array(HostSchema)
-            .min(2)
-            .max(20)
-            .refine(h => new Set(h).size === h.length, 'hosts must not repeat')
-            .describe('Target host names (2-20, no repeats).'),
-          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "deploy", host: hosts[0]).'),
+          hosts: GroupHostsSchema,
+          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "group", hosts).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },

@@ -13,7 +13,7 @@ internal static class TestSettings
         using (var conn = database.CreateConnection())
         {
             conn.Execute("""
-                CREATE TABLE settings (
+                CREATE TABLE IF NOT EXISTS settings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     category TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
                     value_type TEXT NOT NULL DEFAULT 'string', description TEXT,

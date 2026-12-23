@@ -36,6 +36,7 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
     private protected readonly RecordingBroadcaster _events = new();
     private protected WebApplication _app = null!;
     private HttpClient _client = null!;
+    private protected readonly Mock<IDeployIntentValidator> _validator = new();
     private protected string _base = "";
     private protected HttpStatusCode _health = HttpStatusCode.OK;
     private long _lastDeploy;
@@ -54,17 +55,16 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
         var sites = new Mock<ISiteRegistry>();
         sites.Setup(s => s.GetSite(_domain)).Returns(
             new SiteConfig { Domain = _domain, DocumentRoot = Path.Combine(Source, "www") });
-        var validator = new Mock<IDeployIntentValidator>();
-        validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+        _validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(IntentValidationResult.Allow());
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(database);
-        builder.Services.AddSingleton(new SettingsStore(database));
+        builder.Services.AddSingleton(TestSettings.WithMcp(Path.Combine(_temp, "state.db")));
         builder.Services.AddSingleton(sites.Object);
-        builder.Services.AddSingleton(validator.Object);
+        builder.Services.AddSingleton(_validator.Object);
         builder.Services.AddSingleton<IDeployEventBroadcaster>(_events);
         builder.Services.AddSingleton<IDeployRunsRepository, DeployRunsRepository>();
         builder.Services.AddSingleton<IDeployGroupsRepository, DeployGroupsRepository>();
@@ -171,6 +171,16 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
     private protected async Task<(HttpStatusCode Status, JsonElement Body)> Post(string path, object? body = null)
     {
         using var resp = await _client.PostAsJsonAsync(path, body ?? new { });
+        return (resp.StatusCode, await resp.Content.ReadFromJsonAsync<JsonElement>());
+    }
+
+    /// <summary>Same as <see cref="Post"/>, as an AI client with an approved intent.</summary>
+    private protected async Task<(HttpStatusCode Status, JsonElement Body)> PostAsAgent(string path, object body)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "mcp-token");
+        req.Headers.Add("X-Intent-Token", "intent.token.sig");
+        using var resp = await _client.SendAsync(req);
         return (resp.StatusCode, await resp.Content.ReadFromJsonAsync<JsonElement>());
     }
 
@@ -384,6 +394,59 @@ public sealed class DeployRunEndpointTests : DeployEndpointTestBase
         var mail = await smtp.Message.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Contains("RCPT TO:<dev@example.com>", mail, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("deploy FAILED on production", mail);
+    }
+}
+
+/// <summary>What an approval given to an AI client covers.</summary>
+public sealed class DeployAgentEndpointTests : DeployEndpointTestBase
+{
+    [Theory]
+    [InlineData("localPaths")]
+    [InlineData("localOptions")]
+    public async Task Deploy_RefusesPathsFromTheRequest_BeforeUsingTheApproval(string field)
+    {
+        SaveSettings([Host("staging")]);
+        var (status, body) = await PostAsAgent($"{Api}/deploy", new Dictionary<string, object>
+        {
+            ["host"] = "staging", [field] = new { source = Source, target = Target("production"), keepReleases = 1 },
+        });
+
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        Assert.Equal("mcp_forbidden", body.GetProperty("error").GetString());
+        Assert.Empty(_validator.Invocations);
+        Assert.False(Directory.Exists(Target("production")));
+    }
+
+    [Fact]
+    public async Task Group_NeedsAnApprovalThatNamesEveryHost()
+    {
+        SaveSettings([Host("staging"), Host("production")]);
+        _validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(IntentValidationResult.Deny("host_mismatch"));
+
+        var (status, _) = await PostAsAgent($"{Api}/groups", new { hosts = new[] { "staging", "Production" } });
+
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        _validator.Verify(x => x.ValidateAndConsumeAsync("intent.token.sig", "deploy_group", _domain,
+            "production, staging", false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("../other")]
+    [InlineData("log/../../other")]
+    [InlineData(".")]
+    public async Task Deploy_RefusesASharedFolderOutsideTheRelease(string shared)
+    {
+        var other = Path.Combine(Target("production"), "releases", "other");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "keep.txt"), "keep");
+        SaveSettings([Host("production", ("sharedDirs", new[] { shared }))]);
+
+        var run = await DeployVersion("1", expectSuccess: false);
+
+        Assert.Equal("Failed", run.Phase);
+        Assert.Contains("must lie inside the release", run.Error);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(other, "keep.txt")));
     }
 }
 

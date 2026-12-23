@@ -689,23 +689,22 @@ internal static class DeployEndpoints
             if (hosts.Count < 2)
                 return Results.BadRequest(new { error = "groups_require_2_or_more_hosts", got = hosts.Count });
 
-            // Phase 7.5+++ — optional MCP intent gate. Group deploy uses kind=deploy
-            // (not 'group') because the per-host underlying operation IS deploy;
-            // a single intent token can authorize the whole fan-out. Validates
-            // against the FIRST host so MCP grants matching by exact host still
-            // work (the group shares one token across all hosts). Token can come
-            // from header X-Intent-Token or body.intentToken.
+            // Optional MCP intent gate. One token approves the whole group, so it
+            // names every host: kind deploy_group, host = the sorted list. Token can
+            // come from header X-Intent-Token or body.intentToken.
             var grpIntentToken = ctx.Request.Headers["X-Intent-Token"].FirstOrDefault();
             if (string.IsNullOrEmpty(grpIntentToken)
                 && root.TryGetProperty("intentToken", out var grpTokenEl))
                 grpIntentToken = grpTokenEl.GetString();
             if (!string.IsNullOrEmpty(grpIntentToken) || NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken)
             {
+                if (hosts.Any(h => h.Contains(',')))
+                    return Results.BadRequest(new { error = "invalid_host_name", detail = "A host name may not contain a comma." });
                 var grpAllowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
                 var verdict = await intentValidator.ValidateAndConsumeAsync(
-                    grpIntentToken ?? "", "deploy", domain, hosts[0], grpAllowUnconfirmed, ct);
+                    grpIntentToken ?? "", "deploy_group", domain, GroupIntentHost(hosts), grpAllowUnconfirmed, ct);
                 if (!verdict.Ok)
                     return Results.Json(new { error = "intent_rejected", reason = verdict.Reason, detail = verdict.Detail },
                         statusCode: verdict.Reason == "pending_confirmation" ? 425 : 403);
@@ -1143,6 +1142,16 @@ internal static class DeployEndpoints
             var intentToken = root.TryGetProperty("intentToken", out var tEl) ? tEl.GetString() : null;
             var triggeredBy = Trigger(intentToken);
 
+            // An approval names the site and the host, so an AI client deploys what the
+            // operator configured for that host and nothing else.
+            if (NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken
+                && root.EnumerateObject().Any(p => p.Name is "localPaths" or "localOptions"))
+                return Results.Json(new
+                {
+                    error = "mcp_forbidden",
+                    detail = "localPaths and localOptions are not available to the MCP token; the host's deploy settings decide.",
+                }, statusCode: 403);
+
             // `localPaths: {source, target}` resolved in priority:
             //   1) Body wins (ad-hoc / E2E override).
             //   2) Fallback to per-host settings on disk so the GUI can dispatch
@@ -1343,6 +1352,11 @@ internal static class DeployEndpoints
             return Results.Accepted($"/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}",
                 new { deployId, status = "queued", note = "local backend — copying files" });
         });
+
+        // The host an intent for a whole group is bound to; services/mcp-server/src/tools/deploy.ts
+        // builds the same string.
+        static string GroupIntentHost(IEnumerable<string> hosts) =>
+            string.Join(", ", hosts.Select(h => h.ToLowerInvariant()).Order(StringComparer.Ordinal));
 
         // `snapshot: true` or `snapshot: { include: true }` (the GUI's shape).
         static bool SnapshotRequested(System.Text.Json.JsonElement root) =>
