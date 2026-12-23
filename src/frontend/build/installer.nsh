@@ -7,6 +7,10 @@
 
 !include WinMessages.nsh
 
+!ifndef WDC_AUTOSTART_TASK
+  !define WDC_AUTOSTART_TASK "NKS WebDev Console"
+!endif
+
 ; Overridable so a test build can aim at a scratch registry key instead of the real PATH.
 !ifndef WDC_PATH_USER
   !define WDC_PATH_USER 'HKCU "Environment"'
@@ -178,8 +182,15 @@ FunctionEnd
   ; The app manifest requires elevation, so the template's --force-run restart
   ; (ExecShellAsUser through the unelevated shell) never starts it. ShellExecute
   ; from here does; the updater passes no --force-run, so it runs only once.
+  ; An update installed because the user quit the app must not open it again:
+  ; electron/main.ts says so in WDC_UPDATE_ON_QUIT.
   ${if} ${isUpdated}
-    ExecShell "open" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    Push $R0
+    ReadEnvStr $R0 "WDC_UPDATE_ON_QUIT"
+    ${if} $R0 != "1"
+      ExecShell "open" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${endif}
+    Pop $R0
   ${endif}
 !macroend
 
@@ -188,5 +199,18 @@ FunctionEnd
     Call un.wdcPathRemoveMachine
   ${else}
     Call un.wdcPathRemoveUser
+  ${endif}
+  ; The "Run on startup" task (electron/autostart.ts). Deleting it needs administrator
+  ; rights, which a per-user uninstall does not have, so ask for them if it is left.
+  ${ifNot} ${isUpdated}
+    Push $R0
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "${WDC_AUTOSTART_TASK}" /F'
+    Pop $R0
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /Query /TN "${WDC_AUTOSTART_TASK}"'
+    Pop $R0
+    ${if} $R0 == "0"
+      ExecShell "runas" "$SYSDIR\schtasks.exe" '/Delete /TN "${WDC_AUTOSTART_TASK}" /F' SW_HIDE
+    ${endif}
+    Pop $R0
   ${endif}
 !macroend

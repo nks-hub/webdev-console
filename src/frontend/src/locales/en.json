@@ -3181,9 +3181,9 @@
       "resetSettingsHint": "Deletes all settings: ports, the catalog address, the catalog sign-in and service autostart. Sites, databases, downloaded binaries and plugins stay.",
       "factoryReset": "Factory reset",
       "factoryResetHeading": "Full factory reset",
-      "factoryResetHint": "A settings reset plus deleting every site, database and plugin state. Binaries in the binaries folder stay, so Apache, PHP and MySQL need not be downloaded again.",
+      "factoryResetHint": "A settings reset plus deleting every site, database and plugin state. Backups and downloaded binaries stay, so Apache, PHP and MySQL need not be downloaded again.",
       "resetConfirmButton": "Delete and restart",
-      "factoryConfirm": "Delete every site, database, setting and plugin state? Binaries in the binaries folder stay. This cannot be undone.",
+      "factoryConfirm": "Delete every site, database, setting and plugin state? Backups and binaries stay. This cannot be undone.",
       "resetConfirm": "Delete all settings? Sites, databases and binaries stay. The app then restarts and the welcome wizard opens again.",
       "restarting": "Done. The app is restarting and the window will reload…",
       "factoryConfirmButton": "Yes, delete everything"
@@ -4094,7 +4094,9 @@
       "updateReadyBody": "Version {version} has been downloaded.",
       "updateRestartButton": "Restart and install",
       "noUpdateBody": "NKS WebDev Console is up to date.",
-      "updateReadyTitle": "Update ready"
+      "updateReadyTitle": "Update ready",
+      "updateInstallFailedTitle": "Update was not installed",
+      "updateInstallFailedBody": "The installer did not start, so WebDev Console keeps running in the current version. Try again, or download the new version from the release page. Details are in the log."
     }
   },
   "mcpConnect": {

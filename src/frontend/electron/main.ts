@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, protocol, net, ipcMain, clipboard, screen } from 'electron'
-import { dirname, join, resolve, sep } from 'path'
+import { basename, dirname, join, resolve, sep } from 'path'
 import { pathToFileURL } from 'node:url'
 import { spawn, execFile, ChildProcess } from 'child_process'
 import { readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, readdirSync, lstatSync, readlinkSync, statSync, copyFileSync, mkdirSync } from 'fs'
@@ -28,7 +28,8 @@ import {
   showOsNotification,
   updateNotificationPrefs,
 } from './notifications'
-import { defaultWindowState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, type WindowState } from './windowBounds'
+import { defaultWindowState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, onConnectedDisplay, type WindowState } from './windowBounds'
+import { autostartTaskEnabled, setAutostartTask } from './autostart'
 import { runMcpSelftest } from './mcpSelftest'
 import type { OsNotifyPayload } from '../src/services/osNotificationShared'
 
@@ -177,8 +178,8 @@ function startSentryIfConsented(): void {
   app.on('window-all-closed', () => Sentry.addBreadcrumb({ category: 'app', message: 'window-all-closed', level: 'info' }))
 }
 
-const startedAtLogin = process.argv.includes('--hidden')
-  || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+// macOS knows this only once the app is ready, so it is completed at startup below.
+let startedAtLogin = process.argv.includes('--hidden')
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let daemon: ChildProcess | null = null
@@ -302,13 +303,17 @@ function isSafeExternalUrl(url: string): boolean {
 // which every service (SiteManager, BackupManager, TelemetryConsent,
 // PluginState, PhpExtensionOverrides, BinaryManager, all plugins) consults.
 const appInstallDir = app.isPackaged ? dirname(process.execPath) : app.getAppPath()
-const isPortable = existsSync(join(appInstallDir, 'portable.txt'))
+// The single-file portable .exe unpacks the app into a temporary folder that is
+// deleted on exit; its launcher says where the .exe itself lies.
+const portableExeDir = app.isPackaged ? process.env.PORTABLE_EXECUTABLE_DIR : undefined
+const isPortable = !!portableExeDir
+  || existsSync(join(appInstallDir, 'portable.txt'))
   || existsSync(join(process.cwd(), 'portable.txt'))
 
 let portableWdcDir: string | null = null
 if (isPortable) {
   // Store all user data next to the app binary instead of %APPDATA%
-  const portableDir = join(appInstallDir, 'data')
+  const portableDir = join(portableExeDir ?? appInstallDir, 'data')
   app.setPath('userData', portableDir)
   portableWdcDir = join(portableDir, 'wdc')
   process.env.WDC_DATA_DIR = portableWdcDir
@@ -835,13 +840,13 @@ function loadWindowState(): WindowState {
     if (typeof parsed.width === 'number' && typeof parsed.height === 'number'
       && parsed.width >= 400 && parsed.height >= 300
       && parsed.width <= 10000 && parsed.height <= 10000) {
-      return {
+      return onConnectedDisplay({
         width: parsed.width,
         height: parsed.height,
         x: typeof parsed.x === 'number' ? parsed.x : undefined,
         y: typeof parsed.y === 'number' ? parsed.y : undefined,
         maximized: !!parsed.maximized,
-      }
+      }, screen.getAllDisplays().map((d) => d.workArea))
     }
   } catch { /* missing or malformed — use defaults */ }
   return defaults
@@ -905,7 +910,14 @@ async function createWindow() {
     }
   })
 
-  if (saved.maximized) win.maximize()
+  // maximize() also shows the window, so it waits until there is a page to show
+  // and, after a start at sign-in, until the user opens the window.
+  let maximizeOnShow = !!saved.maximized
+  win.once('show', () => {
+    if (!maximizeOnShow) return
+    maximizeOnShow = false
+    win?.maximize()
+  })
 
   // Wait for daemon port file before loading renderer
   const info = await waitForPortFile()
@@ -1006,7 +1018,9 @@ async function createWindow() {
 
   // Launched by the login item: start in the tray, like after closing.
   win.once('ready-to-show', () => {
-    if (!startedAtLogin) win?.show()
+    if (startedAtLogin) return
+    if (maximizeOnShow) win?.maximize()
+    win?.show()
   })
 
   // Minimize to tray on close instead of quitting
@@ -1031,7 +1045,7 @@ async function createWindow() {
         height: bounds.height,
         x: bounds.x,
         y: bounds.y,
-        maximized: win.isMaximized(),
+        maximized: win.isMaximized() || maximizeOnShow,
       })
     }, 500)
   }
@@ -1553,20 +1567,43 @@ async function checkForAppUpdates(showNoUpdateDialog = false) {
 async function installUpdateAndRestart() {
   isQuitting = true
   await shutdownDaemon()
+  // quitAndInstall() reports most failures through the 'error' event and returns
+  // normally, and some not at all. When the app is still here after that, the
+  // installer did not take over: keep the app usable instead of leaving it
+  // quitting with no daemon.
+  let settled = false
+  const recover = (reason: unknown) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    electronAutoUpdater.removeListener('error', recover)
+    log.error('[updater] the update was not installed', reason)
+    process.env[INSTALL_ON_QUIT_ENV] = '1'
+    if (process.platform === 'linux') app.requestSingleInstanceLock()
+    isQuitting = false
+    restartDaemonManually()
+    dialog.showErrorBox(notificationText('updateInstallFailedTitle'), notificationText('updateInstallFailedBody'))
+  }
+  // Squirrel.Mac unpacks the update before it quits the app.
+  const timer = setTimeout(() => recover('timed out'), process.platform === 'darwin' ? 120_000 : 20_000)
+  electronAutoUpdater.on('error', recover)
+  delete process.env[INSTALL_ON_QUIT_ENV]
+  // The new AppImage starts before this process ends and would find the lock taken.
+  if (process.platform === 'linux') app.releaseSingleInstanceLock()
   try {
     // Silent: the assisted NSIS installer otherwise walks the user through the
     // whole wizard again (install mode, directory, finish) on every update.
-    // No force-run: build/installer.nsh restarts the app itself, because the
-    // template's restart cannot start an app that requires elevation.
-    electronAutoUpdater.quitAndInstall(true, false)
+    // No force-run on Windows: build/installer.nsh restarts the app itself, because
+    // the template's restart cannot start an app that requires elevation.
+    electronAutoUpdater.quitAndInstall(true, process.platform !== 'win32')
   } catch (e) {
-    // The installer did not take over: keep the app usable instead of
-    // leaving it quitting with no daemon.
-    log.error('[updater] quitAndInstall failed', e)
-    isQuitting = false
-    restartDaemonManually()
+    recover(e)
   }
 }
+
+// Tells build/installer.nsh that the update runs because the user quit the app,
+// so it must not open the app again. The installer inherits the environment.
+const INSTALL_ON_QUIT_ENV = 'WDC_UPDATE_ON_QUIT'
 
 async function setupAutoUpdater() {
   if (!app.isPackaged || isPortable) {
@@ -1585,6 +1622,7 @@ async function setupAutoUpdater() {
     }
     autoUpdater.autoDownload = true
     autoUpdater.autoInstallOnAppQuit = true
+    process.env[INSTALL_ON_QUIT_ENV] = '1'
 
     autoUpdater.on('checking-for-update', () => {
       checkingForUpdates = true
@@ -1594,6 +1632,9 @@ async function setupAutoUpdater() {
       updateTray()
     })
     autoUpdater.on('update-available', (info) => {
+      // The updater replaces the finished download with this one; if that fails,
+      // nothing is left to install.
+      updateDownloaded = false
       setUpdaterStatus('downloadingVersion', { version: info.version })
       setUpdaterState({ status: 'downloading', version: info.version, percent: 0, transferred: null, total: null, error: null, checkedAt: new Date().toISOString() })
       updateTray()
@@ -1704,9 +1745,10 @@ app.on('before-quit', async (event) => {
  * os.homedir() + app.getPath('userData'). What we nuke, and why:
  *
  * 1. **~/.wdc/** (daemon data root — same path on all three OSes unless the
- *    user set WDC_DATA_DIR) — state.db, sites/, binaries/, ssl/, logs/,
- *    generated/, plugins/, backups/, cloudflare/. Without this the daemon
- *    re-reads site TOMLs on next boot and "factory reset did nothing".
+ *    user set WDC_DATA_DIR) — state.db, sites/, ssl/, logs/, generated/,
+ *    plugins/, cloudflare/. Without this the daemon re-reads site TOMLs on
+ *    next boot and "factory reset did nothing". binaries/ and backups/ stay,
+ *    as the confirmation promises.
  *
  * 2. **Electron userData** (`app.getPath('userData')`) — Local Storage
  *    levelDB where authStore stashes `nks-wdc-sso-token` (user reported
@@ -1747,8 +1789,16 @@ async function performFactoryWipe() {
 
   // 1. Daemon data root — WDC_DATA_DIR takes precedence (portable mode),
   //    else default ~/.wdc which works the same on Win/macOS/Linux.
+  //    Entry by entry, so one locked file does not keep the rest.
+  function wipeContents(dir: string, keep: string[], label: string) {
+    let names: string[] = []
+    try { names = readdirSync(dir) } catch { return }
+    for (const name of names) {
+      if (!keep.includes(name.toLowerCase())) safeRm(join(dir, name), `${label}/${name}`)
+    }
+  }
   const wdcRoot = process.env.WDC_DATA_DIR || join(homedir(), '.wdc')
-  safeRm(wdcRoot, 'daemon data root')
+  wipeContents(wdcRoot, ['binaries', 'backups'], 'daemon data root')
 
   // 2. Electron userData — wipe the whole dir so the `@nks-hub/` parent
   //    wrapper also goes (user complained "v application support je stale
@@ -1759,7 +1809,9 @@ async function performFactoryWipe() {
   //    worth keeping a partial artifact lying around.
   try {
     const userData = app.getPath('userData')           // .../Application Support/@nks-hub/webdev-console
-    safeRm(userData, 'Electron userData')
+    // A portable copy has the daemon data root inside userData.
+    if (portableWdcDir) wipeContents(userData, [basename(portableWdcDir)], 'Electron userData')
+    else safeRm(userData, 'Electron userData')
     // Also nuke the @nks-hub parent wrapper if it's now empty so the user
     // doesn't see a stray `@nks-hub/` folder in Application Support. We
     // resolve the parent dynamically — on macOS it's the @org wrapper;
@@ -2162,7 +2214,10 @@ ipcMain.handle('restart-app', async () => {
   log.info('[restart-app] relaunching')
   isQuitting = true
   await shutdownDaemon()
-  app.relaunch()
+  // An AppImage and the portable .exe run from an unpacked copy that is gone after
+  // the exit, so the file itself has to be started.
+  const packedFile = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE
+  app.relaunch(app.isPackaged && packedFile ? { execPath: packedFile, args: process.argv.slice(1) } : undefined)
   app.exit(0)
   return true
 })
@@ -2378,24 +2433,53 @@ ipcMain.handle('telemetry-consent-changed', async () => {
   return { active: sentryStarted, consent: hasCrashReportConsent() }
 })
 
-// "Run at startup" is the OS login item itself, not a stored setting.
-// Portable copies move with their folder and dev runs launch electron.exe,
-// so neither registers one; Linux has no login-item API in Electron.
+// "Run at startup" is the OS login item (a sign-in task on Windows, see
+// autostart.ts), not a stored setting. Portable copies move with their folder and
+// dev runs launch electron.exe, so neither registers one; Linux has no login-item
+// API in Electron.
 const LOGIN_ITEM_ARGS = ['--hidden']
 const autostartSupported = app.isPackaged && !isPortable && process.platform !== 'linux'
-function autostartState() {
-  return {
-    supported: autostartSupported,
-    enabled: autostartSupported && app.getLoginItemSettings({ args: LOGIN_ITEM_ARGS }).openAtLogin,
+async function autostartState() {
+  const enabled = autostartSupported && (process.platform === 'win32'
+    ? await autostartTaskEnabled()
+    : app.getLoginItemSettings().openAtLogin)
+  return { supported: autostartSupported, enabled }
+}
+async function setAutostart(enabled: boolean) {
+  if (process.platform !== 'win32') {
+    app.setLoginItemSettings({ openAtLogin: enabled })
+    return
   }
+  await setAutostartTask(enabled, process.execPath, LOGIN_ITEM_ARGS)
+  // Earlier versions wrote the Run registry key, which Windows ignores for this app.
+  app.setLoginItemSettings({ openAtLogin: false, args: LOGIN_ITEM_ARGS })
 }
 ipcMain.handle('autostart-get', () => autostartState())
-ipcMain.handle('autostart-set', (_evt, enabled: unknown) => {
-  if (autostartSupported) app.setLoginItemSettings({ openAtLogin: enabled === true, args: LOGIN_ITEM_ARGS })
+ipcMain.handle('autostart-set', async (_evt, enabled: unknown) => {
+  try {
+    if (autostartSupported) await setAutostart(enabled === true)
+  } catch (err) {
+    // The renderer compares the returned state with what it asked for.
+    log.error('[autostart] could not change the sign-in task', err)
+  }
   return autostartState()
 })
 
+/** Turns the ignored Run registry entry of an earlier version into the sign-in task. */
+async function migrateLoginItem() {
+  if (process.platform !== 'win32' || !autostartSupported) return
+  if (!app.getLoginItemSettings({ args: LOGIN_ITEM_ARGS }).openAtLogin) return
+  try {
+    await setAutostart(true)
+    log.info('[autostart] login item replaced by a sign-in task')
+  } catch (err) {
+    log.warn('[autostart] could not replace the login item', err)
+  }
+}
+
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin') startedAtLogin ||= app.getLoginItemSettings().wasOpenedAtLogin
+  void migrateLoginItem()
   // Banner: one line with every state a support ticket asks for.
   // Landing at INFO level so it's always in main.log regardless of
   // level filtering — makes "which version did they run" + "where

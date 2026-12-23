@@ -3181,9 +3181,9 @@
       "resetSettingsHint": "Smaže všechna nastavení: porty, adresu katalogu, přihlášení ke katalogu a automatické spouštění služeb. Weby, databáze, stažené binárky a pluginy zůstanou.",
       "factoryReset": "Tovární reset",
       "factoryResetHeading": "Kompletní tovární reset",
-      "factoryResetHint": "Reset nastavení a k tomu smazání všech webů, databází a stavu pluginů. Binárky ve složce binaries zůstanou, aby se nemuselo znovu stahovat Apache, PHP a MySQL.",
+      "factoryResetHint": "Reset nastavení a k tomu smazání všech webů, databází a stavu pluginů. Zálohy a stažené binárky zůstanou, aby se nemuselo znovu stahovat Apache, PHP a MySQL.",
       "resetConfirmButton": "Smazat a restartovat",
-      "factoryConfirm": "Smazat všechny weby, databáze, nastavení a stav pluginů? Binárky ve složce binaries zůstanou. Tuto operaci nejde vrátit.",
+      "factoryConfirm": "Smazat všechny weby, databáze, nastavení a stav pluginů? Zálohy a binárky zůstanou. Tuto operaci nejde vrátit.",
       "resetConfirm": "Smazat všechna nastavení? Weby, databáze a binárky zůstanou. Aplikace se potom restartuje a znovu se otevře uvítací průvodce.",
       "restarting": "Hotovo. Aplikace se restartuje a okno se znovu načte…",
       "factoryConfirmButton": "Ano, smazat všechno"
@@ -4094,7 +4094,9 @@
       "updateReadyBody": "Verze {version} je stažená.",
       "updateRestartButton": "Restartovat a nainstalovat",
       "noUpdateBody": "NKS WebDev Console je aktuální.",
-      "updateReadyTitle": "Aktualizace je připravená"
+      "updateReadyTitle": "Aktualizace je připravená",
+      "updateInstallFailedTitle": "Aktualizace se nenainstalovala",
+      "updateInstallFailedBody": "Instalátor se nespustil, WebDev Console proto běží dál ve stávající verzi. Zkuste to znovu, nebo si novou verzi stáhněte ze stránky vydání. Podrobnosti jsou v logu."
     }
   },
   "mcpConnect": {

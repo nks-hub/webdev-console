@@ -30,6 +30,35 @@ test.describe('Settings update contract', () => {
     expect(preload).toMatch(/updaterInstall: \(\): Promise<boolean> => ipcRenderer\.invoke\('updater-install'\)/)
   })
 
+  test('an update that does not start gives the app and the daemon back', () => {
+    const main = read('electron', 'main.ts')
+    const install = main.slice(main.indexOf('async function installUpdateAndRestart'), main.indexOf('async function setupAutoUpdater'))
+    // quitAndInstall() does not throw: it emits 'error' and returns.
+    expect(install).toMatch(/electronAutoUpdater\.on\('error', recover\)[\s\S]*?quitAndInstall\(/)
+    expect(install).toMatch(/const recover = [\s\S]*?isQuitting = false\s*restartDaemonManually\(\)/)
+    expect(install).toMatch(/setTimeout\(\(\) => recover\(/)
+    expect(main).toMatch(/autoUpdater\.on\('update-available'[\s\S]{0,250}?updateDownloaded = false/)
+  })
+
+  test('the app comes back after "Restart and install" and stays closed after a quit', () => {
+    const main = read('electron', 'main.ts')
+    expect(main).toContain("quitAndInstall(true, process.platform !== 'win32')")
+    expect(main).toMatch(/autoInstallOnAppQuit = true\s*process\.env\[INSTALL_ON_QUIT_ENV\] = '1'/)
+    expect(main).toMatch(/delete process\.env\[INSTALL_ON_QUIT_ENV\][\s\S]*?quitAndInstall\(/)
+    const nsh = read('build', 'installer.nsh')
+    expect(nsh).toMatch(/ReadEnvStr \$R0 "WDC_UPDATE_ON_QUIT"\s*\$\{if\} \$R0 != "1"\s*ExecShell "open"/)
+    expect(main).toContain("INSTALL_ON_QUIT_ENV = 'WDC_UPDATE_ON_QUIT'")
+  })
+
+  test('the single-file portable .exe is portable and starts by double click', () => {
+    const main = read('electron', 'main.ts')
+    expect(main).toMatch(/portableExeDir = app\.isPackaged \? process\.env\.PORTABLE_EXECUTABLE_DIR/)
+    expect(main).toMatch(/isPortable = !!portableExeDir/)
+    expect(main).toContain("join(portableExeDir ?? appInstallDir, 'data')")
+    expect(main).toMatch(/packedFile = process\.env\.APPIMAGE \|\| process\.env\.PORTABLE_EXECUTABLE_FILE/)
+    expect(read('electron-builder.yml')).toMatch(/portable:[^:]*?requestExecutionLevel: admin/)
+  })
+
   test('the update tab never opens a raw installer', () => {
     const settings = read('src', 'components', 'pages', 'Settings.vue')
     expect(settings).not.toMatch(/openExternal\(updateCheck\.downloadUrl\)/)

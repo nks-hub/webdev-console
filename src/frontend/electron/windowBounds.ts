@@ -26,3 +26,20 @@ export function defaultWindowState(workArea: Rect): WindowState {
     y: workArea.y + Math.max(0, Math.round((workArea.height - height) / 2)),
   }
 }
+
+// How much of a window must be on a display to find it and drag it back.
+const VISIBLE_WIDTH = 100
+const VISIBLE_HEIGHT = 40
+
+/**
+ * Drops a saved position whose title bar is on none of the connected displays (the
+ * monitor it was on is gone), so the system places the window instead.
+ */
+export function onConnectedDisplay(state: WindowState, workAreas: Rect[]): WindowState {
+  const { x, y, width } = state
+  if (x === undefined || y === undefined) return state
+  const visible = workAreas.some((area) =>
+    Math.min(x + width, area.x + area.width) - Math.max(x, area.x) >= VISIBLE_WIDTH
+    && y >= area.y - VISIBLE_HEIGHT && y <= area.y + area.height - VISIBLE_HEIGHT)
+  return visible ? state : { ...state, x: undefined, y: undefined }
+}

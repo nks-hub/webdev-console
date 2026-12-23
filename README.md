@@ -49,7 +49,7 @@
 
 Download the latest installer from [GitHub Releases](https://github.com/nks-hub/webdev-console/releases):
 
-- Windows: `NKS.WebDev.Console-<version>-setup-x64.exe` (NSIS) or `*-portable-x64.exe`
+- Windows: `NKS.WebDev.Console-<version>-setup-x64.exe` (NSIS) or `*-portable-x64.exe` (keeps its data in a `data` folder next to the .exe and does not update itself)
 - macOS: `NKS.WebDev.Console-<version>-mac-arm64.dmg` or `*.zip`
 - Linux: `NKS.WebDev.Console-<version>-linux-x86_64.AppImage`
 

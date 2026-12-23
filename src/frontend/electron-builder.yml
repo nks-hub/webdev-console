@@ -66,6 +66,9 @@ nsis:
   include: build/installer.nsh
 
 portable:
+  # The launcher starts the app with CreateProcess, which cannot raise the UAC
+  # prompt the app needs, so the launcher itself asks for it.
+  requestExecutionLevel: admin
   artifactName: "NKS-WebDev-Console-${version}-portable-${arch}.${ext}"
 
 mac:

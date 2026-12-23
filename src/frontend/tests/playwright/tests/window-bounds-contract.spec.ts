@@ -1,7 +1,7 @@
 import { test, expect } from './_fixtures'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { defaultWindowState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from '../../../electron/windowBounds'
+import { defaultWindowState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, onConnectedDisplay } from '../../../electron/windowBounds'
 
 // The first window: sized from the primary display, centred, and never smaller than the
 // layout can use. The minimum is checked against the CSS it protects.
@@ -39,8 +39,30 @@ test.describe('Window bounds', () => {
     expect(MIN_WINDOW_WIDTH).toBeGreaterThan(switchHidesAt)
   })
 
+  test('a saved position is used only while its title bar is on a connected display', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1040 }
+    const left = { x: -2560, y: -200, width: 2560, height: 1400 }
+    const at = (x: number, y: number) => ({ width: 1280, height: 800, x, y, maximized: false })
+    expect(onConnectedDisplay(at(-1800, 100), [laptop, left])).toEqual(at(-1800, 100))
+    expect(onConnectedDisplay(at(-1800, 100), [laptop])).toEqual({ ...at(0, 0), x: undefined, y: undefined })
+    // Half off the edge can still be dragged back; a sliver cannot.
+    expect(onConnectedDisplay(at(-640, 0), [laptop]).x).toBe(-640)
+    expect(onConnectedDisplay(at(1900, 0), [laptop]).x).toBeUndefined()
+    expect(onConnectedDisplay(at(100, 1035), [laptop]).x).toBeUndefined()
+    expect(onConnectedDisplay({ width: 1280, height: 800 }, [laptop])).toEqual({ width: 1280, height: 800 })
+  })
+
+  test('a start at sign-in never shows the window, not even a maximized one', () => {
+    const main = read('electron', 'main.ts')
+    expect(main).toMatch(/win\.once\('show', \(\) => \{\s*if \(!maximizeOnShow\) return/)
+    expect(main).toMatch(/if \(startedAtLogin\) return\s*if \(maximizeOnShow\) win\?\.maximize\(\)/)
+    expect(main).toMatch(/maximized: win\.isMaximized\(\) \|\| maximizeOnShow/)
+    expect(main).toMatch(/app\.whenReady\(\)\.then\(async \(\) => \{\s*if \(process\.platform === 'darwin'\) startedAtLogin/)
+  })
+
   test('the main process uses them', () => {
     const main = read('electron', 'main.ts')
+    expect(main).toMatch(/screen\.getAllDisplays\(\)\.map/)
     expect(main).toMatch(/defaultWindowState\(screen\.getPrimaryDisplay\(\)\.workArea\)/)
     expect(main).toMatch(/minWidth: MIN_WINDOW_WIDTH,\s*minHeight: MIN_WINDOW_HEIGHT/)
     // The old fixed first-run size.

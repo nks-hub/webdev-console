@@ -1,6 +1,7 @@
 import { test, expect } from './_fixtures'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { autostartTaskXml, isTaskEnabled } from '../../../electron/autostart'
 
 // General tab switches act on the real thing: the OS login item, the
 // daemon's telemetry consent file, the default PHP setting. They used to
@@ -10,14 +11,45 @@ const root = process.cwd()
 const read = (...parts: string[]) => readFileSync(join(resolve(root), ...parts), 'utf-8')
 
 test.describe('Settings General contract', () => {
-  test('run at startup is the Electron login item', () => {
+  test('run at startup is the OS login item, a sign-in task on Windows', () => {
     const main = read('electron', 'main.ts')
-    expect(main).toMatch(/app\.setLoginItemSettings\(\{ openAtLogin: enabled === true, args: LOGIN_ITEM_ARGS \}\)/)
+    expect(main).toMatch(/app\.setLoginItemSettings\(\{ openAtLogin: enabled \}\)/)
+    // Windows skips a requireAdministrator app in the Run key.
+    expect(read('electron-builder.yml')).toContain('requestedExecutionLevel: requireAdministrator')
+    expect(main).toMatch(/setAutostartTask\(enabled, process\.execPath, LOGIN_ITEM_ARGS\)/)
     expect(main).toMatch(/ipcMain\.handle\('autostart-get'/)
     expect(read('electron', 'preload.ts')).toMatch(/autostartSet: \(enabled: boolean\)[\s\S]*?ipcRenderer\.invoke\('autostart-set', enabled\)/)
     const settings = read('src', 'components', 'pages', 'Settings.vue')
     expect(settings).not.toContain("'general.runOnStartup'")
     expect(settings).toMatch(/@update:run-on-startup="setRunOnStartup"/)
+  })
+
+  test('the sign-in task runs elevated, escapes its values and can be switched off outside WDC', () => {
+    const xml = autostartTaskXml('C:\\Apps & Tools\\WDC.exe', ['--hidden'], 'PC\\Jiří')
+    expect(xml).toContain('<Command>C:\\Apps &amp; Tools\\WDC.exe</Command>')
+    expect(xml).toContain('<Arguments>--hidden</Arguments>')
+    expect(xml.match(/<UserId>PC\\Jiří<\/UserId>/g)).toHaveLength(2)
+    expect(xml).toContain('<RunLevel>HighestAvailable</RunLevel>')
+    // The defaults would end the app after three days and on battery.
+    expect(xml).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>')
+    expect(xml).toContain('<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>')
+    expect(isTaskEnabled(xml)).toBe(true)
+    expect(isTaskEnabled(xml.replace('<Enabled>true</Enabled>\n  </Settings>', '<Enabled>false</Enabled>\n  </Settings>'))).toBe(false)
+    expect(isTaskEnabled('')).toBe(false)
+    // The uninstaller removes the same task.
+    expect(read('build', 'installer.nsh')).toContain('!define WDC_AUTOSTART_TASK "NKS WebDev Console"')
+    expect(read('electron', 'autostart.ts')).toContain("AUTOSTART_TASK = 'NKS WebDev Console'")
+  })
+
+  test('factory reset keeps binaries and backups, as its confirmation says', () => {
+    const main = read('electron', 'main.ts')
+    expect(main).toContain("wipeContents(wdcRoot, ['binaries', 'backups'], 'daemon data root')")
+    expect(main).not.toContain('safeRm(wdcRoot')
+    // The portable data root lies inside userData.
+    expect(main).toMatch(/if \(portableWdcDir\) wipeContents\(userData, \[basename\(portableWdcDir\)\]/)
+    const danger = (lang: string) => JSON.parse(read('src', 'locales', `${lang}.json`)).settings.danger
+    expect(danger('en').factoryConfirm).toContain('Backups and binaries stay')
+    expect(danger('cs').factoryConfirm).toContain('Zálohy a binárky zůstanou')
   })
 
   test('crash reports need consent in main, daemon and renderer', () => {
