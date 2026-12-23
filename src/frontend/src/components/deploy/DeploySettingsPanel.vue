@@ -324,15 +324,15 @@
             </div>
             <ul v-else class="snapshots-timeline">
               <li v-for="snap in filteredSnapshots" :key="snap.id" class="timeline-item"
-                  :class="`tl-${snapshotKind(snap.path)}`">
+                  :class="`tl-${snapshotKind(snap)}`">
                 <span class="timeline-dot"></span>
                 <div class="timeline-content">
                   <div class="timeline-row">
                     <el-tag
-                      :type="snapshotKind(snap.path) === 'pre-deploy' ? 'info' : 'warning'"
+                      :type="snapshotKind(snap) === 'pre-deploy' ? 'info' : 'warning'"
                       size="small" effect="plain"
                     >
-                      {{ snapshotKind(snap.path) === 'pre-deploy'
+                      {{ snapshotKind(snap) === 'pre-deploy'
                           ? t('deploySettings.snapshot.kindPreDeploy')
                           : t('deploySettings.snapshot.kindManual') }}
                     </el-tag>
@@ -559,9 +559,9 @@
               </el-form-item>
               <el-button
                 size="small" plain
-                :loading="testingSlack"
-                :disabled="testingSlack || !settings.notifications.slackWebhook"
-                @click="onTestSlack"
+                :loading="testingChannel === 'slack'"
+                :disabled="testingChannel !== null || !settings.notifications.slackWebhook"
+                @click="onTestChannel('slack')"
               >
                 {{ t('deploySettings.notifications.testSlack') }}
               </el-button>
@@ -612,6 +612,36 @@
                   />
                 </div>
               </el-form-item>
+              <div class="form-row">
+                <el-form-item :label="t('deploySettings.notifications.smtpHost')" style="flex: 1">
+                  <el-input v-model="settings.notifications.smtpHost" placeholder="127.0.0.1" clearable />
+                </el-form-item>
+                <el-form-item :label="t('deploySettings.notifications.smtpPort')" style="width: 120px">
+                  <el-input-number
+                    v-model="settings.notifications.smtpPort"
+                    :min="1" :max="65535" :controls="false"
+                    :value-on-clear="null"
+                    placeholder="1025"
+                    style="width: 120px"
+                  />
+                </el-form-item>
+              </div>
+              <el-form-item :label="t('deploySettings.notifications.mailFrom')">
+                <el-input
+                  v-model="settings.notifications.mailFrom"
+                  placeholder="deploy@webdevconsole.localhost"
+                  clearable
+                />
+                <div class="field-hint">{{ t('deploySettings.notifications.smtpHint') }}</div>
+              </el-form-item>
+              <el-button
+                size="small" plain
+                :loading="testingChannel === 'email'"
+                :disabled="testingChannel !== null || settings.notifications.emailRecipients.length === 0"
+                @click="onTestChannel('email')"
+              >
+                {{ t('deploySettings.notifications.testEmail') }}
+              </el-button>
             </el-card>
 
             <!-- Triggers card — applies across both channels -->
@@ -822,8 +852,34 @@
           </div>
         </el-form-item>
 
+        <!-- The built-in backend deploys between these two folders. The SSH fields
+             below are for a deploy plugin. -->
+        <el-divider content-position="left">
+          {{ t('deploySettings.hostDialog.localPathsTitle') }}
+        </el-divider>
+        <div class="field-hint" style="margin-top: -8px; margin-bottom: var(--wdc-space-2)">
+          {{ t('deploySettings.hostDialog.localPathsHelp') }}
+        </div>
+        <el-form-item :label="t('deploySettings.hostDialog.localSourcePath')" prop="localSourcePath">
+          <el-input
+            id="host-local-source"
+            v-model="hostForm.localSourcePath"
+            :placeholder="t('deploySettings.hostDialog.localSourcePathPlaceholder')"
+            clearable
+          />
+        </el-form-item>
+        <el-form-item :label="t('deploySettings.hostDialog.localTargetPath')" prop="localTargetPath">
+          <el-input
+            id="host-local-target"
+            v-model="hostForm.localTargetPath"
+            :placeholder="t('deploySettings.hostDialog.localTargetPathPlaceholder')"
+            clearable
+          />
+        </el-form-item>
+
+        <el-divider content-position="left">{{ t('deploySettings.hostDialog.sshTitle') }}</el-divider>
         <div class="form-row">
-          <el-form-item :label="t('deploySettings.hostDialog.sshHost')" prop="sshHost" required style="flex: 1">
+          <el-form-item :label="t('deploySettings.hostDialog.sshHost')" prop="sshHost" :required="!isLocalHost" style="flex: 1">
             <el-input
               id="host-ssh-host"
               v-model="hostForm.sshHost"
@@ -831,7 +887,7 @@
               aria-required="true"
             />
           </el-form-item>
-          <el-form-item :label="t('deploySettings.hostDialog.sshUser')" prop="sshUser" required style="width: 140px">
+          <el-form-item :label="t('deploySettings.hostDialog.sshUser')" prop="sshUser" :required="!isLocalHost" style="width: 140px">
             <el-input
               id="host-ssh-user"
               v-model="hostForm.sshUser"
@@ -839,20 +895,19 @@
               aria-required="true"
             />
           </el-form-item>
-          <el-form-item :label="t('deploySettings.hostDialog.port')" prop="sshPort" required style="width: 90px">
+          <el-form-item :label="t('deploySettings.hostDialog.port')" prop="sshPort" style="width: 90px">
             <el-input-number
               id="host-ssh-port"
               v-model="hostForm.sshPort"
               :min="1"
               :max="65535"
               controls-position="right"
-              aria-required="true"
               style="width: 90px"
             />
           </el-form-item>
         </div>
 
-        <el-form-item :label="t('deploySettings.hostDialog.remotePath')" prop="remotePath" required>
+        <el-form-item :label="t('deploySettings.hostDialog.remotePath')" prop="remotePath" :required="!isLocalHost">
           <el-input
             id="host-remote-path"
             v-model="hostForm.remotePath"
@@ -906,31 +961,8 @@
             clearable
           />
         </el-form-item>
-
-        <!-- Phase 7.5+++ — local-loopback paths. When set, the GUI
-             deploy button can dispatch without supplying localPaths
-             in the body — the daemon falls back to these. -->
-        <el-divider content-position="left">
-          {{ t('deploySettings.hostDialog.localPathsTitle') }}
-        </el-divider>
-        <div class="field-hint" style="margin-top: -8px; margin-bottom: var(--wdc-space-2)">
-          {{ t('deploySettings.hostDialog.localPathsHelp') }}
-        </div>
-        <el-form-item :label="t('deploySettings.hostDialog.localSourcePath')">
-          <el-input
-            id="host-local-source"
-            v-model="hostForm.localSourcePath"
-            :placeholder="t('deploySettings.hostDialog.localSourcePathPlaceholder')"
-            clearable
-          />
-        </el-form-item>
-        <el-form-item :label="t('deploySettings.hostDialog.localTargetPath')">
-          <el-input
-            id="host-local-target"
-            v-model="hostForm.localTargetPath"
-            :placeholder="t('deploySettings.hostDialog.localTargetPathPlaceholder')"
-            clearable
-          />
+        <el-form-item v-if="hostForm.healthCheckUrl" :label="t('deploySettings.wizard.autoRollback')">
+          <el-switch id="host-auto-rollback" v-model="hostForm.autoRollback" />
         </el-form-item>
 
         <!-- Phase 7.5+++ nksdeploy compat — shared dirs/files. Stored
@@ -996,7 +1028,7 @@ import { useI18n } from 'vue-i18n'
 import { formatBytes as formatBytesLocale } from '../../utils/format'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import type { FormInstance, FormRules } from 'element-plus'
+import type { FormInstance, FormItemRule, FormRules } from 'element-plus'
 import { useDeploySettingsStore } from '../../stores/deploySettings'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import HostSettingsCard from './HostSettingsCard.vue'
@@ -1005,9 +1037,8 @@ import { listMcpGrants, subscribeEventsMap, fetchPlugins, daemonBaseUrl, daemonA
 import { onBeforeUnmount } from 'vue'
 import {
   fetchDeploySnapshots,
+  defaultDeployHost,
   defaultDeploySettings,
-  createDeployIntent,
-  confirmDeployIntent,
   restoreSnapshot,
   snapshotNow,
   testHostConnection,
@@ -1060,11 +1091,9 @@ const snapshots = ref<DeploySnapshotEntry[]>([])
 // Phase 7.5+++ — disk impact aggregates over the loaded snapshot list.
 // Drives the inline "12 snapshots · 240 MB" summary; cheap reduce so
 // the operator sees impact without opening a new endpoint.
-// Phase 7.5+++ Snapshots timeline — derive 'kind' from the snapshot
-// path. Daemon writes manual snapshots under …/manual/ and pre-deploy
-// under …/pre-deploy/, so a substring check is enough to bucket them.
-function snapshotKind(path: string): 'pre-deploy' | 'manual' {
-  return path.includes('/pre-deploy/') ? 'pre-deploy' : 'manual'
+// Daemons that do not send `kind` still tell it by the folder of the file.
+function snapshotKind(s: DeploySnapshotEntry): 'pre-deploy' | 'manual' {
+  return s.kind ?? (/[\\/]pre-deploy[\\/]/.test(s.path) ? 'pre-deploy' : 'manual')
 }
 
 // Phase 7.5+++ Hooks redesign — color-code event tags by lifecycle
@@ -1080,7 +1109,7 @@ const snapshotsFilter = ref<'all' | 'pre-deploy' | 'manual'>('all')
 const filteredSnapshots = computed(() =>
   snapshotsFilter.value === 'all'
     ? snapshots.value
-    : snapshots.value.filter(s => snapshotKind(s.path) === snapshotsFilter.value))
+    : snapshots.value.filter(s => snapshotKind(s) === snapshotsFilter.value))
 
 const snapshotsTotalBytes = computed<number>(() =>
   snapshots.value.reduce((sum, s) => sum + (s.sizeBytes ?? 0), 0))
@@ -1329,34 +1358,39 @@ const hostFormRef = ref<FormInstance>()
 // invalidates it (handled via watch below) or close the dialog.
 const testingConnection = ref(false)
 
-// Phase 7.5+++ — Slack test-notification button busy state.
-const testingSlack = ref(false)
-async function onTestSlack(): Promise<void> {
-  if (testingSlack.value) return
-  testingSlack.value = true
+const testingChannel = ref<'slack' | 'email' | null>(null)
+
+/** Sends one test message with the values in the form, saved or not. */
+async function onTestChannel(channel: 'slack' | 'email'): Promise<void> {
+  testingChannel.value = channel
   try {
-    const r = await testNotification(props.domain, {
-      slackWebhook: settings.notifications.slackWebhook,
-    })
-    if (r.ok) {
-      ElNotification({
-        title: t('deploySettings.notifications.testSlackOkTitle'),
-        message: t('deploySettings.notifications.testSlackOkBody', { ms: r.durationMs }),
-        type: 'success',
-        duration: 4000,
-      })
-    } else {
-      ElNotification({
-        title: t('deploySettings.notifications.testSlackFailTitle'),
-        message: r.error ?? t('deploySettings.notifications.testSlackFailGeneric'),
-        type: 'error',
-        duration: 8000,
-      })
-    }
+    const n = settings.notifications
+    const r = await testNotification(props.domain, channel === 'slack'
+      ? { channel, slackWebhook: n.slackWebhook }
+      : {
+          channel,
+          emailRecipients: n.emailRecipients,
+          smtpHost: n.smtpHost || undefined,
+          smtpPort: n.smtpPort || undefined,
+          mailFrom: n.mailFrom || undefined,
+        })
+    ElNotification(r.ok
+      ? {
+          title: t('deploySettings.notifications.testOkTitle'),
+          message: t('deploySettings.notifications.testOkBody', { ms: r.durationMs }),
+          type: 'success',
+          duration: 4000,
+        }
+      : {
+          title: t('deploySettings.notifications.testFailTitle'),
+          message: r.error ?? t('deploySettings.notifications.testFailGeneric'),
+          type: 'error',
+          duration: 8000,
+        })
   } catch (e) {
-    ElMessage.error((e as Error).message || t('deploySettings.notifications.testSlackFailGeneric'))
+    ElMessage.error((e as Error).message || t('deploySettings.notifications.testFailGeneric'))
   } finally {
-    testingSlack.value = false
+    testingChannel.value = null
   }
 }
 
@@ -1424,37 +1458,32 @@ async function onTestConnection(): Promise<void> {
 type HostForm = DeployHostConfig & { _sharedDirsCsv: string; _sharedFilesCsv: string }
 
 function emptyHostForm(): HostForm {
-  return {
-    name: '',
-    sshHost: '',
-    sshUser: 'deploy',
-    sshPort: 22,
-    remotePath: '',
-    branch: 'main',
-    phpBinaryPath: '',
-    composerInstall: true,
-    runMigrations: true,
-    soakSeconds: 30,
-    healthCheckUrl: '',
-    localSourcePath: '',
-    localTargetPath: '',
-    sharedDirs: [],
-    sharedFiles: [],
-    _sharedDirsCsv: '',
-    _sharedFilesCsv: '',
-  }
+  return { ...defaultDeployHost(), _sharedDirsCsv: '', _sharedFilesCsv: '' }
 }
 
 const hostForm = reactive<HostForm>(emptyHostForm())
+
+/** Local folders come as a pair; the SSH fields matter only to a host without them. */
+const isLocalHost = computed(() => !!hostForm.localSourcePath || !!hostForm.localTargetPath)
+const requiredForLocal = (field: 'localSourcePath' | 'localTargetPath', message: string): FormItemRule => ({
+  validator: (_rule, _value, done) => done(isLocalHost.value && !hostForm[field] ? new Error(t(message)) : undefined),
+  trigger: 'blur',
+})
+const requiredForSsh = (field: 'sshHost' | 'sshUser' | 'remotePath', message: string): FormItemRule => ({
+  validator: (_rule, _value, done) => done(!isLocalHost.value && !hostForm[field] ? new Error(t(message)) : undefined),
+  trigger: 'blur',
+})
 
 const hostRules: FormRules = {
   name: [
     { required: true, message: t('deploySettings.hostDialog.rules.nameRequired'), trigger: 'blur' },
     { pattern: /^[a-z0-9_-]+$/, message: t('deploySettings.hostDialog.rules.nameFormat'), trigger: 'blur' },
   ],
-  sshHost: [{ required: true, message: t('deploySettings.hostDialog.rules.sshHostRequired'), trigger: 'blur' }],
-  sshUser: [{ required: true, message: t('deploySettings.hostDialog.rules.sshUserRequired'), trigger: 'blur' }],
-  remotePath: [{ required: true, message: t('deploySettings.hostDialog.rules.remotePathRequired'), trigger: 'blur' }],
+  localSourcePath: [requiredForLocal('localSourcePath', 'deploySettings.hostDialog.rules.localPathsRequired')],
+  localTargetPath: [requiredForLocal('localTargetPath', 'deploySettings.hostDialog.rules.localPathsRequired')],
+  sshHost: [requiredForSsh('sshHost', 'deploySettings.hostDialog.rules.sshHostRequired')],
+  sshUser: [requiredForSsh('sshUser', 'deploySettings.hostDialog.rules.sshUserRequired')],
+  remotePath: [requiredForSsh('remotePath', 'deploySettings.hostDialog.rules.remotePathRequired')],
   branch: [{ required: true, message: t('deploySettings.hostDialog.rules.branchRequired'), trigger: 'blur' }],
 }
 
@@ -1467,6 +1496,7 @@ function openAddHostModal(): void {
 function openEditHostModal(host: DeployHostConfig): void {
   editingHost.value = host.name
   Object.assign(hostForm, {
+    ...emptyHostForm(),
     ...host,
     _sharedDirsCsv: (host.sharedDirs ?? []).join(', '),
     _sharedFilesCsv: (host.sharedFiles ?? []).join(', '),
@@ -1495,6 +1525,7 @@ async function submitHostForm(): Promise<void> {
     composerInstall: hostForm.composerInstall,
     runMigrations: hostForm.runMigrations,
     soakSeconds: hostForm.soakSeconds,
+    autoRollback: hostForm.autoRollback,
   }
   if (hostForm.phpBinaryPath) payload.phpBinaryPath = hostForm.phpBinaryPath
   if (hostForm.healthCheckUrl) payload.healthCheckUrl = hostForm.healthCheckUrl
@@ -1618,7 +1649,7 @@ async function onSnapshotNow(): Promise<void> {
   try {
     const result = await snapshotNow(props.domain)
     ElMessage.success(
-      `Snapshot ok (${formatBytes(result.sizeBytes)} in ${result.durationMs} ms)`,
+      t('deploySettings.snapshot.snapshotDone', { size: formatBytes(result.sizeBytes) }),
     )
     snapshots.value = await fetchDeploySnapshots(props.domain)
   } catch (err) {
@@ -1630,11 +1661,8 @@ async function onSnapshotNow(): Promise<void> {
 }
 
 /**
- * Phase 6.4 — operator-driven snapshot restore. Confirm via type-to-match
- * dialog (mirrors the destructive-deploy modal pattern), mint+confirm an
- * intent token, POST to the daemon's restore endpoint with the X-Intent-Token
- * header. Refreshes the snapshot list afterwards in case the safety .bak
- * created by the SQLite restore mode shows up as a new entry.
+ * Phase 6.4 — operator-driven snapshot restore, confirmed via type-to-match
+ * dialog (mirrors the destructive-deploy modal pattern).
  */
 async function onRestoreSnapshot(snapshot: DeploySnapshotEntry): Promise<void> {
   if (restoringId.value !== null) return
@@ -1665,17 +1693,8 @@ async function onRestoreSnapshot(snapshot: DeploySnapshotEntry): Promise<void> {
 
   restoringId.value = snapshot.id
   try {
-    // Restore intent uses the synthetic host marker matching the daemon's
-    // CheckIntentAsync — see NksDeployRoutes.PostSnapshotRestore.
-    const intent = await createDeployIntent(props.domain, '*restore*', 'restore')
-    await confirmDeployIntent(intent.intentId)
-    const result = await restoreSnapshot(props.domain, snapshot.id, intent.intentToken)
-    // Phase 7.5+++ — daemon now performs a real extract+symlink swap. Surface
-    // the resulting release dir so the operator can confirm what landed.
-    // Falls back to the older mode/bytesProcessed shape for legacy daemons.
-    if (result.error) {
-      ElMessage.error(t('deploySettings.snapshot.restoreFailed', { error: result.error }))
-    } else if (result.swappedTo) {
+    const result = await restoreSnapshot(props.domain, snapshot.id)
+    if (result.swappedTo) {
       const releaseName = result.swappedTo.split(/[/\\]/).pop() ?? ''
       ElNotification({
         title: t('deploySettings.snapshot.restoreOkTitle'),
@@ -1684,17 +1703,9 @@ async function onRestoreSnapshot(snapshot: DeploySnapshotEntry): Promise<void> {
         type: 'success',
         duration: 6000,
       })
-    } else if (result.mode) {
-      ElMessage.success(
-        `Restore ok (${result.mode}, ${formatBytes(result.bytesProcessed ?? 0)} in ${result.durationMs ?? 0} ms)`,
-      )
     } else {
       ElMessage.success(t('deploySettings.snapshot.restoreOkGeneric'))
     }
-    // Refresh — SQLite restore creates a new .bak that may show up if
-    // the daemon ever lists those, and the user wants visual feedback
-    // that the restore landed. The new local-loopback restore also
-    // appends a deploy_runs row that affects history queries.
     snapshots.value = await fetchDeploySnapshots(props.domain)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -1863,6 +1874,7 @@ defineExpose({ saveSettings })
 .field-hint {
   margin-top: var(--wdc-space-1);
   font-size: 12px;
+  line-height: 1.45;
   color: var(--el-text-color-secondary);
 }
 

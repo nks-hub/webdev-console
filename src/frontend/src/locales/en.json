@@ -2217,6 +2217,7 @@
       "name": "Name (slug)",
       "namePlaceholder": "production",
       "nameHelp": "Unique identifier used in CLI and deploy logs. Cannot be changed after creation.",
+      "sshTitle": "Remote server (needs a deploy plugin)",
       "sshHost": "SSH host",
       "sshHostPlaceholder": "192.168.1.10",
       "sshUser": "SSH user",
@@ -2236,8 +2237,8 @@
       "testConnection": "Test connection",
       "testConnectionOk": "TCP probe succeeded ({ms} ms)",
       "testConnectionRequestFailed": "Probe failed: {error}",
-      "localPathsTitle": "Local paths (local-loopback backend)",
-      "localPathsHelp": "When set, the GUI Deploy button uses these automatically. Used for deploying without remote SSH (local tests and fixture sites).",
+      "localPathsTitle": "Folders on this computer",
+      "localPathsHelp": "The folder with the site's files and the folder releases are deployed to. WDC needs both to deploy to this host.",
       "localSourcePath": "Local source path",
       "localSourcePathPlaceholder": "C:/work/sites/blog.loc",
       "localTargetPath": "Local target path",
@@ -2254,32 +2255,24 @@
         "sshHostRequired": "SSH host is required",
         "sshUserRequired": "SSH user is required",
         "remotePathRequired": "Remote path is required",
-        "branchRequired": "Branch is required"
+        "branchRequired": "Branch is required",
+        "localPathsRequired": "Fill in both the source and the target path"
       }
     },
     "wizard": {
       "step1Title": "Host details",
       "step2Title": "Strategy",
       "step3Title": "Verify",
-      "host": "Target name (used in URL)",
-      "hostHint": "Short slug like \"production\" or \"staging\". Used in URL paths and CLI commands.",
-      "hostnameField": "SSH host",
-      "hostnameHint": "Hostname or IP your CI runs ssh against. Must be reachable from this machine.",
-      "userField": "SSH user",
-      "deployPath": "Remote deploy path",
-      "deployPathHint": "Absolute path on the remote host where releases land. Will be created if missing.",
-      "branch": "Branch",
+      "host": "Target name",
+      "hostHint": "Short name like \"production\" or \"staging\". You'll see it in the deploy history.",
       "healthCheckUrl": "Health check URL",
-      "healthCheckHint": "Endpoint that returns 200 once the new release is live. Triggers auto-rollback if it fails.",
+      "healthCheckHint": "Address that answers 200 once the new release works. Leave empty to skip the check.",
       "keepReleases": "Keep N old releases",
       "autoRollback": "Auto-rollback on health check failure",
       "reviewTitle": "Review and finish",
-      "reviewBody": "The wizard will write deploy.neon (and deploy.local.neon for any secrets you supplied). The file lives in your project root and is committable to git.",
+      "reviewBody": "Finishing saves the settings of this site. You can change them any time in the Settings tab.",
       "summary": {
         "target": "Target",
-        "sshHost": "SSH host",
-        "remotePath": "Remote path",
-        "branch": "Branch",
         "healthCheck": "Health check",
         "healthCheckNone": "none",
         "keepReleases": "Keep releases"
@@ -2287,12 +2280,14 @@
       "back": "Back",
       "cancel": "Cancel",
       "next": "Next",
-      "finish": "Finish setup"
+      "finish": "Finish setup",
+      "sourceHint": "Project folder that gets copied into each release. Skipped: .git and node_modules.",
+      "targetHint": "Releases go to its releases subfolder and current always points to the live one. Point the web server at current."
     },
     "snapshot": {
       "title": "Pre-deploy DB snapshot",
       "enabled": "Snapshot DB before each deploy",
-      "enabledHint": "A database dump is created before the atomic symlink switch so you can restore if a migration fails.",
+      "enabledHint": "The database is dumped before anything is copied. If the dump fails, the deploy stops there.",
       "retentionDays": "Retention days",
       "snapshotsTitle": "Recent DB snapshots",
       "restoreTitle": "Restore this snapshot (overwrites live data)",
@@ -2300,8 +2295,8 @@
       "colSize": "Size",
       "switchEnabled": "Enabled",
       "switchDisabled": "Disabled",
-      "detectionTitle": "SQLite detection: Coming in Phase 6.3",
-      "detectionBody": "MySQL / PostgreSQL support and automatic SQLite path detection will be surfaced here once the backend snapshot service is wired.",
+      "detectionTitle": "Which database is saved",
+      "detectionBody": "WDC reads the MySQL, MariaDB or PostgreSQL connection from .env. Without it, WDC takes the SQLite file in the project. The deployed copy is checked first, then the site's folder.",
       "onDemandTitle": "On-demand snapshot",
       "onDemandHint": "Take a database snapshot now without firing a deploy. Useful before manual schema migrations or ad-hoc DB operations.",
       "snapshotNow": "Snapshot database now",
@@ -2319,12 +2314,12 @@
       "kindPreDeploy": "pre-deploy",
       "kindManual": "manual",
       "restoreOkTitle": "Snapshot restored",
-      "restoreOkBody": "current symlink swapped to release {release} ({size}).",
+      "restoreOkBody": "Release {release} is live again ({size}).",
       "restoreOkGeneric": "Snapshot restored.",
-      "restoreFailed": "Snapshot restore failed: {error}",
       "restorePromptTitle": "Restore database snapshot",
       "restorePromptMessage": "Type \"{id}\" to confirm restore. This will OVERWRITE the live database for {domain} with the snapshot taken at {date}. SQLite restores create a .bak safety copy; SQL restores do NOT — make sure you have a separate backup.",
-      "restorePromptMismatch": "Type exactly \"{id}\" to enable Restore"
+      "restorePromptMismatch": "Type exactly \"{id}\" to enable Restore",
+      "snapshotDone": "Database snapshot saved ({size})"
     },
     "hooks": {
       "title": "Lifecycle hooks",
@@ -2363,7 +2358,7 @@
       "slackTitle": "Slack",
       "slackLead": "Slack webhook URL — create one under your Slack workspace's „Apps → Incoming Webhooks“.",
       "emailTitle": "Email",
-      "emailLead": "Recipients who will get an email on the configured events.",
+      "emailLead": "Who gets an e-mail about the events selected below.",
       "triggersTitle": "Triggers",
       "triggersLead": "Which events fire a notification. Applies across all configured channels.",
       "triggersCount": "{n} active",
@@ -2371,10 +2366,6 @@
       "statusOff": "off",
       "statusCount": "{n} recipients",
       "testSlack": "Test Slack",
-      "testSlackOkTitle": "Slack notification sent",
-      "testSlackOkBody": "Test message delivered in {ms} ms.",
-      "testSlackFailTitle": "Slack notification failed",
-      "testSlackFailGeneric": "Webhook call failed.",
       "slackWebhook": "Slack webhook URL",
       "slackWebhookPlaceholder": "https://hooks.slack.com/services/…",
       "emailRecipients": "Email recipients",
@@ -2386,7 +2377,16 @@
       "stateFailure": "Failure",
       "stateAwaitingSoak": "Awaiting soak",
       "stateCancelled": "Cancelled",
-      "save": "Save notifications"
+      "save": "Save notifications",
+      "smtpHost": "SMTP server",
+      "smtpPort": "Port",
+      "mailFrom": "Sender",
+      "smtpHint": "Left empty, mail goes to the local Mailpit. The server must accept mail without a login.",
+      "testEmail": "Send a test e-mail",
+      "testOkTitle": "Test message sent",
+      "testOkBody": "Accepted in {ms} ms.",
+      "testFailTitle": "Test message failed",
+      "testFailGeneric": "The server did not accept the message."
     },
     "advanced": {
       "title": "Advanced settings",
@@ -2398,7 +2398,7 @@
       "keepReleases": "Keep N releases on remote",
       "keepReleasesHint": "Older releases are pruned after each successful deploy.",
       "lockTimeout": "Lock timeout (seconds)",
-      "lockTimeoutHint": "A deploy lock older than this is considered stale and auto-cleared.",
+      "lockTimeoutHint": "How long a deploy waits for another one running to the same target before it gives up.",
       "allowConcurrent": "Allow concurrent deploys to different hosts",
       "switchAllowed": "Allowed",
       "switchSerialised": "Serialised",
@@ -2446,26 +2446,23 @@
       "rollbackToBtn": "Roll back to this",
       "rollbackToConfirmTitle": "Roll back to a specific release",
       "rollbackToConfirmMessage": "Swap the current symlink for host '{host}' to release {releaseId}? This overwrites the live state.",
-      "rollbackToSuccess": "current symlink swapped to release {releaseId}"
+      "rollbackToSuccess": "Release {releaseId} is live"
     },
     "empty": {
       "title": "Deploy {domain}",
-      "description": "Configure deploy targets so you can publish releases from here without leaving WDC. We'll generate a {neon} in your project root (committable to git) plus a gitignored {localNeon} for secrets.",
+      "description": "Set where the site should be deployed and publish new releases from here.",
       "bullets": {
         "zeroDowntime": "Zero-downtime atomic symlink switch",
         "autoRollback": "Auto-rollback on health-check failure",
         "multiHost": "Multi-host (production / staging) with per-host config"
       },
-      "startWizard": "Start setup wizard",
-      "importExisting": "Import existing deploy.neon",
-      "timeEstimate": "First-time setup takes about 3 minutes."
+      "startWizard": "Start setup wizard"
     },
     "errors": {
       "loadFailed": "Could not load deploy state: {error}"
     },
     "placeholders": {
-      "preflightRerun": "Preflight re-run coming in next commit",
-      "configPersistence": "Config persistence wiring coming in next commit"
+      "preflightRerun": "Preflight re-run coming in next commit"
     },
     "health": {
       "ok": "OK",
@@ -2647,7 +2644,7 @@
       "branchPlaceholder": "branch (optional)",
       "branchAria": "Branch",
       "withSnapshot": "With DB snapshot",
-      "withSnapshotTip": "Before deploy, zips the current release directory as a fast rollback artifact — this is NOT a database dump.",
+      "withSnapshotTip": "Saves the database before the deploy. You can restore it in Settings → Snapshots.",
       "deployOne": "Deploy",
       "deployAll": "Deploy {n} hosts",
       "started": "Deploy started",
@@ -2702,7 +2699,7 @@
       "rollbackHistoryMessage": "Roll back to release from {when}?",
       "rollbackBtn": "Yes, rollback",
       "noPreviousDeploy": "No deploy to rollback",
-      "rollbackDispatched": "Rollback dispatched",
+      "rollbackDispatched": "Rolled back",
       "rollbackFailed": "Rollback failed",
       "deployStarted": "Deploy started — watch the drawer",
       "deployStartedSnap": "Deploy started (with pre-deploy snapshot) — watch the drawer",
@@ -3619,7 +3616,7 @@
     "snapshotFailed": "Snapshot failed: {err}",
     "restoreFailed": "Restore failed: {err}",
     "replayFailed": "Replay failed to start: {err}",
-    "groupRollbackDispatched": "Group rollback dispatched ({n} hosts)",
+    "groupRollbackDispatched": "Rolled back {n} hosts",
     "groupRollbackFailed": "Group rollback failed: {err}",
     "openRunFailed": "Could not open run: {err}",
     "startFailed": "Start failed: {err}",
@@ -3653,7 +3650,8 @@
     "tunnelApplied": "Tunnel applied: {url}",
     "applyFailed": "Apply failed: {err}",
     "copied": "Copied: {url}",
-    "clipboardUnavailable": "Clipboard unavailable — URL: {url}"
+    "clipboardUnavailable": "Clipboard unavailable — URL: {url}",
+    "groupRollbackPartial": "Some hosts were not rolled back: {err}"
   },
   "siteApply": {
     "title": "Last configuration apply",

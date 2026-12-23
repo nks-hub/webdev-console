@@ -47,6 +47,7 @@ export interface DeployResultDto {
   finalPhase: DeployPhase
   /** Phase 6.19a — set when this run is part of a multi-host group. */
   groupId?: string | null
+  isPastPonr?: boolean
 }
 
 /** History entry returned by GET /sites/{domain}/history. */
@@ -70,6 +71,18 @@ export interface DeployHistoryEntryDto {
   // checking `error` directly. Optional so daemons that already populate
   // it server-side keep working.
   success?: boolean
+  /** Which operation wrote the row: 'local' is a deploy, 'local-rollback' a rollback, … */
+  backendId?: string
+}
+
+/** Rows of the history that are not a deploy and left no release folder of their own. */
+const NON_RELEASE_BACKENDS = new Set(['local-rollback', 'local-rollback-to', 'manual-snapshot'])
+
+/** True when the entry's release went live once, so the host can be switched back to it. */
+export function isRestorableRelease(entry: DeployHistoryEntryDto): boolean {
+  return !!entry.releaseId
+    && !NON_RELEASE_BACKENDS.has(entry.backendId ?? '')
+    && (entry.finalPhase === 'Done' || entry.finalPhase === 'RolledBack')
 }
 
 /** Response envelope from POST .../deploy. deployId may be null in the 1s
@@ -92,6 +105,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!r.ok) {
     let detail: unknown = null
     try { detail = await r.json() } catch { /* swallow */ }
+    // The daemon explains a refused operation in `detail`; show that sentence, not raw JSON.
+    const reason = (detail as { detail?: unknown } | null)?.detail
+    if (typeof reason === 'string' && reason) throw new Error(reason)
     throw new Error(`HTTP ${r.status} ${r.statusText} ${detail ? JSON.stringify(detail) : ''}`)
   }
   // 202 may have an empty body for some daemon builds — guard the parse
@@ -130,10 +146,12 @@ export function startDeploy(
   )
 }
 
-export function getDeployStatus(domain: string, deployId: string): Promise<DeployResultDto> {
-  return request<DeployResultDto>(
+export async function getDeployStatus(domain: string, deployId: string): Promise<DeployResultDto> {
+  // The built-in backend names the message `error`, the plugin contract `errorMessage`.
+  const r = await request<DeployResultDto & { error?: string | null }>(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/deploys/${encodeURIComponent(deployId)}`,
   )
+  return { ...r, errorMessage: r.errorMessage ?? r.error ?? null }
 }
 
 export async function getDeployHistory(
@@ -173,7 +191,7 @@ export function rollbackToRelease(
   domain: string,
   host: string,
   releaseId: string,
-): Promise<{ status: string; host: string; releaseId: string; swappedTo: string | null; error: string | null }> {
+): Promise<{ status: string; host: string; releaseId: string; swappedTo: string }> {
   return request(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/rollback-to`,
     { method: 'POST', body: JSON.stringify({ host, releaseId }) },
@@ -210,6 +228,8 @@ export interface DeployHostConfig {
   // shared/ into each release. Defaults (log/, temp/) apply when empty.
   sharedDirs?: string[]
   sharedFiles?: string[]
+  /** Go back to the previous release when the health check fails. On when undefined. */
+  autoRollback?: boolean
 }
 
 export interface DeployHookConfig {
@@ -234,6 +254,10 @@ export interface DeployNotificationsConfig {
   slackWebhook?: string
   emailRecipients: string[]
   notifyOn: string[]
+  /** Mail server; the managed Mailpit when empty. */
+  smtpHost?: string
+  smtpPort?: number
+  mailFrom?: string
 }
 
 export interface DeployAdvancedConfig {
@@ -256,6 +280,29 @@ export interface DeploySnapshotEntry {
   createdAt: string
   sizeBytes: number
   path: string
+  kind?: 'pre-deploy' | 'manual'
+}
+
+/** A new host. Migrations change data, so they are off until the user asks for them. */
+export function defaultDeployHost(): DeployHostConfig {
+  return {
+    name: '',
+    sshHost: '',
+    sshUser: '',
+    sshPort: 22,
+    remotePath: '',
+    branch: 'main',
+    phpBinaryPath: '',
+    composerInstall: true,
+    runMigrations: false,
+    soakSeconds: 30,
+    healthCheckUrl: '',
+    localSourcePath: '',
+    localTargetPath: '',
+    sharedDirs: [],
+    sharedFiles: [],
+    autoRollback: true,
+  }
 }
 
 export function defaultDeploySettings(): DeploySettings {
@@ -323,61 +370,21 @@ export async function fetchDeploySnapshots(domain: string): Promise<DeploySnapsh
   }
 }
 
-/**
- * Phase 6.4 — request an MCP intent token from the daemon. Used by the
- * restore flow because the daemon's restore endpoint requires intent
- * gating (kind=restore + host=*restore*) even when called from the GUI.
- *
- * The GUI is trusted (bearer-auth on /api/*), so we mint an intent
- * with `confirm-request` + auto-approve via the GUI confirm modal flow.
- * Returns the raw token string for the X-Intent-Token header.
- */
-export interface IntentTokenResponse {
-  intentId: string
-  intentToken: string
-  expiresAt: string
-}
-
-export async function createDeployIntent(
-  domain: string,
-  host: string,
-  kind: 'deploy' | 'rollback' | 'cancel' | 'restore',
-): Promise<IntentTokenResponse> {
-  return request<IntentTokenResponse>('/api/mcp/intents', {
-    method: 'POST',
-    body: JSON.stringify({ domain, host, kind, expiresIn: 120 }),
-  })
-}
-
-/**
- * Stamp confirmed_at on an intent so destructive endpoints accept it
- * without the X-Allow-Unconfirmed header. The GUI is the trusted
- * confirmation surface — we approve immediately after minting.
- */
-export async function confirmDeployIntent(intentId: string): Promise<void> {
-  await request<void>(`/api/mcp/intents/${encodeURIComponent(intentId)}/confirm`, {
-    method: 'POST',
-  })
-}
-
 export interface RestoreSnapshotResult {
   // Legacy fields kept for backward compat with older daemons.
   deployId?: string
   domain?: string
-  mode?: 'sqlite' | 'mysql' | 'pgsql'
+  mode?: 'sqlite' | 'mysql' | 'pgsql' | 'files'
   bytesProcessed?: number
   durationMs?: number
   // Phase 7.5+++ — real local-loopback restore response.
-  // restored=true means the .zip was extracted + current symlink swapped.
-  // extractedTo / swappedTo are the same Windows release dir path on success.
-  // error is non-null when extraction or symlink swap failed (e.g. permission).
+  // mode 'files' = an older .zip snapshot became the live release swappedTo.
+  // A restore that did not happen is an HTTP error, never a 200.
   restored?: boolean
   sourceDeployId?: string
   backupPath?: string
   backupSizeBytes?: number
-  extractedTo?: string | null
   swappedTo?: string | null
-  error?: string | null
 }
 
 /**
@@ -462,6 +469,10 @@ export interface StartGroupResult {
 export interface RollbackGroupResult {
   groupId: string
   status: string
+  /** Hosts whose deploy never went live, so there was nothing to undo. */
+  skippedHosts?: string[]
+  /** One line per host that could not be rolled back. */
+  error?: string | null
 }
 
 /**
@@ -490,13 +501,13 @@ export async function rollbackDeployGroup(
 export async function startDeployGroup(
   domain: string,
   hosts: string[],
-  options?: Record<string, unknown>,
+  options?: { snapshot?: boolean },
 ): Promise<StartGroupResult> {
   return request<StartGroupResult>(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/groups`,
     {
       method: 'POST',
-      body: JSON.stringify({ hosts, options: options ?? {} }),
+      body: JSON.stringify({ hosts, snapshot: options?.snapshot ?? false }),
     },
   )
 }
@@ -540,8 +551,8 @@ export async function testHook(
 }
 
 /**
- * Phase 7.5+++ — fire one Slack test message via the daemon. Body's
- * slackWebhook overrides settings if present. Returns {ok, durationMs, error?}.
+ * Sends one test message through the daemon. Values in the body win over the
+ * saved settings, so a channel can be tried before saving.
  */
 export interface TestNotificationResult {
   ok: boolean
@@ -551,7 +562,14 @@ export interface TestNotificationResult {
 
 export async function testNotification(
   domain: string,
-  body: { slackWebhook?: string; host?: string } = {},
+  body: {
+    channel?: 'slack' | 'email'
+    slackWebhook?: string
+    emailRecipients?: string[]
+    smtpHost?: string
+    smtpPort?: number
+    mailFrom?: string
+  },
 ): Promise<TestNotificationResult> {
   return request<TestNotificationResult>(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/notifications/test`,
@@ -620,21 +638,12 @@ export async function testHostConnection(
 
 /**
  * POST /api/nks.wdc.deploy/sites/{domain}/snapshots/{deployId}/restore.
- * Caller must mint+confirm an intent first; this helper attaches the
- * X-Intent-Token header. Body always includes `confirm: true` per the
- * daemon's two-gate destructive contract.
+ * The GUI needs no intent token (only MCP callers do); the user has confirmed
+ * by typing the snapshot id, which `confirm: true` tells the daemon.
  */
-export async function restoreSnapshot(
-  domain: string,
-  deployId: string,
-  intentToken: string,
-): Promise<RestoreSnapshotResult> {
+export async function restoreSnapshot(domain: string, deployId: string): Promise<RestoreSnapshotResult> {
   return request<RestoreSnapshotResult>(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/snapshots/${encodeURIComponent(deployId)}/restore`,
-    {
-      method: 'POST',
-      headers: { 'X-Intent-Token': intentToken },
-      body: JSON.stringify({ confirm: true }),
-    },
+    { method: 'POST', body: JSON.stringify({ confirm: true }) },
   )
 }

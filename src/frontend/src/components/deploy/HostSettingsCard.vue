@@ -31,13 +31,13 @@
 
     <div class="card-grid">
       <!-- SSH target row -->
-      <div class="info-row">
+      <div v-if="host.sshHost" class="info-row">
         <span class="info-label">{{ t('deploySettings.hostCardCmp.sshTarget') }}</span>
-        <span class="info-value mono">{{ host.sshUser }}@{{ host.sshHost }}:{{ host.sshPort }}</span>
+        <span class="info-value mono">{{ host.sshUser ? `${host.sshUser}@` : '' }}{{ host.sshHost }}:{{ host.sshPort }}</span>
       </div>
 
       <!-- Remote path -->
-      <div class="info-row">
+      <div v-if="host.remotePath" class="info-row">
         <span class="info-label">{{ t('deploySettings.hostCardCmp.remotePath') }}</span>
         <span class="info-value mono">{{ host.remotePath }}</span>
       </div>

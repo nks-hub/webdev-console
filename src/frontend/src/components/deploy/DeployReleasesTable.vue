@@ -76,7 +76,7 @@
                     size="small"
                     type="warning"
                     plain
-                    :disabled="!e.releaseId"
+                    :disabled="!isRestorableRelease(e)"
                     @click="onRollbackToRelease(e)"
                   >
                     {{ t('deploy.releases.rollbackToBtn') }}
@@ -135,7 +135,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { DeployHistoryEntryDto } from '../../api/deploy'
-import { rollbackToRelease } from '../../api/deploy'
+import { isRestorableRelease, rollbackToRelease } from '../../api/deploy'
 
 const { t } = useI18n()
 const props = defineProps<{ entries: DeployHistoryEntryDto[]; domain: string }>()
@@ -157,13 +157,9 @@ async function onRollbackToRelease(entry: DeployHistoryEntryDto): Promise<void> 
     )
   } catch { return }
   try {
-    const r = await rollbackToRelease(props.domain, entry.host, entry.releaseId)
-    if (r.error) {
-      ElMessage.error(r.error)
-    } else {
-      ElMessage.success(t('deploy.releases.rollbackToSuccess', { releaseId: entry.releaseId }))
-      emit('refresh')
-    }
+    await rollbackToRelease(props.domain, entry.host, entry.releaseId)
+    ElMessage.success(t('deploy.releases.rollbackToSuccess', { releaseId: entry.releaseId }))
+    emit('refresh')
   } catch (e) {
     ElMessage.error((e as Error).message || t('deploy.commandCenter.rollbackFailed'))
   }

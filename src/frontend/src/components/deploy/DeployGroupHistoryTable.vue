@@ -382,8 +382,13 @@ async function onRollbackGroup(row: DeployGroupEntry): Promise<void> {
 
   rollingBackId.value = row.id
   try {
-    await rollbackDeployGroup(props.domain, row.id)
-    ElMessage.success(t('toast.groupRollbackDispatched', { n: hostCount }))
+    const result = await rollbackDeployGroup(props.domain, row.id)
+    if (result.error) {
+      ElMessage({ type: 'warning', duration: 0, showClose: true,
+        message: t('toast.groupRollbackPartial', { err: result.error }) })
+    } else {
+      ElMessage.success(t('toast.groupRollbackDispatched', { n: hostCount - (result.skippedHosts?.length ?? 0) }))
+    }
     // Refresh to reflect rolling_back_all → rolled_back/partial_failure
     await refresh()
   } catch (err) {

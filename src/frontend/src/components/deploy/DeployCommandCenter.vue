@@ -83,7 +83,7 @@ import DeployHistoryTable from './DeployHistoryTable.vue'
 import DeployConfirmModal from './DeployConfirmModal.vue'
 import DeployStatusBanner from './DeployStatusBanner.vue'
 import DeployQuickBar from './DeployQuickBar.vue'
-import type { DeployHistoryEntryDto } from '../../api/deploy'
+import { rollbackToRelease, type DeployHistoryEntryDto } from '../../api/deploy'
 
 const props = defineProps<{
   domain: string
@@ -94,7 +94,7 @@ const props = defineProps<{
   checksLoading?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   'rerun-preflight': []
   'refresh-history': []
 }>()
@@ -188,7 +188,9 @@ function onDeploy(host: string): void {
 }
 
 async function onRollback(host: string): Promise<void> {
-  const last = lastDeployByHost.value.get(host)
+  // The live release belongs to the last run that succeeded; a failed attempt after it
+  // switched nothing.
+  const last = props.history.find(h => h.host === host && h.success)
   if (!last) {
     ElMessage.warning(t('deploy.commandCenter.noPreviousDeploy'))
     return
@@ -207,6 +209,7 @@ async function onRollback(host: string): Promise<void> {
   try {
     await deployStore.rollback(props.domain, last.deployId)
     ElMessage.success(t('deploy.commandCenter.rollbackDispatched'))
+    emit('refresh-history')
   } catch (e) {
     ElMessage.error((e as Error).message || t('deploy.commandCenter.rollbackFailed'))
   }
@@ -221,8 +224,9 @@ async function onHistoryRollback(entry: DeployHistoryEntryDto): Promise<void> {
     )
   } catch { return }
   try {
-    await deployStore.rollback(props.domain, entry.deployId)
-    ElMessage.success(t('deploy.commandCenter.rollbackDispatched'))
+    await rollbackToRelease(props.domain, entry.host, entry.releaseId!)
+    ElMessage.success(t('deploy.releases.rollbackToSuccess', { releaseId: entry.releaseId }))
+    emit('refresh-history')
   } catch (e) {
     ElMessage.error((e as Error).message || t('deploy.commandCenter.rollbackFailed'))
   }

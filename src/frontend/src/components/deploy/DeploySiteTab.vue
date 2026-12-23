@@ -6,14 +6,10 @@
       <span>{{ t('deploy.loading') }}</span>
     </div>
 
-    <!-- Empty state — no deploy.neon yet. Dual CTA so power users with an
-         existing config aren't forced through the wizard. -->
+    <!-- Empty state: no host in the settings and nothing deployed yet. -->
     <div v-else-if="!hasConfig && !wizardOpen" class="site-tab-empty">
       <h3>{{ t('deploy.empty.title', { domain }) }}</h3>
-      <i18n-t keypath="deploy.empty.description" tag="p" class="muted">
-        <template #neon><code class="mono">deploy.neon</code></template>
-        <template #localNeon><code class="mono">deploy.local.neon</code></template>
-      </i18n-t>
+      <p class="muted">{{ t('deploy.empty.description') }}</p>
       <ul class="site-tab-points">
         <li>{{ t('deploy.empty.bullets.zeroDowntime') }}</li>
         <li>{{ t('deploy.empty.bullets.autoRollback') }}</li>
@@ -24,15 +20,11 @@
           {{ t('deploy.empty.startWizard') }}
         </el-button>
       </div>
-      <p class="site-tab-foot">
-        <el-icon><InfoFilled /></el-icon>
-        {{ t('deploy.empty.timeEstimate') }}
-      </p>
     </div>
 
     <DeploySetupWizard
       v-else-if="wizardOpen"
-      :domain="domain"
+      :saving="wizardSaving"
       @done="onWizardDone"
       @cancel="wizardOpen = false"
     />
@@ -74,9 +66,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { InfoFilled, Loading } from '@element-plus/icons-vue'
+import { Loading } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useDeployStore } from '../../stores/deploy'
+import { useDeploySettingsStore } from '../../stores/deploySettings'
 
 const { t } = useI18n()
 import DeploySetupWizard from './DeploySetupWizard.vue'
@@ -84,19 +77,21 @@ import DeployCommandCenter from './DeployCommandCenter.vue'
 import DeploySettingsPanel from './DeploySettingsPanel.vue'
 import DeployGroupHistoryTable from './DeployGroupHistoryTable.vue'
 import DeployReleasesTable from './DeployReleasesTable.vue'
-import type { DeployHistoryEntryDto } from '../../api/deploy'
+import type { DeployHistoryEntryDto, DeployHostConfig } from '../../api/deploy'
 import type { DeployDiff } from './DiffSummary.vue'
 import type { PreflightCheck } from './PreflightChecklist.vue'
 
 const props = defineProps<{ domain: string }>()
 
 const deployStore = useDeployStore()
+const settingsStore = useDeploySettingsStore()
 const loading = ref(true)
 const hasConfig = ref(false)
 const wizardOpen = ref(false)
+const wizardSaving = ref(false)
 
 // Default tab is "deploy" to preserve existing UX
-const activeTab = ref<'deploy' | 'settings'>('deploy')
+const activeTab = ref<'deploy' | 'releases' | 'groups' | 'settings'>('deploy')
 
 const hosts = ref<string[]>([])
 const history = ref<DeployHistoryEntryDto[]>([])
@@ -117,14 +112,18 @@ onMounted(async () => {
 async function refreshAll(): Promise<void> {
   loading.value = true
   try {
-    const entries = await deployStore.refreshHistory(props.domain, 50)
+    const [entries, settings] = await Promise.all([
+      deployStore.refreshHistory(props.domain, 50),
+      settingsStore.loadForDomain(props.domain),
+    ])
     history.value = entries
-    // Hosts inferred from history rows (until a config-list endpoint exists)
-    hosts.value = Array.from(new Set(entries.map(e => e.host)))
+    // A manual snapshot is recorded in the history too, under a host that need not exist.
+    const deployedTo = entries.filter(e => e.backendId !== 'manual-snapshot').map(e => e.host)
+    hosts.value = Array.from(new Set([...settings.hosts.map(h => h.name), ...deployedTo]))
     hasConfig.value = entries.length > 0 || hosts.value.length > 0
   } catch (e) {
-    // 404 = "no deploy.neon yet" — that's the empty-state path, NOT an error
-    // worth toasting. Same when the entire deploy subsystem is disabled
+    // 404 is the empty-state path, NOT an error worth toasting. Same when the
+    // entire deploy subsystem is disabled
     // (Phase 7.1a `deploy.enabled=false` → middleware 404s plugin routes).
     // Both cases land in the empty-state UI which has its own CTA.
     const msg = (e as Error).message
@@ -146,10 +145,27 @@ function rerunPreflight(): void {
   ElMessage.info(t('deploy.placeholders.preflightRerun'))
 }
 
-function onWizardDone(_form: unknown): void {
+async function onWizardDone(host: DeployHostConfig, keepReleases: number): Promise<void> {
+  wizardSaving.value = true
+  try {
+    const settings = await settingsStore.loadForDomain(props.domain)
+    await settingsStore.save(props.domain, {
+      ...settings,
+      hosts: [...settings.hosts.filter(h => h.name !== host.name), host],
+      advanced: { ...settings.advanced, keepReleases },
+    })
+  } catch (e) {
+    // Keep the wizard open: the filled-in form must survive a failed save.
+    ElMessage.error((e as Error).message === 'LOAD_FAILED'
+      ? t('deploySettings.saveBlockedLoadFailed')
+      : t('toast.saveFailed', { err: (e as Error).message }))
+    return
+  } finally {
+    wizardSaving.value = false
+  }
+  ElMessage.success(t('deploySettings.saveSuccess'))
   wizardOpen.value = false
-  ElMessage.info(t('deploy.placeholders.configPersistence'))
-  void refreshAll()
+  await refreshAll()
 }
 </script>
 

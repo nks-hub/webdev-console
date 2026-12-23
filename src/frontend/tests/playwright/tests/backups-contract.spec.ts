@@ -43,7 +43,7 @@ test.describe('Backups contract', () => {
     expect(s).toMatch(/if \(data\.skipped\?\.length\) \{[\s\S]*?await ElMessageBox\.alert\([\s\S]*?restartDaemon\(\)/)
     const endpoint = read('..', 'daemon', 'NKS.WebDevConsole.Daemon', 'Backup', 'BackupEndpoints.cs')
     expect(endpoint).toMatch(/record RestoreRequest\(string\? Path = null, bool Databases = false, bool SiteFiles = false\)/)
-    expect(endpoint).toMatch(/new\s*\{\s*path = b\.Path, size = b\.Size, createdUtc = b\.Created, contentFlags = b\.ContentFlags\.ToString\(\),\s*databases = b\.Databases,/)
+    expect(endpoint).toMatch(/new\s*\{\s*path = b\.Path, size = b\.Size, createdUtc = b\.Created, contentFlags = b\.ContentFlags\.ToString\(\),\s*readable = b\.Readable,\s*databases = b\.Databases,/)
   })
 
   // The backup_restore intent does not name the content, so an approved
@@ -64,7 +64,7 @@ test.describe('Backups contract', () => {
   test('the Databases page export and import handle the GTID set', () => {
     const db = read('..', 'daemon', 'NKS.WebDevConsole.Daemon', 'Data', 'DatabaseEndpoints.cs')
     const exportRoute = db.slice(db.indexOf('"/api/databases/{name}/export"'), db.indexOf('"/api/databases/{name}/import"'))
-    expect(exportRoute).toMatch(/args\.AddRange\(MysqlDumpCompat\.DumpOptions\(mysqldump\)\);\s*args\.Add\(name\);/)
+    expect(exportRoute).toMatch(/args\.AddRange\(MysqlDumpCompat\.DumpOptions\(mysqldump\)\);\s*args\.AddRange\(MysqlDumpCompat\.ExportOptions\);\s*args\.Add\(name\);/)
     const importRoute = db.slice(db.indexOf('"/api/databases/{name}/import"'))
     expect(importRoute).toMatch(/MysqlDumpCompat\.CopyWithoutServerStateAsync\(dump, destination, pipeCt\)/)
     expect(importRoute).not.toMatch(/PipeSource\.FromFile\(tmpFile\)/)

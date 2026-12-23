@@ -108,7 +108,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { useDeployStore } from '../../stores/deploy'
+import { TERMINAL_DEPLOY_PHASES, useDeployStore } from '../../stores/deploy'
 import { dryRunDeploy, type DryRunDeployResult } from '../../api/deploy'
 import DryRunPlanView from './DryRunPlanView.vue'
 
@@ -123,14 +123,13 @@ const store = useDeployStore()
 // fired by this QuickBar). HostCard / drawer flows share the same store,
 // so this catches fan-out groups too. Active run is "in-flight" while
 // it's not in a terminal phase.
-const TERMINAL_PHASES = new Set(['Done', 'Failed', 'Cancelled', 'RolledBack'])
 const storeBusy = computed(() => {
   const r = store.activeRun
-  return !!(r && !TERMINAL_PHASES.has(r.latestPhase))
+  return !!(r && !TERMINAL_DEPLOY_PHASES.has(r.latestPhase))
 })
 const activeRunSummary = computed(() => {
   const r = store.activeRun
-  if (!r || TERMINAL_PHASES.has(r.latestPhase)) return ''
+  if (!r || TERMINAL_DEPLOY_PHASES.has(r.latestPhase)) return ''
   return `${r.host || '?'} · ${r.latestPhase}`
 })
 function onJumpToActive(): void {
@@ -194,7 +193,7 @@ async function onFire(): Promise<void> {
   busy.value = true
   try {
     if (targetHost.value === '__all__') {
-      const id = await store.startGroupDeploy(props.domain, props.hosts)
+      const id = await store.startGroupDeploy(props.domain, props.hosts, { snapshot: snapshot.value })
       ElMessage.success(t('deploy.quickBar.startedGroup', { id: id.slice(0, 8) }))
     } else {
       // Single-host deploy. Bypass modal by calling the store directly.
@@ -204,7 +203,7 @@ async function onFire(): Promise<void> {
         snapshot: snapshot.value
           ? { include: true, retentionDays: 30 }
           : undefined,
-        backendOptions: branch.value ? { branch: branch.value } : undefined,
+        branch: branch.value || undefined,
       })
       ElMessage.success(t('deploy.quickBar.started'))
     }

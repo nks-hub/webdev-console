@@ -78,7 +78,7 @@
       </el-table-column>
       <el-table-column :label="t('deploy.history.col.actions')" width="160" align="right">
         <template #default="{ row }">
-          <el-button size="small" link @click="$emit('rollback', row)">
+          <el-button v-if="isRestorableRelease(row)" size="small" link @click="$emit('rollback', row)">
             <el-icon><RefreshLeft /></el-icon> {{ t('deploy.history.rollback') }}
           </el-button>
         </template>
@@ -91,7 +91,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Refresh, RefreshLeft } from '@element-plus/icons-vue'
-import type { DeployHistoryEntryDto } from '../../api/deploy'
+import { isRestorableRelease, type DeployHistoryEntryDto } from '../../api/deploy'
 
 const { t } = useI18n()
 

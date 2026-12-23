@@ -2217,6 +2217,7 @@
       "name": "Název (slug)",
       "namePlaceholder": "production",
       "nameHelp": "Jedinečný identifikátor pro příkazový řádek a log deploye. Po vytvoření ho nejde změnit.",
+      "sshTitle": "Vzdálený server (vyžaduje plugin pro deploy)",
       "sshHost": "SSH host",
       "sshHostPlaceholder": "192.168.1.10",
       "sshUser": "SSH uživatel",
@@ -2236,8 +2237,8 @@
       "testConnection": "Otestovat připojení",
       "testConnectionOk": "Spojení TCP funguje ({ms} ms)",
       "testConnectionRequestFailed": "Test spojení selhal: {error}",
-      "localPathsTitle": "Lokální cesty (lokální režim deploye)",
-      "localPathsHelp": "Když jsou nastavené, tlačítko Deploy je použije automaticky. Slouží k deployi bez SSH, pro lokální testy a testovací weby.",
+      "localPathsTitle": "Složky na tomto počítači",
+      "localPathsHelp": "Složka se soubory webu a složka, kam se releasy nasazují. Bez obou WDC na tenhle host deploy nespustí.",
       "localSourcePath": "Lokální zdrojová cesta",
       "localSourcePathPlaceholder": "C:/work/sites/blog.loc",
       "localTargetPath": "Lokální cílová cesta",
@@ -2254,32 +2255,24 @@
         "sshHostRequired": "Zadejte SSH host",
         "sshUserRequired": "Zadejte SSH uživatele",
         "remotePathRequired": "Zadejte vzdálenou cestu",
-        "branchRequired": "Zadejte větev"
+        "branchRequired": "Zadejte větev",
+        "localPathsRequired": "Vyplňte zdrojovou i cílovou cestu"
       }
     },
     "wizard": {
       "step1Title": "Údaje o hostovi",
       "step2Title": "Strategie",
       "step3Title": "Ověření",
-      "host": "Název cíle (používá se v URL)",
-      "hostHint": "Krátký slug jako „production“ nebo „staging“. Používá se v URL a CLI příkazech.",
-      "hostnameField": "SSH host",
-      "hostnameHint": "Hostname nebo IP, ke které se připojuje SSH. Musí být dosažitelná z tohoto počítače.",
-      "userField": "SSH uživatel",
-      "deployPath": "Vzdálená cesta pro deploy",
-      "deployPathHint": "Absolutní cesta na vzdáleném hostu, kam se nahrávají releasy. Když chybí, vytvoří se.",
-      "branch": "Větev",
+      "host": "Název cíle",
+      "hostHint": "Krátký název, třeba „production“ nebo „staging“. Uvidíte ho v historii deployů.",
       "healthCheckUrl": "URL kontroly dostupnosti",
-      "healthCheckHint": "Adresa, která vrátí 200, jakmile nová verze běží. Když kontrola selže, spustí se automatický rollback.",
+      "healthCheckHint": "Adresa, která vrátí 200, jakmile nová verze funguje. Prázdné pole kontrolu vypne.",
       "keepReleases": "Ponechat N starých releasů",
       "autoRollback": "Automatický rollback, když selže kontrola dostupnosti",
       "reviewTitle": "Zkontrolujte a dokončete",
-      "reviewBody": "Průvodce zapíše deploy.neon (a deploy.local.neon pro tajné údaje). Soubor leží v kořeni projektu a jde ho commitnout do gitu.",
+      "reviewBody": "Dokončením se uloží nastavení tohoto webu. Kdykoli ho změníte na záložce Nastavení.",
       "summary": {
         "target": "Cíl",
-        "sshHost": "SSH host",
-        "remotePath": "Vzdálená cesta",
-        "branch": "Větev",
         "healthCheck": "Kontrola dostupnosti",
         "healthCheckNone": "žádný",
         "keepReleases": "Ponechat releasů"
@@ -2287,12 +2280,14 @@
       "back": "Zpět",
       "cancel": "Zrušit",
       "next": "Další",
-      "finish": "Dokončit nastavení"
+      "finish": "Dokončit nastavení",
+      "sourceHint": "Složka projektu, která se kopíruje do každého releasu. Vynechává se .git a node_modules.",
+      "targetHint": "Releasy se ukládají do podsložky releases a current vždy ukazuje na ten živý. Na current nasměrujte webový server."
     },
     "snapshot": {
       "title": "Snapshot DB před deployem",
       "enabled": "Vytvořit snapshot DB před každým deployem",
-      "enabledHint": "Před atomickým přepnutím symlinku se vytvoří dump databáze, aby šlo obnovit při selhání migrace.",
+      "enabledHint": "Databáze se uloží dřív, než se cokoli zkopíruje. Když se to nepovede, deploy se zastaví.",
       "retentionDays": "Uchovávat (dny)",
       "snapshotsTitle": "Poslední snapshoty DB",
       "restoreTitle": "Obnovit tento snapshot (přepíše živá data)",
@@ -2300,8 +2295,8 @@
       "colSize": "Velikost",
       "switchEnabled": "Zapnuto",
       "switchDisabled": "Vypnuto",
-      "detectionTitle": "Rozpoznání SQLite zatím není hotové",
-      "detectionBody": "Podpora MySQL a PostgreSQL a automatické hledání cesty k SQLite se tu zobrazí, až bude napojená služba pro snapshoty.",
+      "detectionTitle": "Která databáze se ukládá",
+      "detectionBody": "Připojení k MySQL, MariaDB nebo PostgreSQL se bere ze souboru .env. Když tam není, uloží se soubor SQLite z projektu. Nejdřív se hledá v nasazené verzi, pak ve složce webu.",
       "onDemandTitle": "Snapshot na vyžádání",
       "onDemandHint": "Vytvoří snapshot databáze hned, bez spuštění deploye. Hodí se před ruční migrací schématu nebo jiným zásahem do databáze.",
       "snapshotNow": "Vytvořit snapshot databáze",
@@ -2319,12 +2314,12 @@
       "kindPreDeploy": "před deployem",
       "kindManual": "ruční",
       "restoreOkTitle": "Snapshot obnoven",
-      "restoreOkBody": "Symlink current přepnut na release {release} ({size}).",
+      "restoreOkBody": "Živý je release {release} ({size}).",
       "restoreOkGeneric": "Snapshot byl obnoven.",
-      "restoreFailed": "Obnova snapshotu selhala: {error}",
       "restorePromptTitle": "Obnovit snapshot databáze",
       "restorePromptMessage": "Pro potvrzení napište {id}. Živá databáze webu {domain} se PŘEPÍŠE snapshotem z {date}. Obnova SQLite vytvoří záložní kopii .bak, obnova SQL ne, mějte proto vlastní zálohu.",
-      "restorePromptMismatch": "Napište přesně {id}, jinak obnovu nejde spustit"
+      "restorePromptMismatch": "Napište přesně {id}, jinak obnovu nejde spustit",
+      "snapshotDone": "Snapshot databáze uložen ({size})"
     },
     "hooks": {
       "title": "Hooky životního cyklu",
@@ -2363,7 +2358,7 @@
       "slackTitle": "Slack",
       "slackLead": "Adresa webhooku pro Slack. Vytvoříte ji ve Slacku v sekci „Apps → Incoming Webhooks“.",
       "emailTitle": "E-mail",
-      "emailLead": "Seznam příjemců, kteří dostanou e-mail při zadaných událostech.",
+      "emailLead": "Kdo dostane e-mail o událostech vybraných níže.",
       "triggersTitle": "Spouštěče",
       "triggersLead": "Které události spustí notifikaci. Platí pro všechny nastavené kanály.",
       "triggersCount": "{n} aktivních",
@@ -2371,10 +2366,6 @@
       "statusOff": "vypnuto",
       "statusCount": "{n} příjemců",
       "testSlack": "Otestovat Slack",
-      "testSlackOkTitle": "Notifikace do Slacku odeslána",
-      "testSlackOkBody": "Testovací zpráva doručena za {ms} ms.",
-      "testSlackFailTitle": "Notifikace do Slacku selhala",
-      "testSlackFailGeneric": "Webhook se nepodařilo zavolat.",
       "slackWebhook": "Adresa webhooku Slacku",
       "slackWebhookPlaceholder": "https://hooks.slack.com/services/…",
       "emailRecipients": "Příjemci e-mailů",
@@ -2386,7 +2377,16 @@
       "stateFailure": "Selhání",
       "stateAwaitingSoak": "Čeká na konec sledování",
       "stateCancelled": "Zrušeno",
-      "save": "Uložit notifikace"
+      "save": "Uložit notifikace",
+      "smtpHost": "SMTP server",
+      "smtpPort": "Port",
+      "mailFrom": "Odesílatel",
+      "smtpHint": "Když pole necháte prázdná, pošta jde do místního Mailpitu. Server musí přijímat poštu bez přihlášení.",
+      "testEmail": "Poslat zkušební e-mail",
+      "testOkTitle": "Zkušební zpráva odeslána",
+      "testOkBody": "Přijato za {ms} ms.",
+      "testFailTitle": "Zkušební zprávu se nepodařilo odeslat",
+      "testFailGeneric": "Server zprávu nepřijal."
     },
     "advanced": {
       "title": "Pokročilá nastavení",
@@ -2398,7 +2398,7 @@
       "keepReleases": "Ponechat N releasů na vzdáleném hostu",
       "keepReleasesHint": "Starší releasy se po každém úspěšném deployi smažou.",
       "lockTimeout": "Časový limit zámku (sekundy)",
-      "lockTimeoutHint": "Zámek deploye starší než tato hodnota se považuje za zaseknutý a automaticky se uvolní.",
+      "lockTimeoutHint": "Jak dlouho deploy čeká, až doběhne jiný do stejného cíle, než skončí chybou.",
       "allowConcurrent": "Povolit souběžné deploye na různé hosty",
       "switchAllowed": "Povoleno",
       "switchSerialised": "Sériově",
@@ -2446,26 +2446,23 @@
       "rollbackToBtn": "Vrátit se sem",
       "rollbackToConfirmTitle": "Vrátit se na konkrétní release",
       "rollbackToConfirmMessage": "Přepnout symlink current pro hosta „{host}“ na release {releaseId}? Tato akce přepíše současný stav produkce.",
-      "rollbackToSuccess": "Symlink current přepnut na release {releaseId}"
+      "rollbackToSuccess": "Živý je release {releaseId}"
     },
     "empty": {
       "title": "Deploy {domain}",
-      "description": "Nastavte cíle deploye a release pak budete publikovat přímo z WDC. V kořeni projektu vytvoříme soubor {neon}, který jde commitnout do gitu, a soubor {localNeon} pro tajné údaje, který git ignoruje.",
+      "description": "Nastavte, kam se má web nasazovat, a nové verze pak pouštějte odsud.",
       "bullets": {
         "zeroDowntime": "Atomický přepínač symlinků bez výpadku",
         "autoRollback": "Automatický rollback, když selže kontrola dostupnosti",
         "multiHost": "Víc cílů (produkce, staging) s vlastním nastavením pro každého hosta"
       },
-      "startWizard": "Spustit průvodce nastavením",
-      "importExisting": "Importovat existující deploy.neon",
-      "timeEstimate": "První nastavení trvá přibližně 3 minuty."
+      "startWizard": "Spustit průvodce nastavením"
     },
     "errors": {
       "loadFailed": "Nepodařilo se načíst stav deploye: {error}"
     },
     "placeholders": {
-      "preflightRerun": "Opakované spuštění kontrol zatím není hotové",
-      "configPersistence": "Ukládání konfigurace zatím není hotové"
+      "preflightRerun": "Opakované spuštění kontrol zatím není hotové"
     },
     "health": {
       "ok": "OK",
@@ -2647,7 +2644,7 @@
       "branchPlaceholder": "větev (volitelné)",
       "branchAria": "Větev",
       "withSnapshot": "Se snapshotem DB",
-      "withSnapshotTip": "Před deployem zabalí aktuální release adresář do .zip pro rychlý rollback. Není to dump databáze.",
+      "withSnapshotTip": "Před deployem uloží databázi. Obnovíte ji v Nastavení → Snapshoty.",
       "deployOne": "Deploy",
       "deployAll": "Deploy na všechny hosty ({n})",
       "started": "Deploy spuštěn",
@@ -2702,7 +2699,7 @@
       "rollbackHistoryMessage": "Vrátit na release z {when}?",
       "rollbackBtn": "Ano, vrátit",
       "noPreviousDeploy": "Není co vracet",
-      "rollbackDispatched": "Rollback spuštěn",
+      "rollbackDispatched": "Vráceno na předchozí verzi",
       "rollbackFailed": "Rollback selhal",
       "deployStarted": "Deploy spuštěn, průběh sledujte v panelu",
       "deployStartedSnap": "Deploy spuštěn (se snapshotem databáze), průběh sledujte v panelu",
@@ -3619,7 +3616,7 @@
     "snapshotFailed": "Snapshot selhal: {err}",
     "restoreFailed": "Obnovení selhalo: {err}",
     "replayFailed": "Opakování se nepodařilo spustit: {err}",
-    "groupRollbackDispatched": "Rollback skupiny odeslán ({n} hostů)",
+    "groupRollbackDispatched": "Počet vrácených hostů: {n}",
     "groupRollbackFailed": "Rollback skupiny selhal: {err}",
     "openRunFailed": "Běh nelze otevřít: {err}",
     "startFailed": "Spuštění selhalo: {err}",
@@ -3653,7 +3650,8 @@
     "tunnelApplied": "Tunel nastaven: {url}",
     "applyFailed": "Použití selhalo: {err}",
     "copied": "Zkopírováno: {url}",
-    "clipboardUnavailable": "Schránka není dostupná. Adresa: {url}"
+    "clipboardUnavailable": "Schránka není dostupná. Adresa: {url}",
+    "groupRollbackPartial": "Některé hosty se nepodařilo vrátit: {err}"
   },
   "siteApply": {
     "title": "Poslední použití konfigurace",

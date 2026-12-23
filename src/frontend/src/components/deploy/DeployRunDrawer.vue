@@ -110,7 +110,7 @@
         >
           {{ t('deploy.drawer.cancelDisabled') }}
         </el-button>
-        <el-button v-if="run.isTerminal && run.success === false" type="primary" @click="$emit('retry', run)">
+        <el-button v-if="run.isTerminal && run.success === false" type="primary" :loading="retrying" @click="onRetry">
           {{ t('deploy.drawer.retry') }}
         </el-button>
       </div>
@@ -128,7 +128,7 @@
  * browses other sites. Per v2 ui-ux: NOT modal (so user can keep working),
  * focus NOT trapped (drawer state mirrors aria-live updates).
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Close } from '@element-plus/icons-vue'
@@ -140,10 +140,6 @@ const router = useRouter()
 import StepWaterfall, { type WaterfallStep } from './StepWaterfall.vue'
 import RawOutputPane from './RawOutputPane.vue'
 import HealthBadge from './HealthBadge.vue'
-
-defineEmits<{
-  retry: [run: NonNullable<ReturnType<typeof useDeployStore>['activeRun']>]
-}>()
 
 const deployStore = useDeployStore()
 const run = computed(() => deployStore.activeRun)
@@ -266,6 +262,21 @@ function goToGroups(): void {
     path: `/sites/${encodeURIComponent(run.value.domain)}/edit`,
     query: { tab: 'deploy', deployTab: 'groups' },
   })
+}
+
+const retrying = ref(false)
+
+/** Starts the same site and host again; the drawer then follows the new run. */
+async function onRetry(): Promise<void> {
+  if (!run.value) return
+  retrying.value = true
+  try {
+    await deployStore.startDeploy(run.value.domain, run.value.host)
+  } catch (e) {
+    ElMessage.error((e as Error).message || t('deploy.commandCenter.deployFailed'))
+  } finally {
+    retrying.value = false
+  }
 }
 
 async function onCancel(): Promise<void> {

@@ -276,6 +276,7 @@ internal static class DeployEndpoints
                 // Phase 7.5+++ — surface trigger source so operators can audit
                 // which deploys came from AI/MCP vs GUI vs CI/CLI.
                 triggeredBy = r.TriggeredBy,
+                backendId   = r.BackendId,
             }).ToList();
             return Results.Ok(new { domain, count = entries.Count, entries });
         });

@@ -206,6 +206,9 @@ function startDeploySse(): void {
     'backup:failed': (data) => notifyBackupFailed(data as BackupEvent),
     'mcp:settings-changed': () => { void featureFlagsStore.load() },
     'deploy:settings-changed': () => { void featureFlagsStore.load() },
+    'deploy:started': (data) =>
+      deployStore.handleStartedEvent(data as {
+        deployId: string; domain: string; host: string; groupId?: string }),
     'deploy:phase': (data) =>
       deployStore.handlePhaseEvent(data as { deployId: string; phase: string; message?: string }),
     // Phase 7.5+++ — hook execution feedback. RunHooksAsync emits one
@@ -240,13 +243,16 @@ function startDeploySse(): void {
     // long-running deploy doesn't require the operator to keep the
     // window foregrounded to know when it finished.
     'deploy:complete': (data) => {
-      const evt = data as { deployId?: string; success?: boolean; error?: string; kind?: string }
+      const evt = data as {
+        deployId?: string; success?: boolean; error?: string; kind?: string
+        domain?: string; host?: string
+      }
       if (evt.deployId) {
         deployStore.handleCompleteEvent({
-          deployId: evt.deployId, success: evt.success === true, error: evt.error, kind: evt.kind })
+          ...evt, deployId: evt.deployId, success: evt.success === true })
       }
       // Click → the site's deploy tab when the run's domain is known.
-      const domain = evt.deployId ? deployStore.runs.get(evt.deployId)?.domain : null
+      const domain = evt.domain ?? (evt.deployId ? deployStore.runs.get(evt.deployId)?.domain : null)
       notifyDeployComplete(evt, domain)
     },
   })

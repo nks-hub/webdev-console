@@ -468,7 +468,8 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
       {
         title: 'Roll back a deploy (DESTRUCTIVE)',
         description:
-          'Roll the live release back to the release before the given deploy.\n\n' +
+          'Roll the live release back to the release before the given deploy. Fails without changing ' +
+          'anything when that deploy is not the live one or there is no earlier release.\n\n' +
           'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback") or ' +
           'wdc_request_confirmation(operation: "deploy_rollback", target: domain).\n\n' +
           'Args:\n  domain: Site domain.\n  deployId: UUID of the deploy run to rewind FROM.\n' +
@@ -522,14 +523,15 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         title: 'Deploy a site to several hosts at once (DESTRUCTIVE)',
         description:
           'Start a deploy group: one site, 2-20 hosts deployed together (in parallel unless the site\'s ' +
-          'deploy settings say otherwise). Hosts without local paths configured are recorded as no-ops.\n\n' +
+          'deploy settings say otherwise). Every host needs local paths in the settings, otherwise nothing ' +
+          'starts. When a host fails, the hosts already switched go back to their previous release.\n\n' +
           'Needs the user\'s approval: ONE deploy intent for the FIRST host in `hosts` authorises the whole ' +
           'group — wdc_deploy_create_intent(operation: "deploy", host: hosts[0]). Do not mint per-host intents.\n\n' +
           'Args:\n' +
           '  domain: Site domain.\n' +
           '  hosts: 2-20 host names from the deploy settings (the intent is checked against the first).\n' +
           '  intentToken: Approved deploy intent for hosts[0].\n\n' +
-          'Returns: { groupId, hostCount, realCount, noopCount }.',
+          'Returns: { groupId, hostCount }. Follow it with wdc_deploy_group_status.',
         inputSchema: {
           domain: DomainSchema,
           hosts: z
@@ -557,7 +559,8 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
       {
         title: 'Roll back every host in a deploy group (DESTRUCTIVE)',
         description:
-          'Roll back all hosts of a deploy group. Hosts that never switched release are no-ops.\n\n' +
+          'Roll back all hosts of a finished deploy group. Hosts that never switched release are listed in ' +
+          'skippedHosts; status partially_rolled_back means some hosts kept the new release (see hosts[].error).\n\n' +
           'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback") or ' +
           'wdc_request_confirmation(operation: "deploy_rollback", target: domain).\n\n' +
           'Args:\n  domain: Site domain.\n  groupId: UUID of the group.\n  intentToken: Approved rollback intent.',
@@ -583,7 +586,7 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
       {
         title: 'Restore a pre-deploy DB snapshot (DESTRUCTIVE — overwrites live data)',
         description:
-          'Restore the database snapshot taken before a deploy over the live database. Restore is never ' +
+          'Restore a database snapshot of the site over its live database. Restore is never ' +
           'triggered by a rollback (rollback rewinds code, restore overwrites data).\n\n' +
           'Needs the user\'s approval: wdc_deploy_create_intent(operation: "restore") or ' +
           'wdc_request_confirmation(operation: "deploy_restore", target: domain).\n\n' +

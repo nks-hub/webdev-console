@@ -24,6 +24,8 @@ import {
  * so events from EVERY active deploy flow into one place. The store routes
  * events to the right run by `deployId`.
  */
+export const TERMINAL_DEPLOY_PHASES: ReadonlySet<string> = new Set(['Done', 'Failed', 'Cancelled', 'RolledBack'])
+
 export const useDeployStore = defineStore('deploy', () => {
   /** All known runs the renderer has seen (in-flight + recently completed). */
   const runs = ref<Map<string, DeployRunState>>(new Map())
@@ -46,22 +48,40 @@ export const useDeployStore = defineStore('deploy', () => {
       backendOptions?: Record<string, unknown>
       /** Phase 6.12c — pre-deploy snapshot opt-in. */
       snapshot?: { include: boolean; retentionDays?: number }
+      branch?: string
     },
   ): Promise<string | null> {
-    // Backwards-compat: callers passing `Record<string, unknown>` directly
-    // (legacy 2-arg form) still work — we treat that as backendOptions.
     const opts = options ?? {}
     const resp = await apiStartDeploy(domain, host, {
       backendOptions: opts.backendOptions,
       snapshot: opts.snapshot,
+      branch: opts.branch,
     })
     if (resp.deployId) {
-      // Seed an empty run row so the drawer can render immediately even
-      // before the first SSE event lands.
-      runs.value.set(resp.deployId, {
-        deployId: resp.deployId,
-        domain,
-        host,
+      // Show the run right away; the first SSE event may already have arrived.
+      handleStartedEvent({ deployId: resp.deployId, domain, host })
+      activeRunId.value = resp.deployId
+    }
+    return resp.deployId
+  }
+
+  /**
+   * `deploy:started` says which site and host a run belongs to; the phase events
+   * that follow carry only its id. Sent for deploys from any window, MCP or CLI.
+   */
+  function handleStartedEvent(evt: {
+    deployId: string; domain: string; host: string; groupId?: string | null
+  }): void {
+    const known = runs.value.get(evt.deployId)
+    if (known) {
+      known.domain = evt.domain
+      known.host = evt.host
+      if (evt.groupId) known.groupId = evt.groupId
+    } else {
+      runs.value.set(evt.deployId, {
+        deployId: evt.deployId,
+        domain: evt.domain,
+        host: evt.host,
         startedAt: new Date().toISOString(),
         events: [],
         latestPhase: 'Queued',
@@ -70,10 +90,10 @@ export const useDeployStore = defineStore('deploy', () => {
         isPastPonr: false,
         isTerminal: false,
         success: null,
+        groupId: evt.groupId ?? null,
       })
-      activeRunId.value = resp.deployId
     }
-    return resp.deployId
+    runs.value = new Map(runs.value)
   }
 
   /**
@@ -143,6 +163,7 @@ export const useDeployStore = defineStore('deploy', () => {
 
   function handleCompleteEvent(evt: {
     deployId: string; success: boolean; error?: string | null; kind?: string
+    domain?: string; host?: string
   }): void {
     let phase: DeployEventDto['phase']
     if (evt.kind === 'rollback' || evt.kind === 'rollback-to') phase = evt.success ? 'RolledBack' : 'Failed'
@@ -157,6 +178,12 @@ export const useDeployStore = defineStore('deploy', () => {
       isTerminal: true,
       isPastPonr: runs.value.get(evt.deployId)?.isPastPonr ?? false,
     }, evt.success)
+    // A run this window first heard of mid-way has no site yet.
+    const run = runs.value.get(evt.deployId)
+    if (run?.domain === '?' && evt.domain) {
+      run.domain = evt.domain
+      run.host = evt.host ?? run.host
+    }
   }
 
   /**
@@ -196,9 +223,10 @@ export const useDeployStore = defineStore('deploy', () => {
     const r = await getDeployStatus(domain, deployId)
     const existing = runs.value.get(deployId)
     if (existing) {
-      existing.success = r.success
-      existing.completedAt = r.completedAt ?? undefined
       existing.latestPhase = r.finalPhase
+      existing.isTerminal = TERMINAL_DEPLOY_PHASES.has(r.finalPhase)
+      existing.success = existing.isTerminal ? r.success : null
+      existing.completedAt = r.completedAt ?? undefined
       runs.value = new Map(runs.value)
     }
     return r
@@ -212,6 +240,7 @@ export const useDeployStore = defineStore('deploy', () => {
   }
 
   async function rollback(domain: string, deployId: string): Promise<void> {
+    // Throws when nothing was switched: the daemon answers such a rollback with 4xx.
     await apiRollback(domain, deployId)
     // Mark the source run as rolled-back locally; the new rollback run will
     // surface via SSE as a separate deployId.
@@ -235,8 +264,10 @@ export const useDeployStore = defineStore('deploy', () => {
    * Returns the groupId so the caller can navigate to the Groups
    * sub-tab and watch progress live via the SSE-driven history table.
    */
-  async function startGroupDeploy(domain: string, hosts: string[]): Promise<string> {
-    const result = await apiStartGroup(domain, hosts)
+  async function startGroupDeploy(
+    domain: string, hosts: string[], options?: { snapshot?: boolean },
+  ): Promise<string> {
+    const result = await apiStartGroup(domain, hosts, options)
     return result.groupId
   }
 
@@ -249,10 +280,9 @@ export const useDeployStore = defineStore('deploy', () => {
   /**
    * Phase 6.9 — drill into a HISTORICAL run (no live SSE replay). Used by
    * DeployGroupHistoryTable's per-host expand row click. Fetches the
-   * terminal status snapshot, synthesises a DeployRunState with empty
-   * events (the run has already ended; we only show its final state),
-   * and opens the drawer. If the run is already in the local map (live
-   * deploy in progress), we skip the fetch and just activate it.
+   * status, synthesises a DeployRunState with empty events and opens the
+   * drawer. The run may still be going; later SSE events then update it.
+   * If the run is already in the local map, we just activate it.
    */
   async function loadAndOpenHistorical(
     domain: string,
@@ -265,6 +295,7 @@ export const useDeployStore = defineStore('deploy', () => {
     }
     try {
       const status = await getDeployStatus(domain, deployId)
+      const isTerminal = TERMINAL_DEPLOY_PHASES.has(status.finalPhase)
       const synthetic: DeployRunState = {
         deployId,
         domain,
@@ -273,11 +304,11 @@ export const useDeployStore = defineStore('deploy', () => {
         completedAt: status.completedAt ?? undefined,
         events: [],
         latestPhase: status.finalPhase,
-        latestStep: status.errorMessage ? 'error' : (status.success ? 'deploy_complete' : 'unknown'),
-        latestMessage: status.errorMessage ?? (status.success ? 'completed' : 'finished'),
-        isPastPonr: false,
-        isTerminal: true,
-        success: status.success,
+        latestStep: status.errorMessage ? 'error' : (status.success ? 'deploy_complete' : ''),
+        latestMessage: status.errorMessage ?? '',
+        isPastPonr: status.isPastPonr ?? false,
+        isTerminal,
+        success: isTerminal ? status.success : null,
         groupId: status.groupId ?? null,
       }
       const next = new Map(runs.value)
@@ -301,6 +332,7 @@ export const useDeployStore = defineStore('deploy', () => {
     isDrawerOpen,
     historyByDomain,
     startDeploy,
+    handleStartedEvent,
     handleSseEvent,
     handlePhaseEvent,
     handleCompleteEvent,
