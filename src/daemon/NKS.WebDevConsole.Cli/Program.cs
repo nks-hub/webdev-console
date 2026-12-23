@@ -840,44 +840,13 @@ importDbCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    // Get mysql.exe path from binaries
-    var bins = await client.GetJsonAsync("/api/binaries/installed");
-    string? mysqlCli = null;
-    foreach (var b in bins.EnumerateArray())
-    {
-        if (b.GetProperty("app").GetString() == "mysql" && b.TryGetProperty("executable", out var exe))
-        {
-            var dir = Path.GetDirectoryName(exe.GetString());
-            if (dir != null) mysqlCli = Path.Combine(dir, "mysql.exe");
-        }
-    }
-    if (mysqlCli == null || !File.Exists(mysqlCli)) { AnsiConsole.MarkupLine("[red]MySQL client not found[/]"); Environment.ExitCode = 1; return; }
-
     AnsiConsole.MarkupLine($"Importing [blue]{Markup.Escape(file)}[/] into [blue]{Markup.Escape(name)}[/]...");
-    var psi = new System.Diagnostics.ProcessStartInfo
-    {
-        FileName = mysqlCli,
-        Arguments = $"-h 127.0.0.1 -P 3306 -u root {name}",
-        RedirectStandardInput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc != null)
-    {
-        var errTask = proc.StandardError.ReadToEndAsync();
-        await using var input = proc.StandardInput;
-        await input.WriteAsync(await File.ReadAllTextAsync(file));
-        await proc.WaitForExitAsync();
-        var stderr = await errTask;
-        if (proc.ExitCode == 0) AnsiConsole.MarkupLine("[green]Import complete[/]");
-        else
-        {
-            AnsiConsole.MarkupLine($"[red]Import failed:[/] {Markup.Escape(stderr.Trim().Length > 0 ? stderr.Trim() : $"exit code {proc.ExitCode}")}");
-            Environment.ExitCode = 1;
-        }
-    }
+    await using var dump = File.OpenRead(file);
+    using var content = new StreamContent(dump);
+    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/sql");
+    var (status, body) = await client.PostRawAsync($"/api/databases/{Uri.EscapeDataString(name)}/import", content);
+    if (status is >= 200 and < 300) AnsiConsole.MarkupLine("[green]Import complete[/]");
+    else Fail("Import failed", DaemonErrorText(status, body));
 });
 dbCommand.Add(importDbCmd);
 
@@ -892,47 +861,10 @@ exportDbCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    var bins = await client.GetJsonAsync("/api/binaries/installed");
-    string? mysqldump = null;
-    foreach (var b in bins.EnumerateArray())
-    {
-        if (b.GetProperty("app").GetString() == "mysql" && b.TryGetProperty("executable", out var exe))
-        {
-            var dir = Path.GetDirectoryName(exe.GetString());
-            if (dir != null) mysqldump = Path.Combine(dir, "mysqldump.exe");
-        }
-    }
-    if (mysqldump == null || !File.Exists(mysqldump)) { AnsiConsole.MarkupLine("[red]mysqldump not found[/]"); Environment.ExitCode = 1; return; }
-
     AnsiConsole.MarkupLine($"Exporting [blue]{Markup.Escape(name)}[/] to [blue]{Markup.Escape(file)}[/]...");
-    var psi = new System.Diagnostics.ProcessStartInfo
-    {
-        FileName = mysqldump,
-        Arguments = $"-h 127.0.0.1 -P 3306 -u root {name}",
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc != null)
-    {
-        var sqlTask = proc.StandardOutput.ReadToEndAsync();
-        var errTask = proc.StandardError.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        var sql = await sqlTask;
-        var stderr = await errTask;
-        if (proc.ExitCode == 0)
-        {
-            await File.WriteAllTextAsync(file, sql);
-            AnsiConsole.MarkupLine($"[green]Exported[/] ({new FileInfo(file).Length} bytes)");
-        }
-        else
-        {
-            AnsiConsole.MarkupLine($"[red]Export failed:[/] {Markup.Escape(stderr.Trim().Length > 0 ? stderr.Trim() : $"exit code {proc.ExitCode}")}");
-            Environment.ExitCode = 1;
-        }
-    }
+    var (status, error) = await client.DownloadAsync($"/api/databases/{Uri.EscapeDataString(name)}/export", file, ct);
+    if (error is null) AnsiConsole.MarkupLine($"[green]Exported[/] ({new FileInfo(file).Length} bytes)");
+    else Fail("Export failed", DaemonErrorText(status, error));
 });
 dbCommand.Add(exportDbCmd);
 
@@ -946,41 +878,11 @@ tablesCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    var bins = await client.GetJsonAsync("/api/binaries/installed");
-    string? mysqlCli = null;
-    foreach (var b in bins.EnumerateArray())
-    {
-        if (b.GetProperty("app").GetString() == "mysql" && b.TryGetProperty("executable", out var exe))
-        {
-            var dir = Path.GetDirectoryName(exe.GetString());
-            if (dir != null) mysqlCli = Path.Combine(dir, "mysql.exe");
-        }
-    }
-    if (mysqlCli == null) { AnsiConsole.MarkupLine("[red]MySQL client not found[/]"); Environment.ExitCode = 1; return; }
-
-    var psi = new System.Diagnostics.ProcessStartInfo
-    {
-        FileName = mysqlCli,
-        Arguments = $"-h 127.0.0.1 -P 3306 -u root -N -e \"SHOW TABLES\" {name}",
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc == null) return;
-    var outputTask = proc.StandardOutput.ReadToEndAsync();
-    var errTask = proc.StandardError.ReadToEndAsync();
-    await proc.WaitForExitAsync();
-    var output = await outputTask;
-    var err = await errTask;
-    if (proc.ExitCode != 0 && err.Length > 0)
-    {
-        AnsiConsole.MarkupLine($"[red]MySQL error:[/] {Markup.Escape(err.Trim())}");
-        Environment.Exit(1);
-        return;
-    }
-    var tables = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()).ToArray();
+    var (status, body) = await client.GetRawAsync($"/api/databases/{Uri.EscapeDataString(name)}/tables");
+    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonErrorText(status, body)); return; }
+    using var doc = JsonDocument.Parse(body);
+    var tables = doc.RootElement.GetProperty("tables").EnumerateArray()
+        .Select(t => t.GetProperty("name").GetString() ?? "").ToArray();
     if (json) { PrintJson(new { database = name, tables }); return; }
     if (Console.IsOutputRedirected)
     {
@@ -1007,32 +909,33 @@ queryCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    var bins = await client.GetJsonAsync("/api/binaries/installed");
-    string? mysqlCli = null;
-    foreach (var b in bins.EnumerateArray())
-    {
-        if (b.GetProperty("app").GetString() == "mysql" && b.TryGetProperty("executable", out var exe))
-        {
-            var dir = Path.GetDirectoryName(exe.GetString());
-            if (dir != null) mysqlCli = Path.Combine(dir, "mysql.exe");
-        }
-    }
-    if (mysqlCli == null) { AnsiConsole.MarkupLine("[red]MySQL client not found[/]"); Environment.ExitCode = 1; return; }
+    var (status, body) = await client.PostRawAsync(
+        $"/api/databases/v2/{Uri.EscapeDataString(name)}/query", JsonContent.Create(new { sql }));
+    if (status is < 200 or >= 300) { Fail("Query failed", DaemonErrorText(status, body)); return; }
+    using var doc = JsonDocument.Parse(body);
+    if (json) { PrintJson(doc.RootElement); return; }
 
-    var args = json ? $"-h 127.0.0.1 -P 3306 -u root -N -e \"{sql}\" {name}" : $"-h 127.0.0.1 -P 3306 -u root -t -e \"{sql}\" {name}";
-    var psi = new System.Diagnostics.ProcessStartInfo
+    foreach (var set in doc.RootElement.GetProperty("results").EnumerateArray())
     {
-        FileName = mysqlCli, Arguments = args,
-        RedirectStandardOutput = true, RedirectStandardError = true,
-        UseShellExecute = false, CreateNoWindow = true
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc == null) return;
-    var output = await proc.StandardOutput.ReadToEndAsync();
-    var err = await proc.StandardError.ReadToEndAsync();
-    await proc.WaitForExitAsync();
-    if (proc.ExitCode != 0) { AnsiConsole.MarkupLine($"[red]{Markup.Escape(err.Trim())}[/]"); Environment.ExitCode = 1; return; }
-    AnsiConsole.WriteLine(output);
+        var columns = set.GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("name").GetString() ?? "").ToArray();
+        if (columns.Length == 0)
+        {
+            AnsiConsole.MarkupLine($"[green]OK[/], {set.GetProperty("rowsAffected").GetInt64()} rows affected");
+            continue;
+        }
+        var rows = set.GetProperty("rows").EnumerateArray()
+            .Select(r => r.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Null ? "NULL" : v.ToString()).ToArray());
+        if (Console.IsOutputRedirected)
+        {
+            Console.WriteLine(string.Join('\t', columns));
+            foreach (var row in rows) Console.WriteLine(string.Join('\t', row));
+            continue;
+        }
+        var table = new Table().Border(TableBorder.Rounded);
+        foreach (var column in columns) table.AddColumn(new TableColumn(new Text(column)));
+        foreach (var row in rows) table.AddRow(row.Select(v => new Text(v)));
+        AnsiConsole.Write(table);
+    }
 });
 dbCommand.Add(queryCmd);
 
@@ -1044,38 +947,28 @@ sizeCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    var bins = await client.GetJsonAsync("/api/binaries/installed");
-    string? mysqlCli = null;
-    foreach (var b in bins.EnumerateArray())
+    var (status, body) = await client.GetRawAsync("/api/databases/v2");
+    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonErrorText(status, body)); return; }
+    using var doc = JsonDocument.Parse(body);
+    // This endpoint reports an unreachable server in a 200 body.
+    if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
     {
-        if (b.GetProperty("app").GetString() == "mysql" && b.TryGetProperty("executable", out var exe))
-        {
-            var dir = Path.GetDirectoryName(exe.GetString());
-            if (dir != null) mysqlCli = Path.Combine(dir, "mysql.exe");
-        }
-    }
-    if (mysqlCli == null) { AnsiConsole.MarkupLine("[red]MySQL client not found[/]"); Environment.ExitCode = 1; return; }
-
-    var sql = "SELECT table_schema AS db, ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS size_mb FROM information_schema.tables WHERE table_schema NOT IN ('information_schema','performance_schema','mysql','sys') GROUP BY table_schema ORDER BY size_mb DESC";
-    var psi = new System.Diagnostics.ProcessStartInfo
-    {
-        FileName = mysqlCli, Arguments = $"-h 127.0.0.1 -P 3306 -u root {(json ? "-N" : "-t")} -e \"{sql}\"",
-        RedirectStandardOutput = true, RedirectStandardError = true,
-        UseShellExecute = false, CreateNoWindow = true
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc == null) return;
-    var outputTask = proc.StandardOutput.ReadToEndAsync();
-    var errTask = proc.StandardError.ReadToEndAsync();
-    await proc.WaitForExitAsync();
-    var err = await errTask;
-    if (proc.ExitCode != 0 && err.Length > 0)
-    {
-        AnsiConsole.MarkupLine($"[red]MySQL error:[/] {Markup.Escape(err.Trim())}");
-        Environment.Exit(1);
+        Fail("MySQL error", error.GetString()!);
         return;
     }
-    AnsiConsole.WriteLine(await outputTask);
+    var sizes = doc.RootElement.GetProperty("databases").EnumerateArray()
+        .Select(d => (Name: d.GetProperty("name").GetString() ?? "", Bytes: GetLong(d, "sizeBytes") ?? 0))
+        .OrderByDescending(d => d.Bytes).ToArray();
+    if (json) { PrintJson(sizes.Select(d => new { database = d.Name, sizeBytes = d.Bytes })); return; }
+    if (Console.IsOutputRedirected)
+    {
+        foreach (var d in sizes) Console.WriteLine($"{d.Name}\t{d.Bytes}");
+        return;
+    }
+    var table = new Table().Border(TableBorder.Rounded);
+    table.AddColumn("Database"); table.AddColumn(new TableColumn("Size").RightAligned());
+    foreach (var d in sizes) table.AddRow(Markup.Escape(d.Name), FormatBytes(d.Bytes));
+    AnsiConsole.Write(table);
 });
 dbCommand.Add(sizeCmd);
 
@@ -1321,17 +1214,10 @@ removeBinCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
     if (!json && !AnsiConsole.Confirm($"Remove [red]{Markup.Escape(app)} {Markup.Escape(ver)}[/]?", false)) return;
-    try
-    {
-        await client.DeleteAsync($"/api/binaries/{app}/{ver}");
-        if (json) PrintJson(new { removed = $"{app}/{ver}" });
-        else AnsiConsole.MarkupLine($"[yellow]Removed:[/] {Markup.Escape(app)} {Markup.Escape(ver)}");
-    }
-    catch (HttpRequestException ex)
-    {
-        Environment.ExitCode = 1;
-        AnsiConsole.MarkupLine($"[red]Remove failed:[/] {Markup.Escape(ex.Message)}");
-    }
+    var (status, body) = await client.DeleteRawAsync($"/api/binaries/{app}/{ver}");
+    if (status is < 200 or >= 300) Fail("Remove failed", DaemonErrorText(status, body));
+    else if (json) PrintJson(new { removed = $"{app}/{ver}" });
+    else AnsiConsole.MarkupLine($"[yellow]Removed:[/] {Markup.Escape(app)} {Markup.Escape(ver)}");
 });
 binariesCommand.Add(removeBinCmd);
 
@@ -3577,6 +3463,28 @@ static bool EnsureConnected(DaemonClient client)
     AnsiConsole.MarkupLine("[red]Daemon is not running.[/] Start it or check %TEMP%/nks-wdc-daemon.port");
     Environment.ExitCode = 1;
     return false;
+}
+
+static void Fail(string what, string detail)
+{
+    AnsiConsole.MarkupLine($"[red]{Markup.Escape(what)}:[/] {Markup.Escape(detail)}");
+    Environment.ExitCode = 1;
+}
+
+// The daemon explains a refusal in its JSON body; detail is the longer text.
+static string DaemonErrorText(int status, string body)
+{
+    try
+    {
+        using var doc = JsonDocument.Parse(body);
+        foreach (var key in new[] { "detail", "error", "title" })
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(key, out var v)
+                && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } text)
+                return text;
+    }
+    catch (JsonException) { /* not JSON, fall back to the status */ }
+    return $"HTTP {status}";
 }
 
 void PrintJson(object obj) =>

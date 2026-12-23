@@ -5,12 +5,16 @@ namespace NKS.WebDevConsole.Cli;
 
 public sealed class DaemonClient : IDisposable
 {
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(100);
+
     private readonly HttpClient _http;
     private string? _baseUrl;
 
     public DaemonClient()
     {
-        _http = new HttpClient();
+        // No overall limit: installs, imports, exports and backups can run for
+        // many minutes, and giving up here would cancel them in the daemon.
+        _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         // Lets the daemon label what this CLI changes in the Overview activity feed.
         _http.DefaultRequestHeaders.Add("X-Wdc-Client", "cli");
     }
@@ -39,16 +43,50 @@ public sealed class DaemonClient : IDisposable
         // `using` so the HttpResponseMessage (headers + content stream) is
         // released immediately instead of waiting for finalization. Matters
         // for long-running CLI invocations like `wdc watch` that poll.
-        using var response = await _http.GetAsync($"{_baseUrl}{path}");
+        using var timeout = new CancellationTokenSource(ReadTimeout);
+        using var response = await _http.GetAsync($"{_baseUrl}{path}", timeout.Token);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<T>();
+        return await response.Content.ReadFromJsonAsync<T>(timeout.Token);
     }
 
     public async Task<JsonElement> GetJsonAsync(string path)
     {
-        using var response = await _http.GetAsync($"{_baseUrl}{path}");
+        using var timeout = new CancellationTokenSource(ReadTimeout);
+        using var response = await _http.GetAsync($"{_baseUrl}{path}", timeout.Token);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<JsonElement>();
+        return await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token);
+    }
+
+    /// <summary>GET that returns status and body instead of throwing, so the caller can show the daemon's reason.</summary>
+    public async Task<(int Status, string Body)> GetRawAsync(string path)
+    {
+        using var timeout = new CancellationTokenSource(ReadTimeout);
+        using var response = await _http.GetAsync($"{_baseUrl}{path}", timeout.Token);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(timeout.Token));
+    }
+
+    /// <summary>
+    /// Streams a response body to a file. The file appears under its final
+    /// name only when it is complete. Returns the error body on failure.
+    /// </summary>
+    public async Task<(int Status, string? Error)> DownloadAsync(string path, string file, CancellationToken ct = default)
+    {
+        using var response = await _http.GetAsync($"{_baseUrl}{path}", HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+
+        var partial = $"{file}.{Guid.NewGuid():N}.partial";
+        try
+        {
+            await using (var target = File.Create(partial))
+                await response.Content.CopyToAsync(target, ct);
+            File.Move(partial, file, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(partial);
+        }
+        return ((int)response.StatusCode, null);
     }
 
     public async Task<JsonElement> PostAsync(string path, HttpContent? content = null)
@@ -89,6 +127,13 @@ public sealed class DaemonClient : IDisposable
         // body, add a sibling helper rather than reintroducing the leak.
         using var response = await _http.DeleteAsync($"{_baseUrl}{path}");
         response.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>DELETE that returns status and body instead of throwing.</summary>
+    public async Task<(int Status, string Body)> DeleteRawAsync(string path)
+    {
+        using var response = await _http.DeleteAsync($"{_baseUrl}{path}");
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
     }
 
     public bool IsConnected => _baseUrl != null;
