@@ -10,7 +10,7 @@ npm test           # → playwright test, 38/38 pass against running daemon
 npm run test:e2e   # → bash e2e suite (tools/e2e-mcp-deploy.sh)
 ```
 
-The daemon must be running. Token is read from `%TEMP%/nks-wdc-daemon.port`.
+Specs that talk to a daemon are skipped unless `WDC_E2E_LIVE=1` is set. They change its settings and sites, so point them at a disposable data root, not at your own installation. Token is read from `%TEMP%/nks-wdc-daemon.port`.
 
 ## Critical invariants (do not undo)
 
@@ -33,7 +33,7 @@ Tests share daemon state via SQLite. Some tests mutate global settings (`deploy.
 
 ### 3. `globalSetup` resets settings baseline at suite start
 
-`tests/playwright/global-setup.ts` runs once before all specs and resets 3 settings to default-safe values. This heals state pollution from a previous run that was killed mid-test (Ctrl-C, timeout, daemon restart).
+`tests/playwright/global-setup.ts` runs once before all specs (only with `WDC_E2E_LIVE=1`) and resets 3 settings to default-safe values. This heals state pollution from a previous run that was killed mid-test (Ctrl-C, timeout, daemon restart).
 
 If you add a setting that tests mutate, add it to `global-setup.ts`'s `baseline` object too.
 

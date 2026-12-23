@@ -9,6 +9,10 @@ import * as fs from 'fs'
 // startup wipe to a known-clean baseline. Idempotent.
 
 export default async function globalSetup(): Promise<void> {
+  // Same condition as the live fixtures: without it the daemon that answers is
+  // somebody's real installation, and this would change its settings.
+  if (!process.env.WDC_E2E_LIVE) return
+
   // Read the daemon port + token written by the dev/electron daemon.
   const portFile = `${process.env.TEMP || 'C:\\Users\\LuRy\\AppData\\Local\\Temp'}\\nks-wdc-daemon.port`
   let port = 17280
