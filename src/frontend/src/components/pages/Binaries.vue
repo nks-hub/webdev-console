@@ -339,6 +339,7 @@ import {
   startService,
   subscribeEventsMap,
   uninstallBinary,
+  DaemonError,
   daemonBaseUrl,
   daemonAuthHeaders as authHeaders,
   type BinaryProgressEvent,
@@ -761,7 +762,9 @@ async function uninstall(app: string, version: string) {
     ElMessage.success(t('toast.removedVersion', { app: appDisplayName(app), version }))
     await refresh()
   } catch (e) {
-    ElMessage.error(t('toast.removeFailed', { err: errorMessage(e) }))
+    ElMessage.error(e instanceof DaemonError && e.code === 'binary_in_use'
+      ? t('binaries.removeInUse', { app: appDisplayName(app), version })
+      : t('toast.removeFailed', { err: errorMessage(e) }))
   } finally {
     uninstalling.value.delete(key)
   }

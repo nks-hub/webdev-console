@@ -1460,6 +1460,7 @@
     },
     "removeConfirmTitle": "Remove version",
     "removeConfirmMessage": "Remove {app} {version}? Sites pinned to this version will stop working until another version is selected.",
+    "removeInUse": "{app} {version} is running. Stop it first, then remove it.",
     "failedTag": "Failed",
     "modulesCount": "{n} module | {n} modules",
     "showAll": "Show all modules",

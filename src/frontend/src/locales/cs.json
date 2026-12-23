@@ -1460,6 +1460,7 @@
     },
     "removeConfirmTitle": "Odebrat verzi",
     "removeConfirmMessage": "Odebrat {app} {version}? Weby připnuté na tuto verzi přestanou fungovat, dokud nevyberete jinou verzi.",
+    "removeInUse": "{app} {version} právě běží. Nejdřív ho zastavte, pak ho půjde odebrat.",
     "failedTag": "Selhalo",
     "modulesCount": "{n} modul | {n} moduly | {n} modulů",
     "showAll": "Zobrazit všechny moduly",

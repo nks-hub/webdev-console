@@ -82,7 +82,28 @@ public sealed class BinaryManager
     public bool IsInstalled(string app, string version)
     {
         var dir = GetInstallPath(app, version);
-        return Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any();
+        if (!Directory.Exists(dir)) return false;
+        // A folder left behind by a failed removal must not block a reinstall.
+        return HasKnownExecutable(app)
+            ? ResolveExecutable(app, dir) is not null
+            : Directory.EnumerateFileSystemEntries(dir).Any();
+    }
+
+    /// <summary>OS and architecture whose catalog builds this machine installs.</summary>
+    public static (string Os, string Arch) InstallPlatform()
+    {
+        var os = OperatingSystem.IsWindows() ? "windows"
+               : OperatingSystem.IsLinux() ? "linux"
+               : OperatingSystem.IsMacOS() ? "macos"
+               : "windows";
+        var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
+        {
+            System.Runtime.InteropServices.Architecture.Arm64 => "arm64",
+            System.Runtime.InteropServices.Architecture.X64 => "x64",
+            System.Runtime.InteropServices.Architecture.X86 => "x86",
+            _ => "x64",
+        };
+        return (os, arch);
     }
 
     /// <summary>
@@ -151,17 +172,7 @@ public sealed class BinaryManager
             return ToInstalled(app, version, installPath);
         }
 
-        var os = OperatingSystem.IsWindows() ? "windows"
-               : OperatingSystem.IsLinux() ? "linux"
-               : OperatingSystem.IsMacOS() ? "macos"
-               : "windows";
-        var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
-        {
-            System.Runtime.InteropServices.Architecture.Arm64 => "arm64",
-            System.Runtime.InteropServices.Architecture.X64 => "x64",
-            System.Runtime.InteropServices.Architecture.X86 => "x86",
-            _ => "x64",
-        };
+        var (os, arch) = InstallPlatform();
         var release = _catalog.Find(app, version, os, arch)
             ?? throw new BinaryInstallException("no_build_for_platform",
                 $"No catalog entry for {app} {version} ({os}/{arch}). Available: {string.Join(", ", _catalog.ForApp(app).Select(r => r.Version + " " + r.Os + "/" + r.Arch))}");
@@ -285,16 +296,74 @@ public sealed class BinaryManager
         }
     }
 
-    /// <summary>Remove an installed binary from disk.</summary>
+    /// <summary>
+    /// Remove an installed binary from disk. The folder is moved aside before
+    /// anything is deleted, so a version that is in use stays complete.
+    /// </summary>
+    /// <exception cref="BinaryInUseException">A process runs from the folder or holds a file in it.</exception>
     public void Uninstall(string app, string version)
     {
         var dir = GetInstallPath(app, version);
-        if (Directory.Exists(dir))
+        if (!Directory.Exists(dir)) return;
+
+        if (FindProcessIn(dir) is { } running)
+            throw new BinaryInUseException(app, version, running);
+
+        // The leading dot keeps the folder out of ListInstalled.
+        var removed = Path.Combine(Path.GetDirectoryName(dir)!, $".removed-{version}-{Guid.NewGuid():N}");
+        try
         {
-            Directory.Delete(dir, recursive: true);
-            _logger.LogInformation("Uninstalled {App} {Version}", app, version);
+            Directory.Move(dir, removed);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new BinaryInUseException(app, version, processName: null, ex);
+        }
+
+        try
+        {
+            Directory.Delete(removed, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Leftover files of {App} {Version} stay in {Path}", app, version, removed);
+        }
+        _logger.LogInformation("Uninstalled {App} {Version}", app, version);
     }
+
+    /// <summary>Name of a running process whose executable lies in the folder, or null.</summary>
+    private static string? FindProcessIn(string dir)
+    {
+        var names = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+            .Where(f => !OperatingSystem.IsWindows() || f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .Select(f => OperatingSystem.IsWindows() ? Path.GetFileNameWithoutExtension(f) : Path.GetFileName(f))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        string? found = null;
+        foreach (var process in System.Diagnostics.Process.GetProcesses())
+        {
+            using (process)
+            {
+                if (found is not null) continue;
+                try
+                {
+                    if (names.Contains(process.ProcessName)
+                        && process.MainModule?.FileName is { } exe
+                        && NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(dir, exe))
+                        found = process.ProcessName;
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+                {
+                    // Exited meanwhile, or not ours to inspect.
+                }
+            }
+        }
+        return found;
+    }
+
+    private static bool HasKnownExecutable(string app) => app.ToLowerInvariant() is
+        "apache" or "php" or "mysql" or "mariadb" or "nginx" or "redis" or "postgresql" or "mongodb"
+        or "memcached" or "mailpit" or "caddy" or "cloudflared" or "mkcert";
 
     private InstalledBinary ToInstalled(string app, string version, string installPath)
     {
@@ -378,3 +447,11 @@ public sealed class BinaryManager
         return null;
     }
 }
+
+/// <summary>The binary cannot be removed because something is using its files.</summary>
+public sealed class BinaryInUseException(string app, string version, string? processName, Exception? inner = null)
+    : Exception(
+        processName is null
+            ? $"{app} {version} is in use. Stop its service and close programs that use the folder, then remove it again."
+            : $"{app} {version} is in use by {processName}. Stop its service, then remove it again.",
+        inner);

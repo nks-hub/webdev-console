@@ -38,11 +38,12 @@ internal static class BinaryEndpoints
         // POST /api/binaries/install         → { app, version } downloads + extracts
         // DELETE /api/binaries/{app}/{version} → uninstall
 
-        app.MapGet("/api/binaries/catalog", (CatalogClient cc) =>
-            Results.Ok(cc.CachedReleases));
+        // currentPlatform=true keeps only the builds this machine can install.
+        app.MapGet("/api/binaries/catalog", (bool? currentPlatform, CatalogClient cc) =>
+            Results.Ok(ForThisPlatform(cc.CachedReleases, currentPlatform)));
 
-        app.MapGet("/api/binaries/catalog/{app}", (string app, CatalogClient cc) =>
-            Results.Ok(cc.ForApp(app)));
+        app.MapGet("/api/binaries/catalog/{app}", (string app, bool? currentPlatform, CatalogClient cc) =>
+            Results.Ok(ForThisPlatform(cc.ForApp(app), currentPlatform)));
 
         // Latest release for {app} on the current daemon's OS/arch. Powers the
         // onboarding wizard — lets the UI request "apache latest" without
@@ -209,9 +210,20 @@ internal static class BinaryEndpoints
                 bm.Uninstall(app, version);
                 return Results.NoContent();
             }
+            catch (BinaryInUseException ex)
+            {
+                return Results.Json(new { error = ex.Message, code = "binary_in_use", app, version }, statusCode: 409);
+            }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             catch (UnauthorizedAccessException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
+    }
+
+    private static IEnumerable<BinaryRelease> ForThisPlatform(IEnumerable<BinaryRelease> releases, bool? currentPlatform)
+    {
+        if (currentPlatform != true) return releases;
+        var (os, arch) = BinaryManager.InstallPlatform();
+        return releases.Where(r => r.Os == os && r.Arch == arch);
     }
 
     /// <summary>
