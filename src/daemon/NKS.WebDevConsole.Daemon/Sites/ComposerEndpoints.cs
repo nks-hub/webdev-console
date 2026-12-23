@@ -104,12 +104,19 @@ internal static class ComposerEndpoints
     /// Whether <paramref name="ex"/> is the OS failing to start Composer itself (file or path not found), however
     /// deep the runner wrapped it. A <c>.phar</c> is started through PHP, so there the missing file is PHP, which is
     /// a different problem and stays a plain failure.
+    /// CliWrap 3.11+ runs <c>.bat</c>/<c>.cmd</c> shims through cmd.exe on Windows: cmd.exe itself starts, so a missing
+    /// shim shows up as a failed run. That counts only while the configured executable cannot be found either.
     /// </summary>
     internal static bool ComposerCouldNotStart(Exception ex, object invoker)
     {
         for (var e = ex; e is not null; e = e.InnerException!)
+        {
             if (e is System.ComponentModel.Win32Exception { NativeErrorCode: 2 or 3 })
                 return !(ConfiguredExecutable(invoker)?.EndsWith(".phar", StringComparison.OrdinalIgnoreCase) ?? false);
+            // By name: a plugin loads its own copy of CliWrap, so its exception is a different type here.
+            if (e.GetType().FullName == "CliWrap.Exceptions.CommandExecutionException")
+                return ComposerAvailable(invoker) == false;
+        }
         return false;
     }
 
