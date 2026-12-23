@@ -43,14 +43,20 @@ public static class EnvFileDatabaseResolver
     public static DatabaseConnection? TryResolve(string documentRoot)
     {
         var siteRoot = Directory.GetParent(documentRoot)?.FullName ?? documentRoot;
+        return TryResolveProject(siteRoot, documentRoot);
+    }
+
+    /// <summary>Same lookup for a project root; <paramref name="documentRoot"/> is optional.</summary>
+    internal static DatabaseConnection? TryResolveProject(string projectRoot, string? documentRoot)
+    {
         // Try the common .env locations in a deterministic order so the
         // result is reproducible across daemon restarts.
-        string[] candidates =
+        var candidates = new List<string>
         {
-            Path.Combine(siteRoot, ".env"),
-            Path.Combine(siteRoot, ".env.local"),
-            Path.Combine(documentRoot, ".env"),
+            Path.Combine(projectRoot, ".env"),
+            Path.Combine(projectRoot, ".env.local"),
         };
+        if (documentRoot is not null) candidates.Add(Path.Combine(documentRoot, ".env"));
         foreach (var path in candidates)
         {
             if (!File.Exists(path)) continue;
@@ -97,8 +103,7 @@ public static class EnvFileDatabaseResolver
 
         var database = FirstNonEmpty(kv, "DB_DATABASE", "DATABASE_NAME", "DB_NAME");
         // Without a database name we can't dump — abort discovery so the
-        // caller falls back to the scaffold stub instead of silently
-        // dumping the wrong DB.
+        // caller reports it instead of silently dumping the wrong DB.
         if (string.IsNullOrWhiteSpace(database)) return null;
 
         var host = FirstNonEmpty(kv, "DB_HOST", "DATABASE_HOST") ?? "127.0.0.1";

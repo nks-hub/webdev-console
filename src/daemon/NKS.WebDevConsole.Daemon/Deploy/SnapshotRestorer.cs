@@ -54,11 +54,11 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
             throw new InvalidOperationException(
                 $"Deploy {deployId} has no pre-deploy snapshot recorded — nothing to restore.");
         }
-        var archive = run.PreDeployBackupPath;
+        var archive = SnapshotFiles.Resolve(run.PreDeployBackupPath);
         if (!File.Exists(archive))
         {
             throw new FileNotFoundException(
-                $"Snapshot archive not found at {archive} (was it deleted by IntentSweeperService or manual cleanup?).",
+                $"Snapshot archive not found at {archive} (deleted by hand or by the snapshot retention).",
                 archive);
         }
         if (!string.Equals(run.Domain, domain, StringComparison.OrdinalIgnoreCase))
@@ -67,9 +67,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                 $"Snapshot belongs to domain {run.Domain}, not {domain} — refusing cross-site restore.");
         }
 
-        var site = _sites.GetSite(domain)
-            ?? throw new InvalidOperationException(
-                $"Site '{domain}' not found — cannot resolve restore target.");
+        var database = SnapshotDatabase.Locate(_sites, domain, run.Host);
 
         // Peek the gz header to decide which restore mode to use.
         var mode = await DetectArchiveModeAsync(archive, ct);
@@ -80,9 +78,9 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                     "Archive is a SCAFFOLD stub (no real dump was produced) — restore refused.");
             case "sqlite":
             {
-                var sqlitePath = TryFindSqliteFileForSite(site.DocumentRoot)
+                var sqlitePath = database?.SqlitePath
                     ?? throw new InvalidOperationException(
-                        $"No SQLite database file found under {site.DocumentRoot} — cannot match restore target.");
+                        $"The snapshot is a SQLite database, but {domain} has no SQLite file to restore it over.");
                 var bytes = await RestoreSqliteAsync(archive, sqlitePath, ct);
                 sw.Stop();
                 _logger.LogInformation(
@@ -92,9 +90,9 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
             }
             case "sql":
             {
-                var envConn = EnvFileDatabaseResolver.TryResolve(site.DocumentRoot)
+                var envConn = database?.Server
                     ?? throw new InvalidOperationException(
-                        ".env discovery failed — cannot resolve target DB credentials for restore.");
+                        $"No database credentials found in the .env of {domain}, so there is nowhere to restore the dump.");
                 if (envConn.Type is "mysql" or "mariadb")
                 {
                     var mysql = TryFindMysqlClient()
@@ -153,6 +151,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
         // so consecutive restores don't clobber each other's safeties.
         var safety = livePath + $".pre-restore.{DateTime.UtcNow:yyyyMMdd-HHmmss}.bak";
         File.Copy(livePath, safety, overwrite: false);
+        if (File.Exists(livePath + "-wal")) File.Copy(livePath + "-wal", safety + "-wal", overwrite: false);
 
         // Inline using-blocks (NOT method-scoped await using) so dst is
         // flushed + closed BEFORE we measure FileInfo.Length. Otherwise
@@ -165,34 +164,10 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
         {
             await gz.CopyToAsync(dst, ct);
         }
+        // A write-ahead log of the replaced database must not be replayed into the restored one.
+        File.Delete(livePath + "-wal");
+        File.Delete(livePath + "-shm");
         return new FileInfo(livePath).Length;
-    }
-
-    private static string? TryFindSqliteFileForSite(string documentRoot)
-    {
-        // Same scan paths as PreDeploySnapshotter — keeps the asymmetric
-        // restore consistent with what the snapshotter would have picked
-        // when the archive was created.
-        var siteRoot = Directory.GetParent(documentRoot)?.FullName ?? documentRoot;
-        string[] dirs = { siteRoot, Path.Combine(siteRoot, "app"),
-            Path.Combine(siteRoot, "var"), Path.Combine(siteRoot, "data"),
-            Path.Combine(siteRoot, "db"), Path.Combine(siteRoot, "database"),
-            documentRoot };
-        string[] exts = { "*.sqlite", "*.sqlite3", "*.db" };
-        foreach (var dir in dirs)
-        {
-            if (!Directory.Exists(dir)) continue;
-            foreach (var ext in exts)
-            {
-                try
-                {
-                    var hit = Directory.EnumerateFiles(dir, ext).FirstOrDefault();
-                    if (hit is not null) return hit;
-                }
-                catch (UnauthorizedAccessException) { /* skip */ }
-            }
-        }
-        return null;
     }
 
     private async Task<long> RestoreMysqlAsync(

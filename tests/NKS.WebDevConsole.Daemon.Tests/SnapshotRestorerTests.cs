@@ -217,7 +217,7 @@ public sealed class SnapshotRestorerTests : IDisposable
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             MakeRestorer(sites.Object, runs.Object).RestoreAsync("a.loc", deployId, default));
-        Assert.Contains("No SQLite database file found", ex.Message);
+        Assert.Contains("has no SQLite file to restore it over", ex.Message);
     }
 
     [Fact]
@@ -279,6 +279,6 @@ public sealed class SnapshotRestorerTests : IDisposable
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             MakeRestorer(sites.Object, runs.Object).RestoreAsync("a.loc", deployId, default));
-        Assert.Contains(".env discovery failed", ex.Message);
+        Assert.Contains("No database credentials found", ex.Message);
     }
 }

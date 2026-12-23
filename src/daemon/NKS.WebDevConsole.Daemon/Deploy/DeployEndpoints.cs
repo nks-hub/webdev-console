@@ -26,6 +26,55 @@ internal static class DeployEndpoints
         ctx.RequestServices.GetRequiredService<SettingsStore>()
             .GetBool("deploy", "enabled", defaultValue: true);
 
+    /// <summary>
+    /// Saved deploy settings of a site, or the error to answer with when the file is damaged.
+    /// Mail goes to the managed Mailpit unless the site names its own SMTP server.
+    /// </summary>
+    private static bool TryLoadSettings(
+        HttpContext ctx, string domain,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DeploySiteSettings? settings,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out IResult? problem)
+    {
+        problem = null;
+        settings = null;
+        try
+        {
+            settings = DeploySiteSettings.Load(domain);
+        }
+        catch (InvalidDataException ex)
+        {
+            problem = Results.Json(new { error = "settings_unreadable", detail = ex.Message }, statusCode: 500);
+            return false;
+        }
+        var mail = settings.Notifications;
+        if (mail.SmtpHost is null && mail.SmtpPort is null
+            && ctx.RequestServices.GetRequiredService<SettingsStore>().GetInt("ports", "mailpitSmtp", 0) is > 0 and var port)
+            settings = settings with { Notifications = mail with { SmtpPort = port } };
+        return true;
+    }
+
+    /// <summary>Who asked for the operation, as stored in <c>deploy_runs.triggered_by</c>.</summary>
+    private static string Trigger(string? intentToken) =>
+        !string.IsNullOrEmpty(intentToken) || NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken ? "mcp" : "gui";
+
+    /// <summary>History row for a rollback or a file restore; both are finished when it is written.</summary>
+    private static DeployRunRow FinishedRun(
+        string id, string domain, string host, string releaseId, string backendId, string triggeredBy,
+        DateTimeOffset startedAt, string? error)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new DeployRunRow(
+            Id: id, Domain: domain, Host: host, ReleaseId: releaseId, Branch: null, CommitSha: null,
+            Status: error is null ? "completed" : "failed",
+            IsPastPonr: error is null,
+            StartedAt: startedAt, CompletedAt: now,
+            ExitCode: error is null ? 0 : -1,
+            ErrorMessage: error,
+            DurationMs: (long)(now - startedAt).TotalMilliseconds,
+            TriggeredBy: triggeredBy, BackendId: backendId,
+            CreatedAt: startedAt, UpdatedAt: now);
+    }
+
     public static void MapDeployEndpoints(this WebApplication app, bool legacyHostHandlersAtBoot)
     {
         if (legacyHostHandlersAtBoot)
@@ -34,6 +83,7 @@ internal static class DeployEndpoints
             string domain, HttpContext ctx,
             NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend localBackend,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
+            ISiteRegistry sites,
             CancellationToken ct) =>
         {
             if (!IsDeployEnabled(ctx)) return Results.NotFound(new { error = "deploy_disabled" });
@@ -63,93 +113,71 @@ internal static class DeployEndpoints
             var to = root.TryGetProperty("timeoutSeconds", out var toEl) && toEl.TryGetInt32(out var toVal) ? toVal : 30;
             var desc = root.TryGetProperty("description", out var dEl) ? dEl.GetString() : null;
 
-            // Resolve working dir: body override → host's localTargetPath/current
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+
+            // Resolve working dir: body override → the first deployed host's current/
             // → system temp. Falling all the way through to temp lets the operator
             // smoke-test a hook even when no host is configured yet.
             string? workingDir = root.TryGetProperty("workingDir", out var wdEl) ? wdEl.GetString() : null;
             if (string.IsNullOrEmpty(workingDir))
-            {
-                try
-                {
-                    var settingsPath = DeploySettingsPath(domain);
-                    if (File.Exists(settingsPath))
-                    {
-                        using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                        if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                            && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var hEl2 in hostsEl.EnumerateArray())
-                            {
-                                if (hEl2.TryGetProperty("localTargetPath", out var ltEl))
-                                {
-                                    var t = ltEl.GetString();
-                                    if (!string.IsNullOrEmpty(t))
-                                    {
-                                        var c = Path.Combine(t, "current");
-                                        if (Directory.Exists(c)) { workingDir = c; break; }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { /* best-effort */ }
-            }
-            workingDir ??= Path.GetTempPath();
+                workingDir = settings.Hosts
+                    .Where(h => h.LocalTargetPath is not null)
+                    .Select(h => new ReleaseTree(h.LocalTargetPath!).Current)
+                    .FirstOrDefault(Directory.Exists) ?? Path.GetTempPath();
 
             var spec = new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.HookSpec(
                 Event: "test", Type: ty, Command: cmd, TimeoutSeconds: to, Enabled: true, Description: desc);
-            var (ok, durationMs, error) = await localBackend.TestHookAsync(spec, workingDir, null, ct);
+            var php = settings.Hosts.FirstOrDefault(h => h.PhpBinaryPath is not null)?.PhpBinaryPath
+                ?? DeployTools.FindPhp(sites.GetSite(domain)?.PhpVersion);
+            var (ok, durationMs, error) = await localBackend.TestHookAsync(spec, workingDir, settings.EnvVars, php, ct);
             return Results.Ok(new { ok, durationMs, error, workingDir });
         });
 
-        // Phase 7.5+++ — fire a test notification through the configured Slack
-        // webhook so operator can verify the URL works without waiting for a
-        // real deploy. Body shape: { slackWebhook?, host? } — both optional;
-        // missing slackWebhook reads from the site settings.
+        // Sends one test message so the operator can check a channel without a real
+        // deploy. Body: { channel?: "slack" | "email", slackWebhook?, emailRecipients?,
+        // smtpHost?, smtpPort?, mailFrom?, host? }; missing values come from the settings.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/notifications/test", async (
             string domain, HttpContext ctx,
-            NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend localBackend,
             CancellationToken ct) =>
         {
             if (!IsDeployEnabled(ctx)) return Results.NotFound(new { error = "deploy_disabled" });
             using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var root = doc.RootElement;
-            string? slack = root.TryGetProperty("slackWebhook", out var swEl) ? swEl.GetString() : null;
-            var host = root.TryGetProperty("host", out var hEl) ? hEl.GetString() ?? "test" : "test";
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
 
-            // Fall back to settings if body didn't supply slackWebhook.
-            if (string.IsNullOrEmpty(slack))
+            string? Field(string name) =>
+                root.TryGetProperty(name, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(el.GetString()) ? el.GetString() : null;
+
+            var message = new DeployNotification(domain, Field("host") ?? "test",
+                "test-" + Guid.NewGuid().ToString("D")[..8], "test", 0, null);
+            Func<Task> send;
+            if (string.Equals(Field("channel"), "email", StringComparison.OrdinalIgnoreCase))
             {
-                try
+                var cfg = settings.Notifications;
+                cfg = cfg with
                 {
-                    var sp = DeploySettingsPath(domain);
-                    if (File.Exists(sp))
-                    {
-                        using var sd = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(sp, ct));
-                        if (sd.RootElement.TryGetProperty("notifications", out var nEl)
-                            && nEl.TryGetProperty("slackWebhook", out var swEl2))
-                            slack = swEl2.GetString();
-                    }
-                }
-                catch { /* best-effort */ }
+                    EmailRecipients = DeploySiteSettings.Strings(root, "emailRecipients") ?? cfg.EmailRecipients,
+                    SmtpHost = Field("smtpHost") ?? cfg.SmtpHost,
+                    SmtpPort = root.TryGetProperty("smtpPort", out var spEl) && spEl.TryGetInt32(out var sp) ? sp : cfg.SmtpPort,
+                    MailFrom = Field("mailFrom") ?? cfg.MailFrom,
+                };
+                if (cfg.EmailRecipients is not { Count: > 0 })
+                    return Results.BadRequest(new { error = "email_recipients_not_configured" });
+                send = () => message.SendMailAsync(cfg, ct);
             }
-            if (string.IsNullOrEmpty(slack))
-                return Results.BadRequest(new { error = "slack_webhook_not_configured" });
+            else
+            {
+                var slack = Field("slackWebhook") ?? settings.Notifications.SlackWebhook;
+                if (string.IsNullOrEmpty(slack))
+                    return Results.BadRequest(new { error = "slack_webhook_not_configured" });
+                send = () => message.PostToSlackAsync(slack, ct);
+            }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             string? err = null;
-            try
-            {
-                // Direct POST (bypasses dispatch try/catch) so the operator
-                // sees real webhook errors here instead of silent success.
-                await NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.PostSlackAsync(
-                    slack!, domain, host,
-                    deployId: "test-" + Guid.NewGuid().ToString("D")[..8],
-                    success: true, durationMs: 0, error: null, ct);
-            }
-            catch (Exception ex) { err = ex.Message; }
-            sw.Stop();
+            try { await send(); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { err = ex.Message; }
             return Results.Ok(new { ok = err is null, durationMs = sw.ElapsedMilliseconds, error = err });
         });
 
@@ -253,11 +281,8 @@ internal static class DeployEndpoints
         });
         } // end if (legacyHostHandlersAtBoot) — history GET block
 
-        // Snapshot list — pre-deploy DB snapshots that ran for this site.
-        // Composed from deploy_runs rows with non-null pre_deploy_backup_path.
-        // Real backend (when it ships) writes the snapshot path + size via
-        // IDeployRunsRepository.UpdatePreDeployBackupAsync mid-run; this view
-        // just projects those rows into the frontend's DeploySnapshotEntry shape.
+        // Snapshots of this site that can still be restored: runs with a recorded
+        // file that exists. Files removed by the retention disappear from the list.
         //
         // Phase D (#109) — gated, pure read, plugin's ListSnapshots handler
         // reads the same shared IDeployRunsRepository.
@@ -270,13 +295,14 @@ internal static class DeployEndpoints
         {
             var rows = await runs.ListForDomainAsync(domain, limit: 200, ct);
             var entries = rows
-                .Where(r => !string.IsNullOrEmpty(r.PreDeployBackupPath))
+                .Where(SnapshotFiles.Exists)
                 .Select(r => new
                 {
                     id          = r.Id,
                     createdAt   = r.StartedAt.ToString("o"),
                     sizeBytes   = r.PreDeployBackupSizeBytes ?? 0,
-                    path        = r.PreDeployBackupPath!,
+                    path        = SnapshotFiles.Resolve(r.PreDeployBackupPath!),
+                    kind        = r.BackendId == "manual-snapshot" ? "manual" : "pre-deploy",
                 })
                 .ToList();
             return Results.Ok(new { domain, count = entries.Count, entries });
@@ -294,63 +320,7 @@ internal static class DeployEndpoints
         // File-per-site keeps the schema dumb: we serialise the body the
         // frontend posts verbatim (Phase 7.5 stub). When the real backend ships
         // it can validate against a schema before persist.
-        static string DeploySettingsPath(string domain)
-        {
-            var dir = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.DataRoot, "deploy-settings");
-            Directory.CreateDirectory(dir);
-            return Path.Combine(dir,
-                NKS.WebDevConsole.Daemon.Deploy.DeployRestHelpers.SanitiseDomainForFilename(domain) + ".json");
-        }
-
-        // Phase 7.5+++ — read settings.snapshot.retentionDays for a domain.
-        // Returns null when settings are absent / malformed so callers can
-        // fall back to a sensible default. Best-effort — never throws.
-        static int? ReadSnapshotRetentionDays(string domain)
-        {
-            try
-            {
-                var sp = DeploySettingsPath(domain);
-                if (!File.Exists(sp)) return null;
-                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sp));
-                if (doc.RootElement.TryGetProperty("snapshot", out var sEl)
-                    && sEl.TryGetProperty("retentionDays", out var rdEl)
-                    && rdEl.TryGetInt32(out var rd) && rd > 0)
-                    return rd;
-            }
-            catch { /* best-effort */ }
-            return null;
-        }
-
-        // Phase 7.5+++ — purge snapshot zips older than retentionDays in the
-        // given backups subfolder ("manual" or "pre-deploy"). Glob-and-delete
-        // based on file mtime. Called at snapshot creation moments so no
-        // separate scheduler is needed; the zip dir stays bounded by the
-        // operator's own snapshot cadence + retention setting.
-        static int PurgeOldSnapshots(string subfolder, string domain, int retentionDays)
-        {
-            if (retentionDays <= 0) return 0;
-            try
-            {
-                var dir = NKS.WebDevConsole.Daemon.Deploy.DeployRestHelpers.BackupFolder(subfolder, domain);
-                if (!Directory.Exists(dir)) return 0;
-                var cutoff = DateTime.UtcNow - TimeSpan.FromDays(retentionDays);
-                var purged = 0;
-                foreach (var f in Directory.EnumerateFiles(dir))
-                {
-                    try
-                    {
-                        if (File.GetLastWriteTimeUtc(f) < cutoff)
-                        {
-                            File.Delete(f);
-                            purged++;
-                        }
-                    }
-                    catch { /* skip locked / permission denied */ }
-                }
-                return purged;
-            }
-            catch { return 0; }
-        }
+        static string DeploySettingsPath(string domain) => DeploySiteSettings.PathFor(domain);
 
         // Phase D (#109) — gated, pure read of per-site deploy-settings.json.
         // PUT counterpart stays daemon-authoritative (intent-gated, mutates
@@ -448,21 +418,22 @@ internal static class DeployEndpoints
                 releaseId  = row.ReleaseId,
                 error      = row.ErrorMessage,
                 success    = row.Status == "completed",
+                isPastPonr = row.IsPastPonr,
+                groupId    = row.GroupId,
             });
         });
         } // end if (legacyHostHandlersAtBoot) — deploys/{deployId} GET block
 
-        // Phase 7.5+ — rollback a deploy. POST /sites/{domain}/deploys/{deployId}/rollback.
-        // Real local-loopback rollback: when host has localTargetPath configured AND
-        // {target}/.dep/previous_release exists, atomically swap `current` symlink
-        // back to the path stored in previous_release. Otherwise the call still
-        // records a rollback row in the DB so the audit log stays accurate, but
-        // the filesystem state isn't touched (no localPaths configured).
+        // Rolls the live release back to the one before the given deploy. The deploy has
+        // to be the live one: rewinding from an older deploy would replace a release the
+        // caller did not name. Nothing is recorded as rolled back unless `current` really
+        // moved; a refused or failed rollback answers 4xx with the reason.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}/rollback", async (
             string domain, string deployId, HttpContext rbCtx,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
             NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
+            LocalDeployBackend localBackend,
             CancellationToken ct) =>
         {
             // Phase 7.5+++ — optional MCP intent gate. Validate BEFORE the
@@ -491,124 +462,63 @@ internal static class DeployEndpoints
             if (source is null || !string.Equals(source.Domain, domain, StringComparison.OrdinalIgnoreCase))
                 return Results.NotFound(new { error = "deploy_not_found", deployId });
 
-            // Resolve the local target for this host so we can perform a real
-            // symlink swap. Mirrors the deploy endpoint's settings lookup.
-            string? targetPath = null;
-            try
-            {
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
+            if (!TryLoadSettings(rbCtx, domain, out var settings, out var problem)) return problem;
+            var hostSettings = settings.FindHost(source.Host);
+            if (string.IsNullOrWhiteSpace(hostSettings?.LocalTargetPath))
+                return Results.BadRequest(new
                 {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                        && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl in hostsEl.EnumerateArray())
-                        {
-                            if (!hEl.TryGetProperty("name", out var nEl)) continue;
-                            if (!string.Equals(nEl.GetString(), source.Host, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (hEl.TryGetProperty("localTargetPath", out var ltEl))
-                                targetPath = ltEl.GetString();
-                            break;
-                        }
-                    }
-                }
-            }
-            catch { /* best-effort */ }
+                    error = "no_local_target_configured", host = source.Host,
+                    detail = $"Host {source.Host} has no target folder in the deploy settings, so there is nothing to switch.",
+                });
 
-            string? swappedTo = null;
-            string? rollbackError = null;
-            if (!string.IsNullOrEmpty(targetPath))
+            string? expectedLive = null;
+            if (source.BackendId == "local")
             {
-                var depPrev = Path.Combine(targetPath, ".dep", "previous_release");
-                var currentLink = Path.Combine(targetPath, "current");
-                if (File.Exists(depPrev))
-                {
-                    try
+                if (source.Status != "completed")
+                    return Results.Conflict(new
                     {
-                        var prevRelease = (await File.ReadAllTextAsync(depPrev, ct)).Trim();
-                        if (!string.IsNullOrEmpty(prevRelease) && Directory.Exists(prevRelease))
-                        {
-                            // Remove existing current link/dir, then recreate
-                            if (Directory.Exists(currentLink))
-                            {
-                                var fi = new DirectoryInfo(currentLink);
-                                if (fi.LinkTarget is not null) Directory.Delete(currentLink);
-                                else Directory.Delete(currentLink, recursive: true);
-                            }
-                            Directory.CreateSymbolicLink(currentLink, prevRelease);
-                            swappedTo = prevRelease;
-
-                            // Rotate .dep state — current_release points to prev,
-                            // and previous_release becomes the deploy we rolled back FROM
-                            // so a subsequent rollback returns to the more-recent release.
-                            var depCurrent = Path.Combine(targetPath, ".dep", "current_release");
-                            var oldCurrent = File.Exists(depCurrent)
-                                ? (await File.ReadAllTextAsync(depCurrent, ct)).Trim()
-                                : string.Empty;
-                            await File.WriteAllTextAsync(depCurrent, prevRelease, ct);
-                            if (!string.IsNullOrEmpty(oldCurrent))
-                                await File.WriteAllTextAsync(depPrev, oldCurrent, ct);
-                        }
-                        else
-                        {
-                            rollbackError = "previous_release path missing or empty";
-                        }
-                    }
-                    catch (Exception ex) { rollbackError = ex.Message; }
-                }
-                else
-                {
-                    rollbackError = ".dep/previous_release file not found — nothing to roll back to";
-                }
+                        error = "deploy_not_live", currentStatus = source.Status,
+                        detail = $"Deploy {source.ReleaseId} is {source.Status}, so it is not the live release.",
+                    });
+                expectedLive = Path.Combine(new ReleaseTree(hostSettings.LocalTargetPath).Releases, source.ReleaseId ?? "");
             }
 
+            var startedAt = DateTimeOffset.UtcNow;
             var rollbackId = Guid.NewGuid().ToString("D");
-            var now = DateTimeOffset.UtcNow;
-            await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
-                Id: rollbackId, Domain: domain, Host: source.Host,
-                ReleaseId: now.ToString("yyyyMMdd_HHmmss") + "-rollback-of-" + deployId[..8],
-                Branch: source.Branch, CommitSha: source.CommitSha,
-                Status: rollbackError is null ? "completed" : "failed",
-                IsPastPonr: true,
-                StartedAt: now, CompletedAt: now,
-                ExitCode: rollbackError is null ? 0 : -1,
-                ErrorMessage: rollbackError, DurationMs: 50,
-                TriggeredBy: "gui",
-                BackendId: swappedTo is not null ? "local-rollback" : "noop-rollback",
-                CreatedAt: now, UpdatedAt: now), ct);
-            // Mark the source as rolled-back so the UI tag flips.
-            await runs.UpdateStatusAsync(deployId, "rolled_back", ct);
+            var result = await localBackend.RollbackAsync(rollbackId, hostSettings.LocalTargetPath,
+                releaseDir: null, expectedLive,
+                LocalDeployBackend.OptionsFor(settings, hostSettings, domain, source.Host), ct);
+            await runs.InsertAsync(FinishedRun(rollbackId, domain, source.Host,
+                $"{startedAt:yyyyMMdd_HHmmss}-rollback-of-{deployId[..8]}", "local-rollback",
+                Trigger(rbIntentToken), startedAt, result.Error), ct);
+            if (result.SwitchedTo is not null)
+                await runs.UpdateStatusAsync(deployId, "rolled_back", ct);
 
             await eventsBus.BroadcastAsync("deploy:complete", new
             {
-                deployId = rollbackId,
-                success = rollbackError is null,
+                deployId = rollbackId, domain, host = source.Host,
+                success = result.SwitchedTo is not null,
                 sourceDeployId = deployId,
                 kind = "rollback",
-                swappedTo,
-                error = rollbackError,
+                swappedTo = result.SwitchedTo,
+                error = result.Error,
             });
-            return Results.Ok(new
-            {
-                sourceDeployId = deployId,
-                status = rollbackError is null ? "rolled_back" : "rollback_failed",
-                swappedTo,
-                error = rollbackError,
-            });
+            if (result.SwitchedTo is null)
+                return Results.Conflict(new { error = "rollback_failed", sourceDeployId = deployId, detail = result.Error });
+            return Results.Ok(new { sourceDeployId = deployId, status = "rolled_back", swappedTo = result.SwitchedTo });
         });
 
         // Phase 7.5+++ — rollback to a SPECIFIC historical release. Useful when
         // previous_release is itself broken (operator picks an earlier known-good
         // release from the Releases tab). Body: { host, releaseId }. Looks up
         // the host's localTargetPath, verifies releases/{releaseId} exists, then
-        // performs the same atomic symlink swap + .dep rotation as the deploy-id
-        // rollback path.
+        // switches the same way as the deploy-id rollback path.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/rollback-to", async (
             string domain, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
             NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
+            LocalDeployBackend localBackend,
             CancellationToken ct) =>
         {
             using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
@@ -637,90 +547,33 @@ internal static class DeployEndpoints
                         statusCode: verdict.Reason == "pending_confirmation" ? 425 : 403);
             }
 
-            // Resolve target path from settings — same lookup as the deploy and
-            // rollback endpoints so behaviour stays consistent.
-            string? targetPath = null;
-            try
-            {
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
-                {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                        && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl2 in hostsEl.EnumerateArray())
-                        {
-                            if (!hEl2.TryGetProperty("name", out var nEl)) continue;
-                            if (!string.Equals(nEl.GetString(), host, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (hEl2.TryGetProperty("localTargetPath", out var ltEl))
-                                targetPath = ltEl.GetString();
-                            break;
-                        }
-                    }
-                }
-            }
-            catch { /* best-effort */ }
-
-            if (string.IsNullOrEmpty(targetPath))
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            var hostSettings = settings.FindHost(host);
+            if (string.IsNullOrWhiteSpace(hostSettings?.LocalTargetPath))
                 return Results.BadRequest(new { error = "no_local_target_configured", host });
 
-            var releaseDir = Path.Combine(targetPath, "releases", releaseId);
-            if (!Directory.Exists(releaseDir))
+            var releaseDir = new ReleaseTree(hostSettings.LocalTargetPath).FindRelease(releaseId);
+            if (releaseDir is null)
                 return Results.NotFound(new { error = "release_not_found", releaseId, host });
 
-            var currentLink = Path.Combine(targetPath, "current");
-            var depDir = Path.Combine(targetPath, ".dep");
-            Directory.CreateDirectory(depDir);
-            var depCurrent = Path.Combine(depDir, "current_release");
-            var depPrev = Path.Combine(depDir, "previous_release");
-
-            string? oldCurrent = null;
-            string? error = null;
-            try
-            {
-                if (File.Exists(depCurrent))
-                    oldCurrent = (await File.ReadAllTextAsync(depCurrent, ct)).Trim();
-
-                if (Directory.Exists(currentLink))
-                {
-                    var fi = new DirectoryInfo(currentLink);
-                    if (fi.LinkTarget is not null) Directory.Delete(currentLink);
-                    else Directory.Delete(currentLink, recursive: true);
-                }
-                Directory.CreateSymbolicLink(currentLink, releaseDir);
-                await File.WriteAllTextAsync(depCurrent, releaseDir, ct);
-                if (!string.IsNullOrEmpty(oldCurrent) && oldCurrent != releaseDir)
-                    await File.WriteAllTextAsync(depPrev, oldCurrent, ct);
-            }
-            catch (Exception ex) { error = ex.Message; }
-
+            var startedAt = DateTimeOffset.UtcNow;
             var rollbackId = Guid.NewGuid().ToString("D");
-            var now = DateTimeOffset.UtcNow;
-            await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
-                Id: rollbackId, Domain: domain, Host: host,
-                ReleaseId: now.ToString("yyyyMMdd_HHmmss") + "-rollback-to-" + releaseId,
-                Branch: null, CommitSha: null,
-                Status: error is null ? "completed" : "failed",
-                IsPastPonr: error is null,
-                StartedAt: now, CompletedAt: now,
-                ExitCode: error is null ? 0 : -1,
-                ErrorMessage: error, DurationMs: 50,
-                TriggeredBy: "gui", BackendId: "local-rollback-to",
-                CreatedAt: now, UpdatedAt: now), ct);
+            var result = await localBackend.RollbackAsync(rollbackId, hostSettings.LocalTargetPath, releaseDir,
+                expectedLive: null, LocalDeployBackend.OptionsFor(settings, hostSettings, domain, host), ct);
+            await runs.InsertAsync(FinishedRun(rollbackId, domain, host,
+                $"{startedAt:yyyyMMdd_HHmmss}-rollback-to-{releaseId}", "local-rollback-to",
+                Trigger(rtIntentToken), startedAt, result.Error), ct);
 
             await eventsBus.BroadcastAsync("deploy:complete", new
             {
-                deployId = rollbackId,
-                success = error is null,
+                deployId = rollbackId, domain,
+                success = result.SwitchedTo is not null,
                 kind = "rollback-to",
-                host, releaseId, swappedTo = error is null ? releaseDir : null, error,
+                host, releaseId, swappedTo = result.SwitchedTo, error = result.Error,
             });
-            return Results.Ok(new
-            {
-                status = error is null ? "rolled_back" : "rollback_failed",
-                host, releaseId, swappedTo = error is null ? releaseDir : null, error,
-            });
+            if (result.SwitchedTo is null)
+                return Results.Conflict(new { error = "rollback_failed", host, releaseId, detail = result.Error });
+            return Results.Ok(new { status = "rolled_back", host, releaseId, swappedTo = result.SwitchedTo });
         });
 
         // DELETE /sites/{domain}/deploys/{deployId} — cancel an in-flight deploy.
@@ -813,25 +666,24 @@ internal static class DeployEndpoints
         });
         } // end if (legacyHostHandlersAtBoot) — groups list GET block
 
-        // POST /sites/{domain}/groups — start a multi-host deploy group.
-        // Phase 7.5+++ — REAL fan-out via LocalDeployBackend when each host has
-        // localPaths configured in settings. Hosts without localPaths get a
-        // dummy-group row so they remain visible in the GUI Groups tab as a
-        // noop entry (operator can spot which hosts are misconfigured).
-        // Hosts list of length < 2 → 400.
+        // POST /sites/{domain}/groups — deploy one site to several hosts together.
+        // Every host needs local paths in the settings, as a single deploy does; the
+        // group is refused otherwise. When a host fails, the hosts that already switched
+        // are rolled back (see DeployGroupRunner). Fewer than 2 hosts → 400.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/groups", async (
             string domain, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployGroupsRepository groups,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
             NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
-            NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend localBackend,
+            DeployGroupRunner groupRunner,
             CancellationToken ct) =>
         {
             using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var root = doc.RootElement;
             var hosts = root.TryGetProperty("hosts", out var hEl) && hEl.ValueKind == System.Text.Json.JsonValueKind.Array
-                ? hEl.EnumerateArray().Select(h => h.GetString() ?? "").Where(s => s.Length > 0).ToList()
+                ? hEl.EnumerateArray().Select(h => h.GetString() ?? "").Where(s => s.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList()
                 : new List<string>();
             if (hosts.Count < 2)
                 return Results.BadRequest(new { error = "groups_require_2_or_more_hosts", got = hosts.Count });
@@ -858,148 +710,75 @@ internal static class DeployEndpoints
                         statusCode: verdict.Reason == "pending_confirmation" ? 425 : 403);
             }
 
-            // Resolve per-host localPaths + shared/keepReleases options up-front
-            // so we can decide which hosts will run real vs noop.
-            var hostConfigs = new Dictionary<string, (string? src, string? tgt, IReadOnlyList<string>? sharedDirs, IReadOnlyList<string>? sharedFiles)>();
-            int? siteKeepReleases = null;
-            bool allowConcurrent = true;
-            try
-            {
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            var unready = hosts.Where(h => settings.FindHost(h) is not { HasLocalPaths: true }).ToList();
+            if (unready.Count > 0)
+                return Results.BadRequest(new
                 {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    var rootEl = sdoc.RootElement;
-                    if (rootEl.TryGetProperty("hosts", out var hostsEl)
-                        && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl2 in hostsEl.EnumerateArray())
-                        {
-                            if (!hEl2.TryGetProperty("name", out var nEl)) continue;
-                            var name = nEl.GetString() ?? "";
-                            if (!hosts.Contains(name)) continue;
-                            string? src = hEl2.TryGetProperty("localSourcePath", out var lsEl) ? lsEl.GetString() : null;
-                            string? tgt = hEl2.TryGetProperty("localTargetPath", out var ltEl) ? ltEl.GetString() : null;
-                            List<string>? sd = null;
-                            List<string>? sf = null;
-                            if (hEl2.TryGetProperty("sharedDirs", out var sdEl)
-                                && sdEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                                sd = sdEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                            if (hEl2.TryGetProperty("sharedFiles", out var sfEl)
-                                && sfEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                                sf = sfEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                            hostConfigs[name] = (src, tgt, sd, sf);
-                        }
-                    }
-                    if (rootEl.TryGetProperty("advanced", out var advEl))
-                    {
-                        if (advEl.TryGetProperty("keepReleases", out var krEl) && krEl.TryGetInt32(out var krVal))
-                            siteKeepReleases = krVal;
-                        if (advEl.TryGetProperty("allowConcurrentHosts", out var acEl)
-                            && acEl.ValueKind == System.Text.Json.JsonValueKind.False)
-                            allowConcurrent = false;
-                    }
-                }
-            }
-            catch { /* best-effort — hosts without config become noop entries */ }
+                    error = "localPaths_required", hosts = unready,
+                    detail = $"Set localSourcePath and localTargetPath in the deploy settings for: {string.Join(", ", unready)}.",
+                });
 
             var groupId = Guid.NewGuid().ToString("D");
             var now = DateTimeOffset.UtcNow;
             var releaseId = now.ToString("yyyyMMdd_HHmmss");
-
-            // Spawn one DeployRunRow per host. Real ones start in 'queued' so the
-            // background backend can transition them; noop ones go straight to
-            // 'completed' as before so they don't sit in queued forever.
-            var hostDeployIds = new Dictionary<string, string>(hosts.Count);
-            var realDeploys = new List<(string deployId, string host, string src, string tgt, IReadOnlyList<string>? sd, IReadOnlyList<string>? sf)>();
-            foreach (var host in hosts)
+            var triggeredBy = Trigger(grpIntentToken);
+            var snapshotRequested = SnapshotRequested(root);
+            var members = hosts.Select(name =>
             {
-                var deployId = Guid.NewGuid().ToString("D");
-                var (src, tgt, sd, sf) = hostConfigs.TryGetValue(host, out var c)
-                    ? c : (null, null, null, null);
-                var hasPaths = !string.IsNullOrEmpty(src) && !string.IsNullOrEmpty(tgt);
-                await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
-                    Id: deployId, Domain: domain, Host: host,
-                    ReleaseId: releaseId,
-                    Branch: null, CommitSha: null,
-                    Status: hasPaths ? "queued" : "completed",
-                    IsPastPonr: !hasPaths,
-                    StartedAt: now,
-                    CompletedAt: hasPaths ? null : now,
-                    ExitCode: hasPaths ? null : 0,
-                    ErrorMessage: null,
-                    DurationMs: hasPaths ? null : 50,
-                    TriggeredBy: "gui",
-                    BackendId: hasPaths ? "local" : "noop-group",
-                    CreatedAt: now, UpdatedAt: now,
-                    GroupId: groupId), ct);
-                hostDeployIds[host] = deployId;
-                if (hasPaths) realDeploys.Add((deployId, host, src!, tgt!, sd, sf));
-            }
+                var h = settings.FindHost(name)!;
+                var options = LocalDeployBackend.OptionsFor(settings, h, domain, h.Name);
+                return new DeployGroupRunner.Member(Guid.NewGuid().ToString("D"), h.Name,
+                    h.LocalSourcePath!, h.LocalTargetPath!,
+                    options with { Snapshot = options.Snapshot || snapshotRequested });
+            }).ToList();
 
             await groups.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployGroupRow(
-                Id: groupId, Domain: domain, Hosts: hosts,
-                HostDeployIds: hostDeployIds,
-                // Schema CHECK (migration 009) accepts: initializing, preflight,
-                // deploying, awaiting_all_soak, all_succeeded, partial_failure,
-                // rolling_back_all, rolled_back, group_failed.
-                // 'deploying' when we have real backend work to do; 'all_succeeded'
-                // when everything is noop (no localPaths configured for any host).
-                Phase: realDeploys.Count > 0 ? "deploying" : "all_succeeded",
-                StartedAt: now,
-                CompletedAt: realDeploys.Count > 0 ? null : now,
-                ErrorMessage: null, TriggeredBy: "gui",
+                Id: groupId, Domain: domain, Hosts: members.Select(m => m.Host).ToList(),
+                HostDeployIds: members.ToDictionary(m => m.Host, m => m.DeployId),
+                Phase: "deploying",
+                StartedAt: now, CompletedAt: null,
+                ErrorMessage: null, TriggeredBy: triggeredBy,
                 CreatedAt: now, UpdatedAt: now), ct);
+            foreach (var m in members)
+            {
+                await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
+                    Id: m.DeployId, Domain: domain, Host: m.Host,
+                    ReleaseId: releaseId,
+                    Branch: null, CommitSha: null,
+                    Status: "queued", IsPastPonr: false,
+                    StartedAt: now, CompletedAt: null,
+                    ExitCode: null, ErrorMessage: null, DurationMs: null,
+                    TriggeredBy: triggeredBy, BackendId: "local",
+                    CreatedAt: now, UpdatedAt: now), ct);
+                await runs.SetGroupIdAsync(m.DeployId, groupId, ct);
+            }
 
             await eventsBus.BroadcastAsync("deploy:group-started",
-                new { groupId, domain, hosts, realCount = realDeploys.Count });
+                new { groupId, domain, hosts });
+            foreach (var m in members)
+                await eventsBus.BroadcastAsync("deploy:started",
+                    new { deployId = m.DeployId, domain, host = m.Host, triggeredBy, groupId, backend = "local" });
 
-            // Fan out — concurrent (default) or sequential per advanced config.
-            _ = Task.Run(async () =>
-            {
-                if (allowConcurrent)
-                {
-                    var tasks = realDeploys.Select(r =>
-                        localBackend.RunAsync(r.deployId, releaseId, r.src, r.tgt,
-                            new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.Options(
-                                SharedDirs: r.sd, SharedFiles: r.sf, KeepReleases: siteKeepReleases))).ToArray();
-                    await Task.WhenAll(tasks);
-                }
-                else
-                {
-                    foreach (var r in realDeploys)
-                    {
-                        await localBackend.RunAsync(r.deployId, releaseId, r.src, r.tgt,
-                            new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.Options(
-                                SharedDirs: r.sd, SharedFiles: r.sf, KeepReleases: siteKeepReleases));
-                    }
-                }
-                await groups.UpdatePhaseAsync(groupId, "all_succeeded", isTerminal: true, errorMessage: null, default);
-                await eventsBus.BroadcastAsync("deploy:group-complete",
-                    new { groupId, domain, success = true, realCount = realDeploys.Count });
-            });
+            _ = Task.Run(() => groupRunner.RunAsync(groupId, domain, releaseId, members, settings.AllowConcurrentHosts));
 
             return Results.Ok(new
             {
                 groupId,
                 idempotencyKey = Guid.NewGuid().ToString("D"),
-                hostCount = hosts.Count,
-                realCount = realDeploys.Count,
-                noopCount = hosts.Count - realDeploys.Count,
+                hostCount = members.Count,
             });
         });
 
-        // POST /sites/{domain}/groups/{groupId}/rollback — cascade rollback
-        // every committed host. Phase 7.5++ flipped per-host deploy_runs rows.
-        // Phase 7.5+++ — also performs the REAL atomic symlink swap per host
-        // when localTargetPath is configured + .dep/previous_release exists.
-        // Hosts without localPaths get the legacy DB-only flip so the Groups
-        // tab → drilldown shows them as rolled_back rather than stuck Done.
+        // POST /sites/{domain}/groups/{groupId}/rollback — rolls back every host of the
+        // group that still runs its release. Hosts whose deploy never switched are skipped.
+        // The group is rolled_back only when all remaining hosts really went back.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/groups/{groupId}/rollback", async (
             string domain, string groupId, HttpContext grbCtx,
             NKS.WebDevConsole.Core.Interfaces.IDeployGroupsRepository groups,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
+            LocalDeployBackend localBackend,
             CancellationToken ct) =>
         {
             var grp = await groups.GetByIdAsync(groupId, ct);
@@ -1020,101 +799,63 @@ internal static class DeployEndpoints
                         statusCode: verdict.Reason == "pending_confirmation" ? 425 : 403);
             }
 
-            // Resolve per-host localTargetPath up-front so the cascade can do
-            // real swaps where configured.
-            var hostTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
+            if (grp.CompletedAt is null)
+                return Results.Conflict(new
                 {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                        && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl in hostsEl.EnumerateArray())
-                        {
-                            if (!hEl.TryGetProperty("name", out var nEl)) continue;
-                            var name = nEl.GetString() ?? "";
-                            if (hEl.TryGetProperty("localTargetPath", out var ltEl))
-                            {
-                                var t = ltEl.GetString();
-                                if (!string.IsNullOrEmpty(t)) hostTargets[name] = t;
-                            }
-                        }
-                    }
-                }
-            }
-            catch { /* best-effort — hosts without entries get DB-only flip */ }
+                    error = "group_in_progress", currentPhase = grp.Phase,
+                    detail = "Wait until the group finishes before rolling it back.",
+                });
+            if (!TryLoadSettings(grbCtx, domain, out var settings, out var problem)) return problem;
 
-            var realSwaps = new List<object>();
-            var noopHosts = new List<string>();
+            var results = new List<GroupRollbackHost>();
+            var skipped = new List<string>();
             foreach (var (host, deployId) in grp.HostDeployIds)
             {
-                try { await runs.UpdateStatusAsync(deployId, "rolled_back", ct); } catch { }
-                if (!hostTargets.TryGetValue(host, out var tgt))
+                var run = await runs.GetByIdAsync(deployId, ct);
+                if (run is not { Status: "completed", BackendId: "local" })
                 {
-                    noopHosts.Add(host);
+                    skipped.Add(host);
                     continue;
                 }
-                var depPrev = Path.Combine(tgt, ".dep", "previous_release");
-                var currentLink = Path.Combine(tgt, "current");
-                if (!File.Exists(depPrev))
+                var hostSettings = settings.FindHost(host);
+                if (string.IsNullOrWhiteSpace(hostSettings?.LocalTargetPath))
                 {
-                    noopHosts.Add(host);
+                    results.Add(new GroupRollbackHost(host, null, "The host has no target folder in the deploy settings."));
                     continue;
                 }
-                try
-                {
-                    var prevRelease = (await File.ReadAllTextAsync(depPrev, ct)).Trim();
-                    if (string.IsNullOrEmpty(prevRelease) || !Directory.Exists(prevRelease))
-                    {
-                        noopHosts.Add(host);
-                        continue;
-                    }
-                    // Atomic swap + .dep rotation (mirrors single-host rollback).
-                    if (Directory.Exists(currentLink))
-                    {
-                        var fi = new DirectoryInfo(currentLink);
-                        if (fi.LinkTarget is not null) Directory.Delete(currentLink);
-                        else Directory.Delete(currentLink, recursive: true);
-                    }
-                    Directory.CreateSymbolicLink(currentLink, prevRelease);
-                    var depCurrent = Path.Combine(tgt, ".dep", "current_release");
-                    var oldCurrent = File.Exists(depCurrent)
-                        ? (await File.ReadAllTextAsync(depCurrent, ct)).Trim() : string.Empty;
-                    await File.WriteAllTextAsync(depCurrent, prevRelease, ct);
-                    if (!string.IsNullOrEmpty(oldCurrent) && oldCurrent != prevRelease)
-                        await File.WriteAllTextAsync(depPrev, oldCurrent, ct);
-                    realSwaps.Add(new { host, swappedTo = prevRelease });
-                }
-                catch (Exception ex)
-                {
-                    realSwaps.Add(new { host, error = ex.Message });
-                }
+                var result = await localBackend.RollbackAsync(deployId, hostSettings.LocalTargetPath, releaseDir: null,
+                    expectedLive: Path.Combine(new ReleaseTree(hostSettings.LocalTargetPath).Releases, run.ReleaseId ?? ""),
+                    LocalDeployBackend.OptionsFor(settings, hostSettings, domain, host), ct);
+                if (result.SwitchedTo is not null) await runs.UpdateStatusAsync(deployId, "rolled_back", ct);
+                results.Add(new GroupRollbackHost(host, result.SwitchedTo, result.Error));
             }
 
-            // Mark group as rolled_back via UpdatePhaseAsync — schema CHECK
-            // accepts 'rolled_back' (migration 009).
-            try { await groups.UpdatePhaseAsync(groupId, "rolled_back", isTerminal: true, errorMessage: null, ct); }
-            catch { /* best-effort */ }
+            var failures = results.Where(x => x.Error is not null).Select(x => $"{x.Host}: {x.Error}").ToList();
+            if (results.All(x => x.SwappedTo is null))
+                return Results.Conflict(new
+                {
+                    error = "rollback_failed", groupId, hosts = results,
+                    detail = failures.Count > 0
+                        ? string.Join("\n", failures)
+                        : "No host of this group runs a release that could be rolled back.",
+                });
 
+            await groups.UpdatePhaseAsync(groupId, failures.Count == 0 ? "rolled_back" : "partial_failure",
+                isTerminal: true, errorMessage: failures.Count == 0 ? null : string.Join("\n", failures), ct);
             return Results.Ok(new
             {
                 groupId,
-                status = "rolled_back",
+                status = failures.Count == 0 ? "rolled_back" : "partially_rolled_back",
                 hostCount = grp.Hosts.Count,
-                realSwaps,
-                noopHosts,
+                hosts = results,
+                skippedHosts = skipped,
+                error = failures.Count == 0 ? null : string.Join("\n", failures),
             });
         });
 
-        // Phase 7.5+ — on-demand snapshot WITHOUT a deploy. Frontend's
-        // "Snapshot database now" button in DeploySettingsPanel hits this.
-        // Real backend would actually run pg_dump / mysqldump; the dummy
-        // records a synthetic deploy_runs row tagged backend_id='manual-snapshot'
-        // so it surfaces in the snapshot list (which projects rows with
-        // non-null pre_deploy_backup_path) without needing an actual deploy.
+        // On-demand database snapshot, without a deploy. Recorded as a deploy_runs row
+        // with backend_id='manual-snapshot' so it shows up in the snapshot list. When the
+        // dump cannot be made the call fails and no row is written.
         //
         // Phase D (#109) — gated by legacyHostHandlersAtBoot. Plugin's
         // PostSnapshotNow ships an FS-ZIP-first path (commit 6cd22a5/6608838)
@@ -1129,6 +870,7 @@ internal static class DeployEndpoints
             string domain, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
+            PreDeploySnapshotter snapshotter,
             CancellationToken ct) =>
         {
             // Phase 7.5+++ — optional MCP intent gate. snapshot_create is
@@ -1149,134 +891,50 @@ internal static class DeployEndpoints
 
             var snapshotId = Guid.NewGuid().ToString("D");
             var now = DateTimeOffset.UtcNow;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            // Phase 7.5+++ — when ANY host has localTargetPath configured + a
-            // resolvable `current` symlink, ZIP that release dir into the manual
-            // backups folder. Result is a REAL recovery artifact the operator
-            // can extract back to the host. Without localPaths we keep the
-            // historic fake-record behaviour so existing tests + the GUI list
-            // still see an entry (back-compat).
-            string? sourceCurrent = null;
-            string? hostName = null;
+            // Optional body { host } picks the host whose deployed copy says which database
+            // to dump. Without it the first deployed host wins, then the site itself.
+            string? wantedHost = null;
+            if (ctx.Request.ContentLength is > 0)
+            {
+                try
+                {
+                    using var body = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
+                    if (body.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                        && body.RootElement.TryGetProperty("host", out var hEl))
+                        wantedHost = hEl.GetString();
+                }
+                catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "invalid_json" }); }
+            }
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            if (!string.IsNullOrEmpty(wantedHost) && settings.FindHost(wantedHost) is null)
+                return Results.BadRequest(new { error = "host_not_configured", host = wantedHost });
+            var hostName = !string.IsNullOrEmpty(wantedHost)
+                ? settings.FindHost(wantedHost)!.Name
+                : settings.Hosts.FirstOrDefault(h => h.LocalTargetPath is not null
+                    && Directory.Exists(new ReleaseTree(h.LocalTargetPath).Current))?.Name;
+
+            PreDeploySnapshotResult snapshot;
             try
             {
-                // Optional body { host: "..." } — picks a specific host's current/.
-                // No body or no host → first host with localTargetPath wins.
-                string? bodyHost = null;
-                if (ctx.Request.ContentLength is > 0)
-                {
-                    try
-                    {
-                        using var bdoc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
-                        if (bdoc.RootElement.TryGetProperty("host", out var hEl))
-                            bodyHost = hEl.GetString();
-                    }
-                    catch { /* empty / non-JSON body is fine */ }
-                }
-
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
-                {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                        && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl2 in hostsEl.EnumerateArray())
-                        {
-                            if (!hEl2.TryGetProperty("name", out var nEl)) continue;
-                            var n = nEl.GetString() ?? "";
-                            if (!string.IsNullOrEmpty(bodyHost) && !string.Equals(n, bodyHost, StringComparison.OrdinalIgnoreCase))
-                                continue;
-                            if (hEl2.TryGetProperty("localTargetPath", out var ltEl))
-                            {
-                                var tgt = ltEl.GetString();
-                                if (!string.IsNullOrEmpty(tgt))
-                                {
-                                    var candidate = Path.Combine(tgt, "current");
-                                    if (Directory.Exists(candidate))
-                                    {
-                                        sourceCurrent = candidate;
-                                        hostName = n;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (!string.IsNullOrEmpty(bodyHost)) break; // explicit host miss → don't fall through
-                        }
-                    }
-                }
+                snapshot = await snapshotter.CreateAsync(domain, snapshotId, hostName, PreDeploySnapshotter.ManualFolder, ct);
             }
-            catch { /* best-effort */ }
-
-            long sizeBytes;
-            string returnedPath;
-            if (sourceCurrent is not null)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                // Real ZIP. Resolve `current` symlink target so the archive
-                // captures the actual files, not symlink metadata.
-                var realRoot = sourceCurrent;
-                try
-                {
-                    var info = new DirectoryInfo(sourceCurrent);
-                    if (info.LinkTarget is not null && Directory.Exists(info.LinkTarget))
-                        realRoot = info.LinkTarget;
-                }
-                catch { /* fall back to current path */ }
-
-                var backupsDir = NKS.WebDevConsole.Daemon.Deploy.DeployRestHelpers.BackupFolder("manual", domain);
-                Directory.CreateDirectory(backupsDir);
-                var realPath = Path.Combine(backupsDir, $"{snapshotId}.zip");
-                try
-                {
-                    System.IO.Compression.ZipFile.CreateFromDirectory(
-                        realRoot, realPath,
-                        System.IO.Compression.CompressionLevel.Fastest,
-                        includeBaseDirectory: false);
-                    sizeBytes = new FileInfo(realPath).Length;
-
-                    // Phase 7.5+++ — prune older zips per settings retention.
-                    // Default 30 days when settings missing/malformed (matches
-                    // defaultDeploySettings().snapshot.retentionDays in the GUI).
-                    var rd = ReadSnapshotRetentionDays(domain) ?? 30;
-                    PurgeOldSnapshots("manual", domain, rd);
-                }
-                catch (Exception ex)
-                {
-                    // Bubble up — operator sees the failure rather than getting a
-                    // silently broken snapshot row. Common cause: file in release
-                    // directory is locked by another process during the zip pass.
-                    return Results.Json(new { error = "snapshot_zip_failed", detail = ex.Message },
-                        statusCode: 500);
-                }
-                returnedPath = $"~/.wdc/backups/manual/{Path.GetFileName(backupsDir)}/{snapshotId}.zip";
-            }
-            else
-            {
-                // No local target available — record a placeholder row so GUI
-                // shows an entry but flag the path as the legacy stub shape.
-                sizeBytes = 1024 * 512;
-                returnedPath = $"~/.wdc/backups/manual/{Path.GetFileName(DeployRestHelpers.BackupFolder("manual", domain))}/{snapshotId}.sql.gz";
+                return Results.Json(new { error = "snapshot_failed", detail = ex.Message }, statusCode: 422);
             }
 
-            sw.Stop();
-            await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
-                Id: snapshotId, Domain: domain, Host: hostName ?? "manual",
-                ReleaseId: now.ToString("yyyyMMdd_HHmmss") + "-manual",
-                Branch: null, CommitSha: null,
-                Status: "completed", IsPastPonr: false,
-                StartedAt: now, CompletedAt: DateTimeOffset.UtcNow,
-                ExitCode: 0, ErrorMessage: null, DurationMs: sw.ElapsedMilliseconds,
-                TriggeredBy: "gui", BackendId: "manual-snapshot",
-                CreatedAt: now, UpdatedAt: now), ct);
-            await runs.UpdatePreDeployBackupAsync(snapshotId, returnedPath, sizeBytes, ct);
+            await runs.InsertAsync(FinishedRun(snapshotId, domain, hostName ?? "manual",
+                now.ToString("yyyyMMdd_HHmmss") + "-manual", "manual-snapshot", Trigger(snIntentToken), now, null), ct);
+            await runs.UpdatePreDeployBackupAsync(snapshotId, snapshot.Path, snapshot.SizeBytes, ct);
+            SnapshotFiles.Purge(await runs.ListForDomainAsync(domain, 1000, ct), settings.SnapshotRetentionDays, now);
 
             return Results.Ok(new
             {
                 snapshotId, domain,
-                path = returnedPath,
-                sizeBytes,
-                durationMs = sw.ElapsedMilliseconds,
+                path = snapshot.Path,
+                sizeBytes = snapshot.SizeBytes,
+                durationMs = (long)snapshot.Duration.TotalMilliseconds,
                 host = hostName,
             });
         });
@@ -1291,13 +949,16 @@ internal static class DeployEndpoints
         //   POST /sites/{domain}/snapshots/{snapshotId}/restore — header X-Intent-Token, body { confirm: true }
         // Both lower into the same handler below.
         //
-        // This is a dummy that just verifies the snapshot existed; real backend
-        // would actually `gunzip + mysql restore` from the path.
+        // A database dump (.sql.gz) goes back into the site's database through
+        // ISnapshotRestorer. Older snapshots are a .zip of the release files; those are
+        // unpacked as a new release and made live. Anything that was not restored is an
+        // error status, never `restored: true`.
         static async Task<IResult> HandleRestoreAsync(
             string domain, string? snapshotIdFromRoute, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
             NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
+            ISnapshotRestorer restorer,
             CancellationToken ct)
         {
             using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
@@ -1342,139 +1003,99 @@ internal static class DeployEndpoints
             // Verify the snapshot row exists and actually has a backup path —
             // otherwise the restore would have nothing to restore from.
             var sourceRow = await runs.GetByIdAsync(snapshotId, ct);
-            if (sourceRow is null)
+            if (sourceRow is null || !string.Equals(sourceRow.Domain, domain, StringComparison.OrdinalIgnoreCase))
                 return Results.NotFound(new { error = "snapshot_not_found", snapshotId });
             if (string.IsNullOrEmpty(sourceRow.PreDeployBackupPath))
                 return Results.BadRequest(new
                 {
                     error = "snapshot_has_no_backup",
-                    detail = $"Deploy {snapshotId[..8]} did not capture a pre-deploy snapshot.",
+                    detail = $"Deploy {snapshotId} did not capture a snapshot.",
                 });
             var host = bodyHost ?? sourceRow.Host;
+            var file = SnapshotFiles.Resolve(sourceRow.PreDeployBackupPath);
+            if (!File.Exists(file))
+                return Results.Json(new
+                {
+                    error = "snapshot_file_missing",
+                    detail = $"The snapshot file {file} no longer exists, so there is nothing to restore.",
+                }, statusCode: StatusCodes.Status410Gone);
 
-            // Phase 7.5+++ — REAL extract when the backup path resolves to an
-            // actual .zip file. Resolves the `~` prefix to the user's home dir.
-            // Without a real .zip file (legacy fake snapshot rows), keeps the
-            // dummy "verified-only" behaviour.
-            var backupPath = sourceRow.PreDeployBackupPath;
-            var resolvedBackupPath = backupPath.StartsWith("~/")
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    backupPath[2..].Replace('/', Path.DirectorySeparatorChar))
-                : backupPath;
-
-            string? targetPath = null;
-            string? extractedTo = null;
             string? swappedTo = null;
-            string? restoreError = null;
-
-            if (File.Exists(resolvedBackupPath) && resolvedBackupPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            string mode;
+            try
             {
-                // Find the host's localTargetPath so we know where to restore.
-                try
+                if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
-                    var settingsPath = DeploySettingsPath(domain);
-                    if (File.Exists(settingsPath))
-                    {
-                        using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                        if (sdoc.RootElement.TryGetProperty("hosts", out var hostsEl)
-                            && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var hEl2 in hostsEl.EnumerateArray())
-                            {
-                                if (!hEl2.TryGetProperty("name", out var nEl)) continue;
-                                if (!string.Equals(nEl.GetString(), host, StringComparison.OrdinalIgnoreCase)) continue;
-                                if (hEl2.TryGetProperty("localTargetPath", out var ltEl))
-                                    targetPath = ltEl.GetString();
-                                break;
-                            }
-                        }
-                    }
+                    mode = "files";
+                    if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+                    if (settings.FindHost(host)?.LocalTargetPath is not { } target)
+                        return Results.BadRequest(new { error = "no_local_target_configured", host });
+                    var startedAt = DateTimeOffset.UtcNow;
+                    var releaseId = $"{startedAt:yyyyMMdd_HHmmss}-restored-{snapshotId[..Math.Min(8, snapshotId.Length)]}";
+                    swappedTo = await RestoreFilesAsync(file, target, releaseId, ct);
+                    await runs.InsertAsync(FinishedRun(Guid.NewGuid().ToString("D"), domain, host, releaseId,
+                        "local-restore", Trigger(intentToken), startedAt, null), ct);
                 }
-                catch { /* best-effort */ }
-
-                if (!string.IsNullOrEmpty(targetPath))
+                else if (file.EndsWith(".sql.gz", StringComparison.OrdinalIgnoreCase))
                 {
-                    try
-                    {
-                        // Extract into a fresh release dir so the restore is auditable
-                        // alongside normal deploys (shows up in releases/ + Releases tab).
-                        var nowR = DateTimeOffset.UtcNow;
-                        var releaseId = nowR.ToString("yyyyMMdd_HHmmss") + "-restored-" + snapshotId[..8];
-                        var releaseDir = Path.Combine(targetPath, "releases", releaseId);
-                        Directory.CreateDirectory(releaseDir);
-                        System.IO.Compression.ZipFile.ExtractToDirectory(
-                            resolvedBackupPath, releaseDir, overwriteFiles: true);
-                        extractedTo = releaseDir;
-
-                        // Atomic swap of current symlink → new release dir.
-                        var currentLink = Path.Combine(targetPath, "current");
-                        var depDir = Path.Combine(targetPath, ".dep");
-                        Directory.CreateDirectory(depDir);
-                        var depCurrent = Path.Combine(depDir, "current_release");
-                        var depPrev = Path.Combine(depDir, "previous_release");
-                        string? oldCurrent = File.Exists(depCurrent)
-                            ? (await File.ReadAllTextAsync(depCurrent, ct)).Trim()
-                            : null;
-                        if (Directory.Exists(currentLink))
-                        {
-                            var fi = new DirectoryInfo(currentLink);
-                            if (fi.LinkTarget is not null) Directory.Delete(currentLink);
-                            else Directory.Delete(currentLink, recursive: true);
-                        }
-                        Directory.CreateSymbolicLink(currentLink, releaseDir);
-                        await File.WriteAllTextAsync(depCurrent, releaseDir, ct);
-                        if (!string.IsNullOrEmpty(oldCurrent) && oldCurrent != releaseDir)
-                            await File.WriteAllTextAsync(depPrev, oldCurrent, ct);
-                        swappedTo = releaseDir;
-
-                        // Audit row in deploy_runs so the operation appears in
-                        // history + the Releases sub-tab.
-                        var restoreRunId = Guid.NewGuid().ToString("D");
-                        await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
-                            Id: restoreRunId, Domain: domain, Host: host,
-                            ReleaseId: releaseId,
-                            Branch: null, CommitSha: null,
-                            Status: "completed", IsPastPonr: true,
-                            StartedAt: nowR, CompletedAt: DateTimeOffset.UtcNow,
-                            ExitCode: 0, ErrorMessage: null, DurationMs: 50,
-                            TriggeredBy: "gui", BackendId: "local-restore",
-                            CreatedAt: nowR, UpdatedAt: nowR), ct);
-                    }
-                    catch (Exception ex) { restoreError = ex.Message; }
+                    mode = (await restorer.RestoreAsync(domain, snapshotId, ct)).Mode;
                 }
                 else
                 {
-                    restoreError = "no_local_target_for_host — restore would have nowhere to write";
+                    return Results.BadRequest(new
+                    {
+                        error = "snapshot_unsupported",
+                        detail = $"{Path.GetFileName(file)} is neither a database dump (.sql.gz) nor a release archive (.zip).",
+                    });
                 }
             }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                await eventsBus.BroadcastAsync("restore:complete",
+                    new { domain, snapshotId, host, backupPath = file, error = ex.Message });
+                return Results.Json(new { error = "restore_failed", detail = ex.Message }, statusCode: 500);
+            }
 
-            // Broadcast the audit event so the GUI's activity feed / drawer
-            // sees something happened.
             await eventsBus.BroadcastAsync("restore:complete", new
             {
-                domain, snapshotId, host,
-                backupPath = sourceRow.PreDeployBackupPath,
+                domain, snapshotId, host, mode,
+                backupPath = file,
                 backupSizeBytes = sourceRow.PreDeployBackupSizeBytes ?? 0,
-                extractedTo, swappedTo, error = restoreError,
+                swappedTo,
             });
-
             return Results.Ok(new
             {
-                restored = restoreError is null,
+                restored = true,
+                mode,
                 sourceDeployId = snapshotId,
-                backupPath = sourceRow.PreDeployBackupPath,
+                backupPath = file,
                 backupSizeBytes = sourceRow.PreDeployBackupSizeBytes ?? 0,
-                extractedTo,
                 swappedTo,
-                error = restoreError,
             });
+        }
+
+        static async Task<string> RestoreFilesAsync(string zip, string target, string releaseId, CancellationToken ct)
+        {
+            var tree = new ReleaseTree(target);
+            using var held = await tree.LockAsync(TimeSpan.FromSeconds(10), ct);
+            tree.Create();
+            var releaseDir = Path.Combine(tree.Releases, releaseId);
+            try
+            {
+                System.IO.Compression.ZipFile.ExtractToDirectory(zip, releaseDir, overwriteFiles: false);
+                tree.SwitchTo(releaseDir);
+            }
+            catch
+            {
+                if (!ReleaseTree.SamePath(tree.ActiveRelease(), releaseDir)) ReleaseTree.Remove(releaseDir);
+                throw;
+            }
+            return releaseDir;
         }
 
         // Both routes alias HandleRestoreAsync.
         //
-        // Phase D (#109) — gated by legacyHostHandlersAtBoot. Daemon's restore
-        // is pure direct-C# (ZipFile.ExtractToDirectory + symlink swap) — no
-        // phar dep — and the plugin ships an equivalent PostSnapshotRestore
+        // Phase D (#109) — gated by legacyHostHandlersAtBoot. The plugin ships an equivalent PostSnapshotRestore
         // (NksDeployRoutes.cs) that validates the same intent kind 'restore'
         // against the shared validator. Safe for plugin to take over in
         // plugin-mode boot. Both alias routes flip together for consistency.
@@ -1485,25 +1106,25 @@ internal static class DeployEndpoints
              NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
              NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
              NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
+             ISnapshotRestorer restorer,
              CancellationToken ct) =>
-                HandleRestoreAsync(domain, null, ctx, runs, intentValidator, eventsBus, ct));
+                HandleRestoreAsync(domain, null, ctx, runs, intentValidator, eventsBus, restorer, ct));
 
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/snapshots/{snapshotId}/restore",
             (string domain, string snapshotId, HttpContext ctx,
              NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepository runs,
              NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
              NKS.WebDevConsole.Core.Interfaces.IDeployEventBroadcaster eventsBus,
+             ISnapshotRestorer restorer,
              CancellationToken ct) =>
-                HandleRestoreAsync(domain, snapshotId, ctx, runs, intentValidator, eventsBus, ct));
+                HandleRestoreAsync(domain, snapshotId, ctx, runs, intentValidator, eventsBus, restorer, ct));
         } // end if (legacyHostHandlersAtBoot) — restore alias block
 
-        // Phase 7.5 dummy backend with realistic state-machine + optional MCP
-        // intent gate. POST body:
+        // Deploys the site to one host. POST body:
         //   { "host": "...", "branch": "...", "intentToken": "<id>.<nonce>.<sig>" }
         // If intentToken is provided, validator runs first (kind='deploy' enforced).
-        // On success, a background task drives status: queued→running→awaiting_soak
-        // →completed and broadcasts deploy events on each transition. Returns
-        // immediately with 202 + deployId so the GUI can subscribe to SSE.
+        // Answers 202 + deployId at once; LocalDeployBackend runs in the background and
+        // reports each phase over SSE.
         app.MapPost("/api/nks.wdc.deploy/sites/{domain}/deploy", async (
             string domain,
             HttpContext ctx,
@@ -1519,14 +1140,13 @@ internal static class DeployEndpoints
             var host = root.TryGetProperty("host", out var hEl) ? hEl.GetString() ?? "production" : "production";
             var branch = root.TryGetProperty("branch", out var bEl) ? bEl.GetString() : null;
             var intentToken = root.TryGetProperty("intentToken", out var tEl) ? tEl.GetString() : null;
-            var triggeredBy = string.IsNullOrEmpty(intentToken) ? "gui" : "mcp";
+            var triggeredBy = Trigger(intentToken);
 
-            // Phase 7.5+++ — `localPaths: {source, target}` resolved in priority:
+            // `localPaths: {source, target}` resolved in priority:
             //   1) Body wins (ad-hoc / E2E override).
             //   2) Fallback to per-host settings on disk so the GUI can dispatch
             //      a deploy with just `host` once the operator has configured
             //      localSourcePath/localTargetPath in the host edit dialog.
-            // Real local-loopback backend only — no dummy state machine.
             // Without resolvable paths the deploy endpoint refuses with 400.
             string? localSource = null;
             string? localTarget = null;
@@ -1536,145 +1156,24 @@ internal static class DeployEndpoints
                 if (lpEl.TryGetProperty("target", out var tgtEl)) localTarget = tgtEl.GetString();
             }
 
-            // Phase 7.5+++ nksdeploy compat — also resolve shared dirs/files +
-            // keepReleases retention from settings so the LocalDeployBackend
-            // can apply them. Body can override via `localOptions: {...}`.
-            List<string>? optSharedDirs = null;
-            List<string>? optSharedFiles = null;
-            int? optKeepReleases = null;
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            var hostSettings = settings.FindHost(host);
+            localSource = string.IsNullOrEmpty(localSource) ? hostSettings?.LocalSourcePath : localSource;
+            localTarget = string.IsNullOrEmpty(localTarget) ? hostSettings?.LocalTargetPath : localTarget;
+
+            var deployOptions = LocalDeployBackend.OptionsFor(settings, hostSettings, domain, host);
+            if (SnapshotRequested(root)) deployOptions = deployOptions with { Snapshot = true };
+            // Body can override shared dirs/files and retention via `localOptions: {...}`.
             if (root.TryGetProperty("localOptions", out var loEl) && loEl.ValueKind == System.Text.Json.JsonValueKind.Object)
             {
-                if (loEl.TryGetProperty("sharedDirs", out var sdEl) && sdEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    optSharedDirs = sdEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                if (loEl.TryGetProperty("sharedFiles", out var sfEl) && sfEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    optSharedFiles = sfEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                if (loEl.TryGetProperty("keepReleases", out var krEl) && krEl.TryGetInt32(out var krVal))
-                    optKeepReleases = krVal;
-            }
-
-            if (string.IsNullOrEmpty(localSource) || string.IsNullOrEmpty(localTarget)
-                || optSharedDirs is null || optSharedFiles is null || optKeepReleases is null)
-            {
-                // Look up settings JSON to fill in any missing values.
-                // File-per-site shape mirrors what the frontend's DeploySettingsPanel writes.
-                try
+                deployOptions = deployOptions with
                 {
-                    var settingsPath = DeploySettingsPath(domain);
-                    if (File.Exists(settingsPath))
-                    {
-                        using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                        var rootEl = sdoc.RootElement;
-                        if (rootEl.TryGetProperty("hosts", out var hostsEl)
-                            && hostsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var hEl2 in hostsEl.EnumerateArray())
-                            {
-                                if (!hEl2.TryGetProperty("name", out var nEl)) continue;
-                                if (!string.Equals(nEl.GetString(), host, StringComparison.OrdinalIgnoreCase)) continue;
-                                if (string.IsNullOrEmpty(localSource)
-                                    && hEl2.TryGetProperty("localSourcePath", out var lsEl))
-                                    localSource = lsEl.GetString();
-                                if (string.IsNullOrEmpty(localTarget)
-                                    && hEl2.TryGetProperty("localTargetPath", out var ltEl))
-                                    localTarget = ltEl.GetString();
-                                if (optSharedDirs is null && hEl2.TryGetProperty("sharedDirs", out var hsdEl)
-                                    && hsdEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                                    optSharedDirs = hsdEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                                if (optSharedFiles is null && hEl2.TryGetProperty("sharedFiles", out var hsfEl)
-                                    && hsfEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                                    optSharedFiles = hsfEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                                break;
-                            }
-                        }
-                        // Site-wide retention from advanced.keepReleases when not host-overridden.
-                        if (optKeepReleases is null
-                            && rootEl.TryGetProperty("advanced", out var advEl)
-                            && advEl.TryGetProperty("keepReleases", out var krsEl)
-                            && krsEl.TryGetInt32(out var krsVal))
-                            optKeepReleases = krsVal;
-                    }
-                }
-                catch { /* swallow — fall through to 400 below if paths still empty */ }
+                    SharedDirs = DeploySiteSettings.Strings(loEl, "sharedDirs") ?? deployOptions.SharedDirs,
+                    SharedFiles = DeploySiteSettings.Strings(loEl, "sharedFiles") ?? deployOptions.SharedFiles,
+                    KeepReleases = loEl.TryGetProperty("keepReleases", out var krEl) && krEl.TryGetInt32(out var krVal)
+                        ? krVal : deployOptions.KeepReleases,
+                };
             }
-
-            // Phase 7.5+++ — load hooks + envVars + notifications from settings
-            // for the backend. Done in a separate pass so it runs even when
-            // localPaths came from body (E2E supplies paths in body but might
-            // also rely on settings-defined hooks/notifications).
-            var optHooks = new List<NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.HookSpec>();
-            var optEnvVars = new Dictionary<string, string>();
-            NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.NotificationsConfig? optNotifications = null;
-            string? optHealthCheckUrl = null;
-            int optSoakSeconds = 30;
-            try
-            {
-                var settingsPath = DeploySettingsPath(domain);
-                if (File.Exists(settingsPath))
-                {
-                    using var sdoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath, ct));
-                    var rootEl = sdoc.RootElement;
-                    // Phase 7.5+++ — pull healthCheckUrl + soakSeconds for the
-                    // selected host so the soak phase can probe it after switch.
-                    if (rootEl.TryGetProperty("hosts", out var hostsEl3)
-                        && hostsEl3.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hEl3 in hostsEl3.EnumerateArray())
-                        {
-                            if (!hEl3.TryGetProperty("name", out var nEl3)) continue;
-                            if (!string.Equals(nEl3.GetString(), host, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (hEl3.TryGetProperty("healthCheckUrl", out var hcEl))
-                                optHealthCheckUrl = hcEl.GetString();
-                            if (hEl3.TryGetProperty("soakSeconds", out var ssEl) && ssEl.TryGetInt32(out var ssVal))
-                                optSoakSeconds = ssVal;
-                            break;
-                        }
-                    }
-                    if (rootEl.TryGetProperty("hooks", out var hooksEl)
-                        && hooksEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        foreach (var hkEl in hooksEl.EnumerateArray())
-                        {
-                            var ev = hkEl.TryGetProperty("event", out var eEl) ? eEl.GetString() ?? "" : "";
-                            var ty = hkEl.TryGetProperty("type", out var hkTEl) ? hkTEl.GetString() ?? "shell" : "shell";
-                            var cmd = hkEl.TryGetProperty("command", out var cEl) ? cEl.GetString() ?? "" : "";
-                            if (string.IsNullOrEmpty(ev) || string.IsNullOrEmpty(cmd)) continue;
-                            var to = hkEl.TryGetProperty("timeoutSeconds", out var toEl) && toEl.TryGetInt32(out var toVal) ? toVal : 60;
-                            var en = !hkEl.TryGetProperty("enabled", out var enEl)
-                                     || enEl.ValueKind != System.Text.Json.JsonValueKind.False; // default true
-                            var desc = hkEl.TryGetProperty("description", out var dEl) ? dEl.GetString() : null;
-                            optHooks.Add(new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.HookSpec(
-                                Event: ev, Type: ty, Command: cmd, TimeoutSeconds: to, Enabled: en, Description: desc));
-                        }
-                    }
-                    if (rootEl.TryGetProperty("advanced", out var advEl2)
-                        && advEl2.TryGetProperty("envVars", out var evEl)
-                        && evEl.ValueKind == System.Text.Json.JsonValueKind.Object)
-                    {
-                        foreach (var prop in evEl.EnumerateObject())
-                        {
-                            if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.String)
-                                optEnvVars[prop.Name] = prop.Value.GetString() ?? "";
-                        }
-                    }
-                    if (rootEl.TryGetProperty("notifications", out var ntfEl)
-                        && ntfEl.ValueKind == System.Text.Json.JsonValueKind.Object)
-                    {
-                        string? slack = null;
-                        List<string>? recipients = null;
-                        List<string>? notifyOn = null;
-                        if (ntfEl.TryGetProperty("slackWebhook", out var swEl)) slack = swEl.GetString();
-                        if (ntfEl.TryGetProperty("emailRecipients", out var erEl)
-                            && erEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                            recipients = erEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                        if (ntfEl.TryGetProperty("notifyOn", out var noEl)
-                            && noEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                            notifyOn = noEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToList();
-                        optNotifications = new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.NotificationsConfig(
-                            SlackWebhook: slack, EmailRecipients: recipients, NotifyOn: notifyOn);
-                    }
-                }
-            }
-            catch { /* best-effort — hooks/envVars/notifications are optional */ }
             if (string.IsNullOrEmpty(localSource) || string.IsNullOrEmpty(localTarget))
             {
                 return Results.BadRequest(new
@@ -1720,7 +1219,7 @@ internal static class DeployEndpoints
                     ? Directory.EnumerateDirectories(Path.Combine(localTarget!, "releases"))
                         .Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToList()
                     : new List<string?>();
-                var keep = optKeepReleases ?? 5;
+                var keep = deployOptions.KeepReleases ?? 5;
                 var prunedCount = Math.Max(0, existingReleases.Count - keep + 1); // +1 because the new one will displace
                 var prevPath = File.Exists(Path.Combine(localTarget!, ".dep", "previous_release"))
                     ? File.ReadAllText(Path.Combine(localTarget!, ".dep", "previous_release")).Trim()
@@ -1795,19 +1294,23 @@ internal static class DeployEndpoints
                     lastSuccessfulDeployAt,
                     sourceUnchangedSinceLastDeploy,
                     branch,
-                    sharedDirs = optSharedDirs ?? new List<string> { "log", "temp" },
-                    sharedFiles = optSharedFiles ?? new List<string>(),
+                    sharedDirs = deployOptions.SharedDirs ?? ["log", "temp"],
+                    sharedFiles = deployOptions.SharedFiles ?? [],
                     keepReleases = keep,
                     existingReleaseCount = existingReleases.Count,
                     wouldPruneCount = Math.Max(0, prunedCount),
-                    hooksWillFire = optHooks
+                    hooksWillFire = settings.Hooks
                         .Where(h => h.Enabled)
                         .GroupBy(h => h.Event)
                         .ToDictionary(g => g.Key, g => g.Count()),
-                    totalHooksEnabled = optHooks.Count(h => h.Enabled),
-                    healthCheckUrl = optHealthCheckUrl,
-                    soakSeconds = optSoakSeconds,
-                    slackEnabled = !string.IsNullOrEmpty(optNotifications?.SlackWebhook),
+                    totalHooksEnabled = settings.Hooks.Count(h => h.Enabled),
+                    healthCheckUrl = deployOptions.HealthCheckUrl,
+                    soakSeconds = deployOptions.SoakSeconds,
+                    autoRollback = deployOptions.AutoRollback,
+                    willSnapshot = deployOptions.Snapshot,
+                    composerInstall = deployOptions.ComposerInstall,
+                    runMigrations = deployOptions.RunMigrations,
+                    slackEnabled = !string.IsNullOrEmpty(settings.Notifications.SlackWebhook),
                     // Phase 7.5+++ — true when the operator has marked the deploy
                     // kind as always-confirm in settings. GUI preview can warn
                     // "even with a grant you'll see the banner first" before
@@ -1829,96 +1332,29 @@ internal static class DeployEndpoints
                 BackendId: "local",
                 CreatedAt: now, UpdatedAt: now), ct);
 
-            // Phase 7.5+++ — body `snapshot: true` OR `snapshot: { include: true }`
-            // (the latter from the GUI) triggers a REAL pre-deploy snapshot when
-            // localTarget/current resolves to a real dir. Without a current dir
-            // (first deploy ever), records a placeholder so the row still has a
-            // backupPath for audit consistency.
-            bool snapshotRequested = false;
-            if (root.TryGetProperty("snapshot", out var sEl))
-            {
-                if (sEl.ValueKind == System.Text.Json.JsonValueKind.True)
-                    snapshotRequested = true;
-                else if (sEl.ValueKind == System.Text.Json.JsonValueKind.Object
-                         && sEl.TryGetProperty("include", out var incEl)
-                         && incEl.ValueKind == System.Text.Json.JsonValueKind.True)
-                    snapshotRequested = true;
-            }
-            if (snapshotRequested)
-            {
-                var currentDir = Path.Combine(localTarget!, "current");
-                if (Directory.Exists(currentDir))
-                {
-                    // Resolve symlink so we zip real contents (not link metadata).
-                    var realRoot = currentDir;
-                    try
-                    {
-                        var info = new DirectoryInfo(currentDir);
-                        if (info.LinkTarget is not null && Directory.Exists(info.LinkTarget))
-                            realRoot = info.LinkTarget;
-                    }
-                    catch { /* fall back to currentDir */ }
-
-                    var preDir = NKS.WebDevConsole.Daemon.Deploy.DeployRestHelpers.BackupFolder("pre-deploy", domain);
-                    var preName = Path.GetFileName(preDir);
-                    Directory.CreateDirectory(preDir);
-                    var realPath = Path.Combine(preDir, $"{deployId}.zip");
-                    try
-                    {
-                        System.IO.Compression.ZipFile.CreateFromDirectory(
-                            realRoot, realPath,
-                            System.IO.Compression.CompressionLevel.Fastest,
-                            includeBaseDirectory: false);
-                        var size = new FileInfo(realPath).Length;
-                        await runs.UpdatePreDeployBackupAsync(deployId,
-                            $"~/.wdc/backups/pre-deploy/{preName}/{deployId}.zip", size, ct);
-
-                        // Phase 7.5+++ — retention prune. Default 30 days when
-                        // settings missing (matches defaultDeploySettings()).
-                        var rd = ReadSnapshotRetentionDays(domain) ?? 30;
-                        PurgeOldSnapshots("pre-deploy", domain, rd);
-                    }
-                    catch
-                    {
-                        // Don't block the deploy if the snapshot fails — log a
-                        // placeholder so audit shows the attempt + the failure
-                        // is visible in deploy logs.
-                        await runs.UpdatePreDeployBackupAsync(deployId,
-                            $"~/.wdc/backups/pre-deploy/{preName}/{deployId}.zip.failed", 0, ct);
-                    }
-                }
-                else
-                {
-                    // No prior deploy — placeholder for audit symmetry.
-                    await runs.UpdatePreDeployBackupAsync(deployId,
-                        $"~/.wdc/backups/pre-deploy/{Path.GetFileName(DeployRestHelpers.BackupFolder("pre-deploy", domain))}/{deployId}.empty", 0, ct);
-                }
-            }
-
             await eventsBus.BroadcastAsync("deploy:started",
                 new { deployId, domain, host, triggeredBy, backend = "local" });
 
             // REAL local-loopback deploy. Background fire-and-forget — HTTP returns
             // 202 immediately, the backend writes status updates and SSE events as
             // it progresses through copy + symlink phases.
-            var deployOptions = new NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend.Options(
-                SharedDirs: optSharedDirs,
-                SharedFiles: optSharedFiles,
-                KeepReleases: optKeepReleases,
-                Hooks: optHooks.Count > 0 ? optHooks : null,
-                EnvVars: optEnvVars.Count > 0 ? optEnvVars : null,
-                Notifications: optNotifications,
-                Domain: domain,
-                Host: host,
-                HealthCheckUrl: optHealthCheckUrl,
-                SoakSeconds: optSoakSeconds);
             _ = Task.Run(() => localBackend.RunAsync(deployId, releaseId, localSource!, localTarget!, deployOptions));
             return Results.Accepted($"/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}",
                 new { deployId, status = "queued", note = "local backend — copying files" });
         });
 
+        // `snapshot: true` or `snapshot: { include: true }` (the GUI's shape).
+        static bool SnapshotRequested(System.Text.Json.JsonElement root) =>
+            root.TryGetProperty("snapshot", out var el)
+            && (el.ValueKind == System.Text.Json.JsonValueKind.True
+                || (el.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && el.TryGetProperty("include", out var include)
+                    && include.ValueKind == System.Text.Json.JsonValueKind.True));
+
         // Phase 7.5 — phase mapping moved to DeployRestHelpers for testability.
         static string MapStatusToPhase(string status) =>
             NKS.WebDevConsole.Daemon.Deploy.DeployRestHelpers.MapStatusToPhase(status);
     }
+
+    private sealed record GroupRollbackHost(string Host, string? SwappedTo, string? Error);
 }

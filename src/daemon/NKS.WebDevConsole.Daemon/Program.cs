@@ -121,10 +121,10 @@ builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.IDeployRunsRepos
 builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.IDeployGroupsRepository,
     NKS.WebDevConsole.Daemon.Deploy.DeployGroupsRepository>();
 // Phase 6.2 + 6.3 — pre-deploy DB snapshotter. SQLite, MySQL, MariaDB
-// fully implemented; pg_dump added in Phase 6.4. Falls back to scaffold
-// stub when no .env discovery succeeds or dump tool missing.
-builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.IPreDeploySnapshotter,
-    NKS.WebDevConsole.Daemon.Deploy.PreDeploySnapshotter>();
+// and PostgreSQL. Fails when the site has no database or the dump tool is missing.
+builder.Services.AddSingleton<NKS.WebDevConsole.Daemon.Deploy.PreDeploySnapshotter>();
+builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.IPreDeploySnapshotter>(
+    sp => sp.GetRequiredService<NKS.WebDevConsole.Daemon.Deploy.PreDeploySnapshotter>());
 // Phase 6.4 — operator-driven snapshot restore (NEVER auto on rollback).
 builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.ISnapshotRestorer,
     NKS.WebDevConsole.Daemon.Deploy.SnapshotRestorer>();
@@ -132,8 +132,9 @@ builder.Services.AddSingleton<NKS.WebDevConsole.Core.Interfaces.IDeployEventBroa
     NKS.WebDevConsole.Daemon.Deploy.SseDeployEventBroadcaster>();
 // Phase 7.5+++ — REAL deploy backend (local-loopback file copy + symlink).
 // Activated when POST /sites/{domain}/deploy body includes localPaths:
-// {source,target}. Without it the existing dummy state-machine still runs.
+// {source,target} or the host has both paths in the deploy settings.
 builder.Services.AddSingleton<NKS.WebDevConsole.Daemon.Deploy.LocalDeployBackend>();
+builder.Services.AddSingleton<NKS.WebDevConsole.Daemon.Deploy.DeployGroupRunner>();
 // MCP intent signer + validator. The signer holds the long-lived HMAC key
 // (DPAPI-wrapped on Windows, 0600 on POSIX); the validator persists/consumes
 // signed intent rows. Both are singletons so the key is loaded exactly once

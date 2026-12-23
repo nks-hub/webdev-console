@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Text;
 using CliWrap;
 using CliWrap.Buffered;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Services;
@@ -10,30 +10,24 @@ using NKS.WebDevConsole.Core.Services;
 namespace NKS.WebDevConsole.Daemon.Deploy;
 
 /// <summary>
-/// Phase 6.2 — pre-deploy database snapshotter.
+/// Database snapshots of a site: taken before a deploy or on demand.
 ///
-/// Outputs are gzipped files at <c>{WdcPaths.BackupsRoot}/pre-deploy/{deployId}.sql.gz</c>.
-/// Caller (NksDeployBackend) writes Path + SizeBytes onto the deploy_runs
-/// row via <see cref="IDeployRunsRepository.UpdatePreDeployBackupAsync"/>.
+/// Output is a gzipped file <c>{WdcPaths.BackupsRoot}/pre-deploy/{deployId}.sql.gz</c>
+/// (on-demand ones go to <c>manual/</c>). The caller records path and size on the
+/// deploy_runs row via <see cref="IDeployRunsRepository.UpdatePreDeployBackupAsync"/>.
 ///
-/// Implementation status by DB backend:
-///   - SQLite (file copy): WORKING — single-file copy + gzip, fast, no
-///     external tool dependency.
-///   - MySQL: SCAFFOLD — emits a metadata header file with the parameters
-///     needed for a real mysqldump invocation (host, port, db, user). Real
-///     mysqldump integration is Phase 6.3 (needs credential resolution
-///     from site config + linked DB plugin).
-///   - PostgreSQL: SCAFFOLD — same as MySQL, emits metadata header.
+///   - SQLite: online backup of the file, gzipped.
+///   - MySQL / MariaDB: mysqldump with the credentials from the site's .env.
+///   - PostgreSQL: pg_dump, same source of credentials.
 ///
-/// Discovery is deliberately permissive: we look for the first DB hint we
-/// recognise, fall back to the SCAFFOLD path that always succeeds. The goal
-/// for Phase 6.2 is for the deploy_runs.pre_deploy_backup_path column to
-/// always populate when Snapshot.Include=true so downstream UIs can stage
-/// the "Restore" button — even if the actual restore is gated on the
-/// backend producing a real dump.
+/// When no database is found or its dump tool is missing, the snapshot fails and nothing
+/// is written: a snapshot that exists is always one that can be restored.
 /// </summary>
 public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
 {
+    internal const string PreDeployFolder = "pre-deploy";
+    internal const string ManualFolder = "manual";
+
     private readonly ISiteRegistry _sites;
     private readonly ILogger<PreDeploySnapshotter> _logger;
 
@@ -43,106 +37,60 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
         _logger = logger;
     }
 
-    public async Task<PreDeploySnapshotResult> CreateAsync(
-        string domain,
-        string deployId,
-        CancellationToken ct)
+    public Task<PreDeploySnapshotResult> CreateAsync(string domain, string deployId, CancellationToken ct) =>
+        CreateAsync(domain, deployId, host: null, PreDeployFolder, ct);
+
+    /// <summary>
+    /// Dumps the database used by <paramref name="host"/>'s deployed copy, or the site's own
+    /// when the host has none, into <paramref name="folder"/> under the backups root.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">There is no database to dump, or the dump failed.</exception>
+    internal async Task<PreDeploySnapshotResult> CreateAsync(
+        string domain, string deployId, string? host, string folder, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var dir = Path.Combine(WdcPaths.BackupsRoot, "pre-deploy");
+        var database = SnapshotDatabase.Locate(_sites, domain, host)
+            ?? throw new InvalidOperationException(
+                $"No database found for {domain}: there are no DB_* values in its .env and no SQLite file in the project folder.");
+
+        var dir = Path.Combine(WdcPaths.BackupsRoot, folder);
         Directory.CreateDirectory(dir);
         var outPath = Path.Combine(dir, $"{deployId}.sql.gz");
-
-        // Resolve site to find its document root + linked DB. ISiteRegistry
-        // is shared cross-ALC; the snapshot decision uses it read-only.
-        var site = _sites.GetSite(domain);
-        if (site is null)
+        try
         {
-            throw new InvalidOperationException(
-                $"Site '{domain}' not found — cannot snapshot DB for unknown site.");
-        }
-        await Task.Yield(); // keep async signature for future real impls
-
-        // Detect SQLite first — by far the simplest case and common for
-        // local Nette dev. Look for *.sqlite / *.db in common locations.
-        var sqlitePath = TryFindSqliteFile(site.DocumentRoot);
-        if (sqlitePath is not null)
-        {
-            _logger.LogInformation(
-                "Pre-deploy snapshot: SQLite at {Src} → {Dst} (deploy {DeployId})",
-                sqlitePath, outPath, deployId);
-            await CopyAndGzipAsync(sqlitePath, outPath, ct);
-            sw.Stop();
-            var size = new FileInfo(outPath).Length;
-            return new PreDeploySnapshotResult(outPath, size, sw.Elapsed);
-        }
-
-        // Phase 6.3 — no SQLite, try mysqldump via .env discovery. The
-        // resolver scans common .env locations for DB_* keys (Laravel /
-        // Symfony / Next.js convention).
-        var envConn = EnvFileDatabaseResolver.TryResolve(site.DocumentRoot);
-        if (envConn is not null && envConn.Type is "mysql" or "mariadb")
-        {
-            var mysqldump = TryFindMysqldump();
-            if (mysqldump is not null)
+            if (database.SqlitePath is { } sqlite)
             {
-                // Fast TCP probe before spawning mysqldump — surfaces
-                // "DB unreachable" with the actual connection details
-                // instead of waiting for mysqldump's connect timeout +
-                // generic "Can't connect to MySQL server" output.
-                await ProbeTcpAsync(envConn.Host, envConn.Port, "mysql", ct);
-                _logger.LogInformation(
-                    "Pre-deploy snapshot: mysqldump {Db}@{Host}:{Port} (envFile={EnvFile}, deploy {DeployId})",
-                    envConn.Database, envConn.Host, envConn.Port, envConn.DiscoveredAt, deployId);
-                await DumpMysqlAsync(mysqldump, envConn, outPath, ct);
-                sw.Stop();
-                var size = new FileInfo(outPath).Length;
-                return new PreDeploySnapshotResult(outPath, size, sw.Elapsed);
+                _logger.LogInformation("Snapshot {DeployId}: SQLite {Src}", deployId, sqlite);
+                await BackupSqliteAsync(sqlite, outPath, ct);
             }
-            _logger.LogWarning(
-                "Pre-deploy snapshot: .env identifies {Type} db {Db} for {Domain}, but mysqldump binary " +
-                "not found in WdcPaths.BinariesRoot or PATH — falling back to scaffold stub.",
-                envConn.Type, envConn.Database, domain);
-        }
-
-        // Phase 6.4 — pg_dump path. Same shape as mysqldump but uses the
-        // PGPASSWORD env var (pg_dump's only safe non-argv password
-        // channel — equivalent of mysqldump's defaults-extra-file).
-        if (envConn is not null && envConn.Type is "pgsql")
-        {
-            var pgDump = TryFindPgDump();
-            if (pgDump is not null)
+            else
             {
-                // Fast TCP probe before spawning pg_dump (same rationale
-                // as the mysqldump path above — clearer error surface).
-                await ProbeTcpAsync(envConn.Host, envConn.Port, "pgsql", ct);
-                _logger.LogInformation(
-                    "Pre-deploy snapshot: pg_dump {Db}@{Host}:{Port} (envFile={EnvFile}, deploy {DeployId})",
-                    envConn.Database, envConn.Host, envConn.Port, envConn.DiscoveredAt, deployId);
-                await DumpPgAsync(pgDump, envConn, outPath, ct);
-                sw.Stop();
-                var size = new FileInfo(outPath).Length;
-                return new PreDeploySnapshotResult(outPath, size, sw.Elapsed);
+                await DumpServerAsync(database.Server!, deployId, outPath, ct);
             }
-            _logger.LogWarning(
-                "Pre-deploy snapshot: .env identifies pgsql db {Db} for {Domain}, but pg_dump binary " +
-                "not found in WdcPaths.BinariesRoot or PATH — falling back to scaffold stub.",
-                envConn.Database, domain);
         }
+        catch
+        {
+            try { File.Delete(outPath); } catch (IOException) { /* the unfinished file is not recorded anywhere */ }
+            throw;
+        }
+        return new PreDeploySnapshotResult(outPath, new FileInfo(outPath).Length, sw.Elapsed);
+    }
 
-        // Last resort — SCAFFOLD metadata file. Either no .env was found,
-        // it had no DB_* keys, the type is unsupported, or the dump tool
-        // is missing. Always succeeds so the deploy_runs row gets a
-        // populated path; restore against this archive will surface a
-        // clear error.
-        await WriteScaffoldAsync(outPath, domain, deployId, envConn, ct);
-        sw.Stop();
-        var scaffoldSize = new FileInfo(outPath).Length;
-        _logger.LogWarning(
-            "Pre-deploy snapshot: wrote SCAFFOLD stub for {Domain} at {Path}. " +
-            "(detected db type: {DbType})",
-            domain, outPath, envConn?.Type ?? "none");
-        return new PreDeploySnapshotResult(outPath, scaffoldSize, sw.Elapsed);
+    private async Task DumpServerAsync(
+        EnvFileDatabaseResolver.DatabaseConnection conn, string deployId, string outPath, CancellationToken ct)
+    {
+        var postgres = conn.Type is "pgsql";
+        var toolName = postgres ? "pg_dump" : "mysqldump";
+        var tool = (postgres ? TryFindPgDump() : TryFindMysqldump())
+            ?? throw new InvalidOperationException(
+                $"{toolName} not found among the installed binaries or in PATH, so database '{conn.Database}' cannot be dumped.");
+
+        // Reports "DB unreachable" with the address instead of the tool's own connect timeout.
+        await ProbeTcpAsync(conn.Host, conn.Port, postgres ? "pgsql" : "mysql", ct);
+        _logger.LogInformation("Snapshot {DeployId}: {Tool} {Db}@{Host}:{Port} (envFile={EnvFile})",
+            deployId, toolName, conn.Database, conn.Host, conn.Port, conn.DiscoveredAt);
+        if (postgres) await DumpPgAsync(tool, conn, outPath, ct);
+        else await DumpMysqlAsync(tool, conn, outPath, ct);
     }
 
     /// <summary>
@@ -238,6 +186,7 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
                     $"--defaults-extra-file={defaultsFile}",
                     "--single-transaction",
                     "--quick",
+                    "--hex-blob",
                     "--routines",
                     "--triggers",
                     "--events",
@@ -262,46 +211,37 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
         }
     }
 
-    private static string? TryFindSqliteFile(string documentRoot)
+    /// <summary>
+    /// SQLite's own backup copies a consistent state including what is still in the -wal file,
+    /// which a plain file copy would miss.
+    /// </summary>
+    private static async Task BackupSqliteAsync(string src, string dst, CancellationToken ct)
     {
-        // Nette / Symfony / etc. commonly drop SQLite files in app/, var/,
-        // data/, db/, or directly next to composer.json. Scan one level
-        // deep — enough for the common layouts without descending into
-        // node_modules / vendor.
-        var siteRoot = Directory.GetParent(documentRoot)?.FullName ?? documentRoot;
-        var candidateDirs = new[]
+        var copy = dst + ".tmp";
+        try
         {
-            siteRoot,
-            Path.Combine(siteRoot, "app"),
-            Path.Combine(siteRoot, "var"),
-            Path.Combine(siteRoot, "data"),
-            Path.Combine(siteRoot, "db"),
-            Path.Combine(siteRoot, "database"),
-            documentRoot,
-        };
-        var extensions = new[] { "*.sqlite", "*.sqlite3", "*.db" };
-        foreach (var dir in candidateDirs)
-        {
-            if (!Directory.Exists(dir)) continue;
-            foreach (var ext in extensions)
+            await using (var source = new SqliteConnection(new SqliteConnectionStringBuilder
+                         { DataSource = src, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+            await using (var target = new SqliteConnection(new SqliteConnectionStringBuilder
+                         { DataSource = copy, Pooling = false }.ToString()))
             {
-                try
-                {
-                    var hit = Directory.EnumerateFiles(dir, ext).FirstOrDefault();
-                    if (hit is not null) return hit;
-                }
-                catch (UnauthorizedAccessException) { /* continue */ }
+                await source.OpenAsync(ct);
+                await target.OpenAsync(ct);
+                source.BackupDatabase(target);
             }
+            await using var input = File.OpenRead(copy);
+            await using var outFs = File.Create(dst);
+            await using var gz = new GZipStream(outFs, CompressionLevel.SmallestSize);
+            await input.CopyToAsync(gz, ct);
         }
-        return null;
-    }
-
-    private static async Task CopyAndGzipAsync(string src, string dst, CancellationToken ct)
-    {
-        await using var input = File.OpenRead(src);
-        await using var outFs = File.Create(dst);
-        await using var gz = new GZipStream(outFs, CompressionLevel.SmallestSize);
-        await input.CopyToAsync(gz, ct);
+        catch (SqliteException ex)
+        {
+            throw new InvalidOperationException($"SQLite database {src} cannot be backed up: {ex.Message}", ex);
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
     }
 
     /// <summary>
@@ -406,34 +346,5 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
             throw new InvalidOperationException(
                 $"pg_dump exit {result.ExitCode}: {result.StandardError.Trim()}");
         }
-    }
-
-    private static async Task WriteScaffoldAsync(
-        string dst,
-        string domain,
-        string deployId,
-        EnvFileDatabaseResolver.DatabaseConnection? envConn,
-        CancellationToken ct)
-    {
-        var sb = new StringBuilder()
-            .AppendLine("-- NKS WDC pre-deploy snapshot SCAFFOLD")
-            .AppendLine($"-- domain: {domain}")
-            .AppendLine($"-- deployId: {deployId}")
-            .AppendLine($"-- createdAt: {DateTimeOffset.UtcNow:O}")
-            .AppendLine("-- status: PENDING — could not produce a real DB dump.")
-            .AppendLine("-- Reason chain: SQLite scan negative; mysqldump path either")
-            .AppendLine("--   (a) no .env-discovered DB credentials, or")
-            .AppendLine("--   (b) DB type unsupported (postgres ships in Phase 6.4), or")
-            .AppendLine("--   (c) mysqldump binary missing from BinariesRoot + PATH.");
-        if (envConn is not null)
-        {
-            sb.AppendLine("-- Discovered .env conn (for operator triage):")
-              .AppendLine($"--   type={envConn.Type} host={envConn.Host} port={envConn.Port} db={envConn.Database} user={envConn.User} envFile={envConn.DiscoveredAt}");
-        }
-        sb.AppendLine("-- Restore against this archive will refuse.");
-        await using var outFs = File.Create(dst);
-        await using var gz = new GZipStream(outFs, CompressionLevel.SmallestSize);
-        var bytes = Encoding.UTF8.GetBytes(sb.ToString());
-        await gz.WriteAsync(bytes.AsMemory(), ct);
     }
 }

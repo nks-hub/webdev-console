@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text;
+using Dapper;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NKS.WebDevConsole.Core.Interfaces;
@@ -55,6 +57,13 @@ public sealed class PreDeploySnapshotterTests : IDisposable
         return mock;
     }
 
+    private static void CreateSqlite(string path, string mode = "DELETE")
+    {
+        using var conn = new SqliteConnection($"Data Source={path};Pooling=False");
+        conn.Open();
+        conn.Execute($"PRAGMA journal_mode={mode}; CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('first');");
+    }
+
     // --- Site not found ---
 
     [Fact]
@@ -80,9 +89,7 @@ public sealed class PreDeploySnapshotterTests : IDisposable
         Directory.CreateDirectory(dataDir);
         var sqlitePath = Path.Combine(dataDir, "app.sqlite");
 
-        // Write minimal valid SQLite content (the header magic bytes)
-        var sqliteHeader = Encoding.UTF8.GetBytes("SQLite format 3\0 hello world data");
-        File.WriteAllBytes(sqlitePath, sqliteHeader);
+        CreateSqlite(sqlitePath);
 
         var domain = "sqlitesite.loc";
         var deployId = DeployId();
@@ -119,7 +126,7 @@ public sealed class PreDeploySnapshotterTests : IDisposable
         var docRoot = Path.Combine(siteRoot, "www");
         Directory.CreateDirectory(docRoot);
         var sqlitePath = Path.Combine(docRoot, "db.db");
-        File.WriteAllBytes(sqlitePath, new byte[] { 0x53, 0x51, 0x4C, 0x69 }); // "SQLi"
+        CreateSqlite(sqlitePath);
 
         var domain = "flat.loc";
         var deployId = DeployId();
@@ -134,104 +141,77 @@ public sealed class PreDeploySnapshotterTests : IDisposable
         Assert.True(result.SizeBytes > 0);
     }
 
-    // --- No SQLite → scaffold stub ---
+    [Fact]
+    public async Task RowsStillInTheWriteAheadLog_AreInTheSnapshot()
+    {
+        var siteRoot = MakeTempDir("wal");
+        var docRoot = Path.Combine(siteRoot, "www");
+        Directory.CreateDirectory(docRoot);
+        var live = Path.Combine(siteRoot, "app.sqlite");
+        CreateSqlite(live, mode: "WAL");
+        using var open = new SqliteConnection($"Data Source={live};Pooling=False");
+        open.Open();
+        open.Execute("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES ('in the log');");
+        Assert.True(new FileInfo(live + "-wal").Length > 0);
+
+        var registry = RegistryWith("wal.loc", new SiteConfig { Domain = "wal.loc", DocumentRoot = docRoot });
+        var result = await MakeSnapshotter(registry.Object).CreateAsync("wal.loc", DeployId(), CancellationToken.None);
+        _tempFiles.Add(result.Path);
+
+        var unpacked = Path.Combine(siteRoot, "unpacked.sqlite");
+        await using (var gz = new GZipStream(File.OpenRead(result.Path), CompressionMode.Decompress))
+        await using (var fs = File.Create(unpacked))
+            await gz.CopyToAsync(fs);
+        using var copy = new SqliteConnection($"Data Source={unpacked};Pooling=False");
+        Assert.Equal(["first", "in the log"], copy.Query<string>("SELECT v FROM t ORDER BY rowid"));
+        Assert.False(File.Exists(result.Path + ".tmp"));
+    }
+
+    // --- Nothing to dump → an error and no file ---
 
     [Fact]
-    public async Task NoSqliteAnywhere_WritesScaffoldStub_GzipReadable()
+    public async Task NoDatabase_Throws_AndWritesNothing()
     {
         var siteRoot = MakeTempDir("nodb");
         var docRoot = Path.Combine(siteRoot, "www");
         Directory.CreateDirectory(docRoot);
-        // Deliberately no sqlite files anywhere under siteRoot
-
-        var domain = "nodb.loc";
         var deployId = DeployId();
-        var config = new SiteConfig { Domain = domain, DocumentRoot = docRoot };
-        var registry = RegistryWith(domain, config);
-        var snapshotter = MakeSnapshotter(registry.Object);
+        var registry = RegistryWith("nodb.loc", new SiteConfig { Domain = "nodb.loc", DocumentRoot = docRoot });
 
-        var result = await snapshotter.CreateAsync(domain, deployId, CancellationToken.None);
-        _tempFiles.Add(result.Path);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            MakeSnapshotter(registry.Object).CreateAsync("nodb.loc", deployId, CancellationToken.None));
 
-        Assert.True(File.Exists(result.Path));
-        Assert.True(result.SizeBytes > 0);
-
-        // Decompress and verify scaffold markers
-        await using var fs = File.OpenRead(result.Path);
-        await using var gz = new GZipStream(fs, CompressionMode.Decompress);
-        using var reader = new StreamReader(gz, Encoding.UTF8);
-        var content = await reader.ReadToEndAsync();
-
-        Assert.Contains("SCAFFOLD", content, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(deployId, content);
+        Assert.Contains("nodb.loc", ex.Message);
+        Assert.False(File.Exists(Path.Combine(WdcPaths.BackupsRoot, "pre-deploy", $"{deployId}.sql.gz")));
     }
 
     [Fact]
-    public async Task NoSqliteAnywhere_ScaffoldContainsDomainInContent()
+    public async Task DamagedSqliteFile_Throws_AndLeavesNoFile()
     {
-        var siteRoot = MakeTempDir("nodob-dom");
+        var siteRoot = MakeTempDir("damaged");
         var docRoot = Path.Combine(siteRoot, "www");
         Directory.CreateDirectory(docRoot);
-
-        var domain = "nodomain-check.loc";
+        File.WriteAllText(Path.Combine(siteRoot, "app.sqlite"), "this is no database, only text that is long enough to have a header");
         var deployId = DeployId();
-        var config = new SiteConfig { Domain = domain, DocumentRoot = docRoot };
-        var registry = RegistryWith(domain, config);
-        var snapshotter = MakeSnapshotter(registry.Object);
+        var registry = RegistryWith("damaged.loc", new SiteConfig { Domain = "damaged.loc", DocumentRoot = docRoot });
 
-        var result = await snapshotter.CreateAsync(domain, deployId, CancellationToken.None);
-        _tempFiles.Add(result.Path);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            MakeSnapshotter(registry.Object).CreateAsync("damaged.loc", deployId, CancellationToken.None));
 
-        await using var fs = File.OpenRead(result.Path);
-        await using var gz = new GZipStream(fs, CompressionMode.Decompress);
-        using var reader = new StreamReader(gz, Encoding.UTF8);
-        var content = await reader.ReadToEndAsync();
-
-        Assert.Contains(domain, content);
-    }
-
-    // --- Output path shape ---
-
-    [Fact]
-    public async Task OutputPath_FollowsBackupsRootPreDeployShape()
-    {
-        var siteRoot = MakeTempDir("pathcheck");
-        var docRoot = Path.Combine(siteRoot, "www");
-        Directory.CreateDirectory(docRoot);
-
-        var domain = "pathcheck.loc";
-        var deployId = DeployId();
-        var config = new SiteConfig { Domain = domain, DocumentRoot = docRoot };
-        var registry = RegistryWith(domain, config);
-        var snapshotter = MakeSnapshotter(registry.Object);
-
-        var result = await snapshotter.CreateAsync(domain, deployId, CancellationToken.None);
-        _tempFiles.Add(result.Path);
-
-        var expectedDir = Path.Combine(WdcPaths.BackupsRoot, "pre-deploy");
-        var expectedFile = $"{deployId}.sql.gz";
-        Assert.Equal(Path.Combine(expectedDir, expectedFile), result.Path,
-            StringComparer.OrdinalIgnoreCase);
+        Assert.Empty(Directory.GetFiles(Path.Combine(WdcPaths.BackupsRoot, "pre-deploy"), $"{deployId}*"));
     }
 
     [Fact]
-    public async Task ScaffoldResult_SizeBytesMatchesFileOnDisk()
+    public void ServerCredentialsWinOverAStraySqliteFile()
     {
-        var siteRoot = MakeTempDir("sizecheck");
-        var docRoot = Path.Combine(siteRoot, "www");
-        Directory.CreateDirectory(docRoot);
+        var root = MakeTempDir("both");
+        CreateSqlite(Path.Combine(root, "cache.db"));
+        File.WriteAllText(Path.Combine(root, ".env"), "DB_CONNECTION=mysql\nDB_DATABASE=shop\n");
 
-        var domain = "sizecheck.loc";
-        var deployId = DeployId();
-        var config = new SiteConfig { Domain = domain, DocumentRoot = docRoot };
-        var registry = RegistryWith(domain, config);
-        var snapshotter = MakeSnapshotter(registry.Object);
+        var found = SnapshotDatabase.LocateIn(root, null);
 
-        var result = await snapshotter.CreateAsync(domain, deployId, CancellationToken.None);
-        _tempFiles.Add(result.Path);
-
-        var actualSize = new FileInfo(result.Path).Length;
-        Assert.Equal(actualSize, result.SizeBytes);
+        Assert.Equal("shop", found!.Server!.Database);
+        Assert.Null(found.SqlitePath);
     }
 
     [Fact]
@@ -242,7 +222,7 @@ public sealed class PreDeploySnapshotterTests : IDisposable
         Directory.CreateDirectory(docRoot);
         var dataDir = Path.Combine(siteRoot, "data");
         Directory.CreateDirectory(dataDir);
-        File.WriteAllBytes(Path.Combine(dataDir, "db.sqlite"), new byte[512]);
+        CreateSqlite(Path.Combine(dataDir, "db.sqlite"));
 
         var domain = "duration.loc";
         var deployId = DeployId();
