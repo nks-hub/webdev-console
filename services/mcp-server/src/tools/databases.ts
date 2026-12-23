@@ -148,8 +148,12 @@ const AbsolutePathSchema = z
   .refine(p => isAbsolute(p), 'Must be an absolute path')
   .refine(p => !p.includes('\0'), 'Must not contain NUL bytes')
 
-/** SQL to import: inline text, or read from a local file. */
-export function readImportSql(sql: string | undefined, filePath: string | undefined): string {
+/**
+ * SQL to import: inline text, or a local file. A file is passed on byte for
+ * byte: a dump can hold raw binary values, and the daemon reads the byte
+ * order mark of UTF-16 dumps.
+ */
+export function readImportSql(sql: string | undefined, filePath: string | undefined): string | Uint8Array {
   if ((sql === undefined) === (filePath === undefined)) {
     throw new Error('Pass exactly one of sql or filePath.')
   }
@@ -158,7 +162,7 @@ export function readImportSql(sql: string | undefined, filePath: string | undefi
   if (size > MAX_IMPORT_BYTES) {
     throw new Error(`${filePath} is ${size} bytes; the limit is ${MAX_IMPORT_BYTES}. Import it in the WDC app instead.`)
   }
-  return readFileSync(filePath!, 'utf8')
+  return readFileSync(filePath!)
 }
 
 export function registerDatabasesTools(server: McpServer, opts: RegisterOptions): void {
@@ -212,7 +216,8 @@ export function registerDatabasesTools(server: McpServer, opts: RegisterOptions)
         'Args:\n' +
         '  database: MySQL database name.\n' +
         '  sql: SQL statement (max 64KB). Use parameterized SQL — the daemon does not interpolate variables.\n\n' +
-        'Returns: { columns, rows, rowCount }.',
+        'Returns: { columns, rows, rowCount }. A repeated column name (e.g. id from both sides of a JOIN) is ' +
+        'numbered in order: "id", "id (2)". Use aliases to tell them apart.',
       inputSchema: {
         database: DatabaseNameSchema,
         sql: z
@@ -354,11 +359,10 @@ export function registerDatabasesTools(server: McpServer, opts: RegisterOptions)
         // The daemon allows an export to a file only with the database_admin
         // capability, so the target path goes along for it to check.
         const qs = outputPath ? new URLSearchParams({ outputPath }).toString() : ''
-        const dump = await daemonClient.get<string>(`/api/databases/${encodeURIComponent(database)}/export?${qs}`)
-        const text = typeof dump === 'string' ? dump : JSON.stringify(dump)
-        if (!outputPath) return text
-        writeFileSync(outputPath, text, 'utf8')
-        return { database, path: outputPath, bytes: Buffer.byteLength(text, 'utf8') }
+        const dump = await daemonClient.getBytes(`/api/databases/${encodeURIComponent(database)}/export?${qs}`)
+        if (!outputPath) return new TextDecoder().decode(dump)
+        writeFileSync(outputPath, dump)
+        return { database, path: outputPath, bytes: dump.byteLength }
       }),
   )
 
@@ -473,11 +477,11 @@ export function registerDatabasesTools(server: McpServer, opts: RegisterOptions)
     },
     async ({ database, sql, filePath, intentToken }) =>
       safe(async () => {
-        const text = readImportSql(sql, filePath)
+        const dump = readImportSql(sql, filePath)
         return daemonClient.postText(
           `/api/databases/${encodeURIComponent(database)}/import`,
-          text,
-          'text/plain; charset=utf-8',
+          dump,
+          typeof dump === 'string' ? 'text/plain; charset=utf-8' : 'application/sql',
           intentHeaders(intentToken),
         )
       }),

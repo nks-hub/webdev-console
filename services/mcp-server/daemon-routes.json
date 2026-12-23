@@ -46,6 +46,7 @@
     "POST /api/backup/{id}/restore",
     "DELETE /api/backup/{id}",
     "GET /api/binaries/catalog",
+    "GET /api/binaries/catalog/{app}",
     "GET /api/binaries/installed",
     "POST /api/binaries/catalog/refresh",
     "POST /api/binaries/install",

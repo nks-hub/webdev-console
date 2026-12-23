@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { identityHeaders } from './callerIdentity.js'
+import { type HttpRequest, sendHttp } from './httpTransport.js'
 
 interface PortFile {
   port: number
@@ -31,7 +32,7 @@ interface PortFile {
 /** A request body sent as-is instead of as JSON (e.g. a SQL dump). */
 export class RawBody {
   constructor(
-    readonly text: string,
+    readonly content: string | Uint8Array,
     readonly contentType: string,
   ) {}
 }
@@ -41,6 +42,16 @@ class DaemonNotRunningError extends Error {
     super(
       'NKS WDC daemon is not running. Start the WDC GUI or run `wdc daemon start`. ' +
         'The MCP server reads nks-wdc-mcp.port in the temp folder, which the daemon writes on start.',
+    )
+  }
+}
+
+/** The daemon was reached, but the connection broke before it answered. */
+class DaemonConnectionLostError extends Error {
+  constructor(method: string, path: string, reason: string) {
+    super(
+      `The connection to the NKS WDC daemon broke during ${method} ${path} (${reason}). ` +
+        'The operation may have been carried out; check the current state before you repeat it.',
     )
   }
 }
@@ -251,7 +262,7 @@ export class DaemonClient {
     token: string,
     body?: unknown,
     extraHeaders?: Record<string, string>,
-  ): RequestInit {
+  ): HttpRequest {
     // Only advertise application/json when a body is actually present.
     // Bodyless POSTs (start-service, install-ca, create-backup, etc.)
     // should not carry a Content-Type header — some HTTP middleware
@@ -269,8 +280,34 @@ export class DaemonClient {
     return {
       method,
       headers,
-      body: body instanceof RawBody ? body.text : body !== undefined ? JSON.stringify(body) : undefined,
+      body: body instanceof RawBody ? body.content : body !== undefined ? JSON.stringify(body) : undefined,
     }
+  }
+
+  private async send(conn: PortFile, method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<Response> {
+    try {
+      return await sendHttp(`http://127.0.0.1:${conn.port}${path}`, this.buildInit(method, conn.token, body, extraHeaders))
+    } catch (err) {
+      // The daemon stopped or restarted; read the port file again next time.
+      this.current = null
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === undefined || code === 'ECONNREFUSED') throw new DaemonNotRunningError()
+      throw new DaemonConnectionLostError(method, path.split('?')[0]!, code)
+    }
+  }
+
+  private async exchange(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<Response> {
+    let res = await this.send(this.ensureConnection(), method, path, body, extraHeaders)
+    if (res.status === 401) {
+      // Token rotated by a daemon restart: re-read the port file and retry once.
+      this.current = null
+      res = await this.send(this.ensureConnection(), method, path, body, extraHeaders)
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      throw new DaemonRequestError(res.status, text)
+    }
+    return res
   }
 
   async request(
@@ -279,40 +316,17 @@ export class DaemonClient {
     body?: unknown,
     extraHeaders?: Record<string, string>,
   ): Promise<unknown> {
-    const conn = this.ensureConnection()
-    let res: Response
-    try {
-      res = await fetch(`http://127.0.0.1:${conn.port}${path}`, this.buildInit(method, conn.token, body, extraHeaders))
-    } catch {
-      // Connection refused — daemon stopped between calls.
-      this.current = null
-      throw new DaemonNotRunningError()
-    }
-    if (res.status === 401) {
-      // Token rotated. Re-read port file once and retry. Wrap the retry
-      // in try/catch mirroring the first fetch so a daemon crash between
-      // call and retry surfaces as DaemonNotRunningError, not a generic
-      // fetch failure.
-      this.current = null
-      const fresh = this.ensureConnection()
-      try {
-        res = await fetch(
-          `http://127.0.0.1:${fresh.port}${path}`,
-          this.buildInit(method, fresh.token, body, extraHeaders),
-        )
-      } catch {
-        this.current = null
-        throw new DaemonNotRunningError()
-      }
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new DaemonRequestError(res.status, text)
-    }
+    const res = await this.exchange(method, path, body, extraHeaders)
     if (res.status === 204) return null
     const ct = res.headers.get('content-type') ?? ''
     if (ct.includes('application/json')) return res.json()
     return res.text()
+  }
+
+  /** GET whose body is kept byte for byte (e.g. a SQL dump saved to a file). */
+  async getBytes(path: string, extraHeaders?: Record<string, string>): Promise<Uint8Array> {
+    const res = await this.exchange('GET', path, undefined, extraHeaders)
+    return new Uint8Array(await res.arrayBuffer())
   }
 
   get<T = unknown>(path: string, extraHeaders?: Record<string, string>): Promise<T> {
@@ -322,7 +336,7 @@ export class DaemonClient {
     return this.request('POST', path, body, extraHeaders) as Promise<T>
   }
   /** POST a non-JSON body (e.g. a SQL dump as text/plain). */
-  postText<T = unknown>(path: string, text: string, contentType: string, extraHeaders?: Record<string, string>): Promise<T> {
+  postText<T = unknown>(path: string, text: string | Uint8Array, contentType: string, extraHeaders?: Record<string, string>): Promise<T> {
     return this.request('POST', path, new RawBody(text, contentType), extraHeaders) as Promise<T>
   }
   put<T = unknown>(path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {

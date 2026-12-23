@@ -34,9 +34,13 @@ class Recorder {
 
   readonly client = {
     get: (path: string, headers?: Record<string, string>) => this.handle({ method: 'GET', path, headers }),
+    getBytes: async (path: string, headers?: Record<string, string>) => {
+      const answer = await this.handle({ method: 'GET', path, headers })
+      return answer instanceof Uint8Array ? answer : new TextEncoder().encode(String(answer))
+    },
     post: (path: string, body?: unknown, headers?: Record<string, string>) =>
       this.handle({ method: 'POST', path, body, headers }),
-    postText: (path: string, text: string, contentType: string, headers?: Record<string, string>) =>
+    postText: (path: string, text: string | Uint8Array, contentType: string, headers?: Record<string, string>) =>
       this.handle({ method: 'POST', path, body: text, contentType, headers }),
     put: (path: string, body?: unknown, headers?: Record<string, string>) =>
       this.handle({ method: 'PUT', path, body, headers }),

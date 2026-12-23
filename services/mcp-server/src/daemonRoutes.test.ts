@@ -19,9 +19,9 @@ const fixturePath = join(here, '..', 'daemon-routes.json')
 
 // Type arguments may nest one level (`post<Array<{ steps?: Step[] }>>(`).
 const TYPE_ARGS = String.raw`(?:<(?:[^<>]|<[^<>]*>)*>)?`
-const CALL = new RegExp(String.raw`daemonClient\s*\.(get|post|postText|put|delete)\s*${TYPE_ARGS}\s*\(\s*(['\`])([^'\`]*)\2`, 'g')
-const ANY_CALL = new RegExp(String.raw`daemonClient\s*\.(get|post|postText|put|delete)\s*${TYPE_ARGS}\s*\(`, 'g')
-const METHOD: Record<string, string> = { get: 'GET', post: 'POST', postText: 'POST', put: 'PUT', delete: 'DELETE' }
+const CALL = new RegExp(String.raw`daemonClient\s*\.(get|getBytes|post|postText|put|delete)\s*${TYPE_ARGS}\s*\(\s*(['\`])([^'\`]*)\2`, 'g')
+const ANY_CALL = new RegExp(String.raw`daemonClient\s*\.(get|getBytes|post|postText|put|delete)\s*${TYPE_ARGS}\s*\(`, 'g')
+const METHOD: Record<string, string> = { get: 'GET', getBytes: 'GET', post: 'POST', postText: 'POST', put: 'PUT', delete: 'DELETE' }
 
 function canonical(path: string): string {
   return path

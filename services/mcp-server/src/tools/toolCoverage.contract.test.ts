@@ -150,6 +150,7 @@ function respond(call: RecordedCall): unknown {
   if (call.method === 'GET' && call.path === '/api/sites/shop.loc') return { domain: 'shop.loc', documentRoot: '/srv/shop', phpVersion: '8.2' }
   if (call.path === '/api/sites/reapply-all') return []
   if (call.path.split('?')[0]!.endsWith('/export')) return '-- dump'
+  if (call.path.startsWith('/api/binaries/catalog?')) return [{ app: 'php', version: '8.4.1' }, { app: 'php', version: '8.3.2' }, { app: 'redis', version: '7.4.1' }]
   return {}
 }
 
@@ -458,12 +459,13 @@ describe('helpers', () => {
       expect(readImportSql('SELECT 1', undefined)).toBe('SELECT 1')
     })
 
-    it('wdc_import_database reads filePath and posts it as text', async () => {
+    it('wdc_import_database posts the file byte for byte', async () => {
       const f = join(dir, 'dump.sql')
-      writeFileSync(f, 'CREATE TABLE t (id INT);')
+      const bytes = Buffer.from([0xff, 0xfe, 0x53, 0x00, 0x89, 0x50])
+      writeFileSync(f, bytes)
       recorder.reset(() => ({ ok: true }))
       await allTools().call('wdc_import_database', { database: 'shop', filePath: f, confirm: 'YES', intentToken: TOKEN })
-      expect(recorder.calls[0]).toMatchObject({ body: 'CREATE TABLE t (id INT);', contentType: 'text/plain; charset=utf-8' })
+      expect(recorder.calls[0]).toMatchObject({ body: bytes, contentType: 'application/sql' })
       expect(MAX_IMPORT_BYTES).toBeGreaterThan(1024 * 1024)
     })
 
@@ -481,8 +483,31 @@ describe('helpers', () => {
       expect(existsSync(f)).toBe(true)
     })
 
+    it('wdc_export_database writes the dump byte for byte', async () => {
+      const f = join(dir, 'raw.sql')
+      const bytes = new Uint8Array([0x89, 0x50, 0xff])
+      recorder.reset(() => bytes)
+      await allTools().call('wdc_export_database', { database: 'shop', outputPath: f })
+      expect(new Uint8Array(readFileSync(f))).toEqual(bytes)
+    })
+
     it('wdc_export_database rejects a relative outputPath', async () => {
       await expect(allTools().call('wdc_export_database', { database: 'shop', outputPath: 'out.sql' })).rejects.toThrow(/absolute/)
     })
+  })
+})
+
+describe('wdc_list_catalog', () => {
+  it('lists the versions of every app for this machine', async () => {
+    recorder.reset(respond)
+    const body = resultBody(await allTools().call('wdc_list_catalog', {}))
+    expect(body).toEqual({ apps: { php: ['8.4.1', '8.3.2'], redis: ['7.4.1'] } })
+    expect(recorder.calls[0]!.path).toBe('/api/binaries/catalog?currentPlatform=true')
+  })
+
+  it('returns the releases of one app', async () => {
+    recorder.reset(respond)
+    await allTools().call('wdc_list_catalog', { app: 'php' })
+    expect(recorder.calls[0]!.path).toBe('/api/binaries/catalog/php?currentPlatform=true')
   })
 })

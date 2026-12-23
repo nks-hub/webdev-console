@@ -138,6 +138,7 @@ public static class McpCapabilities
         new("POST", "/api/backup"),
         // binaries.ts
         new("GET", "/api/binaries/catalog"),
+        new("GET", "/api/binaries/catalog/{app}"),
         new("GET", "/api/binaries/installed"),
         new("POST", "/api/binaries/catalog/refresh"),
         new("POST", "/api/binaries/install"),

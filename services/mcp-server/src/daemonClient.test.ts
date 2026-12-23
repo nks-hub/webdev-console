@@ -7,8 +7,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { startTestDaemon, type Reply, type SeenRequest, type TestDaemon } from './testing/daemonServer.js'
 import { DaemonClient, DaemonRequestError } from './daemonClient.js'
 
 const err = (status: number, body: unknown) =>
@@ -140,33 +141,69 @@ describe('DaemonRequestError', () => {
 
 describe('DaemonClient.request', () => {
   let dir: string
+  let portFile: string
   let client: DaemonClient
+  let daemon: TestDaemon | undefined
+
+  async function serve(reply: (req: SeenRequest) => Reply) {
+    daemon = await startTestDaemon(reply)
+    writeFileSync(portFile, `${daemon.port}\ntok\n`, { mode: 0o600 })
+    return daemon
+  }
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'wdc-mcp-client-'))
-    const portFile = join(dir, 'port')
-    writeFileSync(portFile, '51234\ntok\n', { mode: 0o600 })
+    portFile = join(dir, 'port')
     client = new DaemonClient([portFile])
   })
 
-  afterEach(() => {
-    vi.unstubAllGlobals()
+  afterEach(async () => {
+    await daemon?.close()
+    daemon = undefined
     rmSync(dir, { recursive: true, force: true })
   })
 
   it('throws a DaemonRequestError built from the response body', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ error: 'intent_rejected', reason: 'missing_token' }), { status: 403 }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    const p = client.delete('/api/sites/shop.loc')
-    await expect(p).rejects.toBeInstanceOf(DaemonRequestError)
+    const d = await serve(() => ({ status: 403, body: JSON.stringify({ error: 'intent_rejected', reason: 'missing_token' }) }))
+    await expect(client.delete('/api/sites/shop.loc')).rejects.toBeInstanceOf(DaemonRequestError)
     await expect(client.delete('/api/sites/shop.loc')).rejects.toThrow(/reason: missing_token[\s\S]*wdc_request_confirmation first/)
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:51234/api/sites/shop.loc', expect.objectContaining({ method: 'DELETE' }))
+    expect(d.seen[0]).toMatchObject({ method: 'DELETE', url: '/api/sites/shop.loc' })
+    expect(d.seen[0]!.headers.authorization).toBe('Bearer tok')
   })
 
   it('returns parsed JSON on success', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })))
+    await serve(() => ({ body: '{"ok":true}' }))
     await expect(client.get('/api/status')).resolves.toEqual({ ok: true })
+  })
+
+  it('returns null for 204', async () => {
+    await serve(() => ({ status: 204 }))
+    await expect(client.delete('/api/sites/shop.loc')).resolves.toBeNull()
+  })
+
+  it('reads the port file again after a 401', async () => {
+    await serve(req => {
+      if (req.headers.authorization === 'Bearer fresh') return { body: '{"ok":true}' }
+      writeFileSync(portFile, `${daemon!.port}\nfresh\n`, { mode: 0o600 })
+      return { status: 401 }
+    })
+    await expect(client.get('/api/status')).resolves.toEqual({ ok: true })
+  })
+
+  it('sends and receives raw bytes unchanged', async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0xff, 0x00, 0x0a])
+    const d = await serve(() => ({ contentType: 'application/sql', body: bytes }))
+    expect(await client.getBytes('/api/databases/shop/export')).toEqual(bytes)
+    await client.postText('/api/databases/shop/import', bytes, 'application/sql')
+    expect(new Uint8Array(d.seen[1]!.body)).toEqual(bytes)
+    expect(d.seen[1]!.headers['content-type']).toBe('application/sql')
+  })
+
+  it('tells a broken connection from a daemon that is not running', async () => {
+    const d = await serve(() => ({ drop: true }))
+    await expect(client.post('/api/binaries/install', { app: 'php' })).rejects.toThrow(/broke during POST \/api\/binaries\/install.*may have been carried out/)
+    await d.close()
+    daemon = undefined
+    await expect(client.get('/api/status')).rejects.toThrow(/daemon is not running/)
   })
 })

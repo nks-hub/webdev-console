@@ -4,9 +4,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+import { startTestDaemon } from './testing/daemonServer.js'
 
 import {
   SESSION_ID,
@@ -87,24 +90,23 @@ describe('daemonClient identity headers', () => {
   it.skipIf(process.platform === 'win32')('attaches X-Mcp-* headers to every daemon request', async () => {
     // daemonClient discovers the daemon through os.tmpdir(), which honours TMPDIR.
     vi.stubEnv('TMPDIR', dir)
-    writeFileSync(join(dir, 'nks-wdc-mcp.port'), '51234\nmcp-token\n', { mode: 0o600 })
-    const fetchMock = vi.fn(async () => new Response('{}', {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }))
-    vi.stubGlobal('fetch', fetchMock)
+    const daemon = await startTestDaemon(() => ({}))
+    writeFileSync(join(dir, 'nks-wdc-mcp.port'), `${daemon.port}\nmcp-token\n`, { mode: 0o600 })
     setClientName('claude-code')
 
     const { daemonClient } = await import('./daemonClient.js')
-    await daemonClient.post('/api/mcp/intents/confirm-request', { intentId: 'x' })
+    try {
+      await daemonClient.post('/api/mcp/intents/confirm-request', { intentId: 'x' })
+    } finally {
+      await daemon.close()
+    }
 
-    expect(fetchMock).toHaveBeenCalledOnce()
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe('http://127.0.0.1:51234/api/mcp/intents/confirm-request')
-    const headers = init.headers as Record<string, string>
-    expect(headers.Authorization).toBe('Bearer mcp-token')
-    expect(headers['X-Mcp-Session-Id']).toBe(SESSION_ID)
-    expect(headers['X-Mcp-Instance-Id']).toBeTruthy()
-    expect(headers['X-Mcp-Api-Key-Id']).toBe('client:claude-code')
+    expect(daemon.seen).toHaveLength(1)
+    const { url, headers } = daemon.seen[0]!
+    expect(url).toBe('/api/mcp/intents/confirm-request')
+    expect(headers.authorization).toBe('Bearer mcp-token')
+    expect(headers['x-mcp-session-id']).toBe(SESSION_ID)
+    expect(headers['x-mcp-instance-id']).toBeTruthy()
+    expect(headers['x-mcp-api-key-id']).toBe('client:claude-code')
   })
 })

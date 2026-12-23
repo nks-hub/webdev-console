@@ -24,10 +24,11 @@ export function registerBinariesTools(server: McpServer, opts: RegisterOptions):
     {
       title: 'List binary catalog',
       description:
-        'List all known binary releases from the catalog API (Apache, PHP, MySQL, Caddy, ' +
-        'mkcert, Mailpit, Redis, cloudflared, Node.js).\n\n' +
-        'Returns: Flat array of BinaryRelease objects.',
-      inputSchema: {},
+        'Binary versions this machine can install, from the catalog API (Apache, PHP, MySQL, MariaDB, Nginx, ' +
+        'Caddy, mkcert, Mailpit, Redis, cloudflared, Node.js, ...).\n\n' +
+        'Args:\n  app: Only this app, with full release details.\n\n' +
+        'Returns: without app { apps: { <app>: [versions] } }, with app an array of BinaryRelease objects.',
+      inputSchema: { app: AppNameSchema.optional() },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -35,7 +36,17 @@ export function registerBinariesTools(server: McpServer, opts: RegisterOptions):
         openWorldHint: true,
       },
     },
-    async () => safe(() => daemonClient.get('/api/binaries/catalog')),
+    async ({ app }) =>
+      safe(async () => {
+        if (app) return daemonClient.get(`/api/binaries/catalog/${encodeURIComponent(app)}?currentPlatform=true`)
+        const releases = await daemonClient.get<Array<{ app: string; version: string }>>(
+          '/api/binaries/catalog?currentPlatform=true',
+        )
+        // Versions only: the full list of releases does not fit in one answer.
+        const apps: Record<string, string[]> = {}
+        for (const r of releases) (apps[r.app] ??= []).push(r.version)
+        return { apps }
+      }),
   )
 
   server.registerTool(
