@@ -28,6 +28,10 @@ namespace NKS.WebDevConsole.Daemon.Services;
 /// </summary>
 internal static class UninstallEndpoints
 {
+    /// <summary>Folders under ~/.wdc/data with the database servers' own files, which no safety backup covers.</summary>
+    internal static readonly HashSet<string> DatabaseDataFolders =
+        new(["mysql", "mariadb", "postgresql", "redis"], StringComparer.OrdinalIgnoreCase);
+
     public static void MapUninstallEndpoints(this WebApplication app)
     {
         // Uninstall / cleanup — removes the managed state (sites, db, certs, logs,
@@ -38,6 +42,8 @@ internal static class UninstallEndpoints
         // Modes:
         //   dryRun:true   — report what would be removed, no writes
         //   purge:true    — also wipe ~/.wdc/binaries and ~/.wdc (default: preserve binaries)
+        //   databases:true — also delete the MySQL, MariaDB, PostgreSQL and Redis data
+        //                   folders. The safety backup does not hold them, so by default they stay.
         //   hosts:true    — also strip the managed BEGIN/END block from hosts file
         app.MapPost("/api/uninstall", async (HttpContext ctx, BackupManager backupManager, SiteOrchestrator orchestrator, SiteManager sm, IServiceProvider sp, ILoggerFactory lf) =>
         {
@@ -61,6 +67,7 @@ internal static class UninstallEndpoints
             var confirm = str("confirm");
             var dryRun = flag("dryRun");
             var purge = flag("purge");
+            var removeDatabases = flag("databases");
             var removeHostsBlock = flag("hosts");
 
             if (!dryRun && confirm != "YES-UNINSTALL")
@@ -111,9 +118,7 @@ internal static class UninstallEndpoints
                 {
                     try
                     {
-                        // Reuse the orchestrator's hosts update path with an empty domain list — that
-                        // regenerates the managed block as empty (or removes it entirely).
-                        await orchestrator.UpdateHostsBlockAsync(Array.Empty<string>(), CancellationToken.None);
+                        await orchestrator.ClearHostsBlockAsync(CancellationToken.None);
                     }
                     catch (Exception ex) { log.LogWarning(ex, "Hosts block cleanup"); }
                 }
@@ -124,7 +129,6 @@ internal static class UninstallEndpoints
             {
                 Path.Combine(wdcRoot, "sites"),
                 Path.Combine(wdcRoot, "generated"),
-                Path.Combine(wdcRoot, "data"),
                 Path.Combine(wdcRoot, "logs"),
                 Path.Combine(wdcRoot, "ssl"),
                 Path.Combine(wdcRoot, "caddy"),
@@ -133,8 +137,30 @@ internal static class UninstallEndpoints
             if (purge)
                 subpathsToRemove.Add(Path.Combine(wdcRoot, "binaries"));
 
+            var dataRoot = Path.Combine(wdcRoot, "data");
+            if (removeDatabases)
+            {
+                subpathsToRemove.Add(dataRoot);
+            }
+            else if (Directory.Exists(dataRoot))
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(dataRoot))
+                {
+                    if (DatabaseDataFolders.Contains(Path.GetFileName(entry))) plan.Add($"keep database data {entry}");
+                    else subpathsToRemove.Add(entry);
+                }
+            }
+
             foreach (var path in subpathsToRemove)
             {
+                if (File.Exists(path))
+                {
+                    plan.Add($"delete {path}");
+                    if (dryRun) continue;
+                    try { File.Delete(path); }
+                    catch (Exception ex) { log.LogWarning(ex, "Failed to delete {Path}", path); }
+                    continue;
+                }
                 if (!Directory.Exists(path)) continue;
                 plan.Add($"delete {path}");
                 if (!dryRun)
@@ -148,6 +174,7 @@ internal static class UninstallEndpoints
             {
                 dryRun,
                 purge,
+                removeDatabases,
                 removeHostsBlock,
                 safetyBackup = safetyBackupPath,
                 plan,

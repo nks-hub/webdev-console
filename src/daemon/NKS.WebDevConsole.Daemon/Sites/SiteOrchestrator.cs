@@ -679,7 +679,6 @@ public sealed class SiteOrchestrator
     }
 
     /// <summary>
-    /// <summary>
     /// True when <paramref name="certDir"/> holds a cert.pem + key.pem pair whose
     /// certificate is valid for at least 30 more days and names the domain and
     /// every alias (DNS names incl. wildcards, IP aliases as IP SANs).
@@ -717,12 +716,13 @@ public sealed class SiteOrchestrator
         return true;
     }
 
-    /// Public wrapper around <see cref="UpdateHostsFileAsync"/> so the uninstall
-    /// endpoint can clear the managed hosts block without needing a site payload.
-    /// Pass an empty collection to strip the managed block entirely.
-    /// </summary>
+    /// <summary>Rewrites the managed hosts block from the current sites plus <paramref name="domainsToAdd"/>.</summary>
     public Task UpdateHostsBlockAsync(IEnumerable<string> domainsToAdd, CancellationToken ct) =>
         UpdateHostsFileAsync(domainsToAdd, ct);
+
+    /// <summary>Empties the managed hosts block even when sites are still registered (uninstall).</summary>
+    public Task ClearHostsBlockAsync(CancellationToken ct) =>
+        UpdateHostsFileAsync(Array.Empty<string>(), ct, includeSites: false);
 
     private enum HostsUpdateOutcome { Unchanged, Written, Skipped, Failed }
 
@@ -730,13 +730,13 @@ public sealed class SiteOrchestrator
     /// Collects all domains from all sites and writes them into the managed block of the hosts file.
     /// Uses PowerShell with -Verb RunAs (UAC elevation) on Windows — ONLY when content would actually change.
     /// </summary>
-    private async Task<HostsUpdateOutcome> UpdateHostsFileAsync(IEnumerable<string> domainsToAdd, CancellationToken ct)
+    private async Task<HostsUpdateOutcome> UpdateHostsFileAsync(IEnumerable<string> domainsToAdd, CancellationToken ct, bool includeSites = true)
     {
         // Shared with the hosts editor endpoints — see HostsFileWriter.
         await NKS.WebDevConsole.Daemon.Hosts.HostsFileWriter.Gate.WaitAsync(ct);
         try
         {
-            return await UpdateHostsFileCoreAsync(domainsToAdd, ct);
+            return await UpdateHostsFileCoreAsync(domainsToAdd, includeSites, ct);
         }
         finally
         {
@@ -744,7 +744,7 @@ public sealed class SiteOrchestrator
         }
     }
 
-    private async Task<HostsUpdateOutcome> UpdateHostsFileCoreAsync(IEnumerable<string> domainsToAdd, CancellationToken ct)
+    private async Task<HostsUpdateOutcome> UpdateHostsFileCoreAsync(IEnumerable<string> domainsToAdd, bool includeSites, CancellationToken ct)
     {
         var hostsPath = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts")
@@ -773,7 +773,7 @@ public sealed class SiteOrchestrator
             allDomains.Add(d);
         }
 
-        if (siteManager is not null)
+        if (includeSites && siteManager is not null)
         {
             foreach (var site in siteManager.Sites.Values)
             {

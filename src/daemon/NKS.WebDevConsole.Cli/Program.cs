@@ -2981,10 +2981,12 @@ restoreCommand.SetAction(async (parseResult, ct) =>
 var uninstallCommand = new Command("uninstall", "Uninstall NKS WDC state (sites, certs, db, optionally binaries)");
 var uninstallDryRunOption = new Option<bool>("--dry-run") { Description = "Show what would be removed without deleting anything" };
 var uninstallPurgeOption = new Option<bool>("--purge") { Description = "Also remove ~/.wdc/binaries (default: keep binaries so reinstall is fast)" };
+var uninstallDatabasesOption = new Option<bool>("--databases") { Description = "Also delete all MySQL, MariaDB, PostgreSQL and Redis data (default: keep it; the safety backup does not contain it)" };
 var uninstallHostsOption = new Option<bool>("--hosts") { Description = "Strip the managed block from the system hosts file" };
 var uninstallYesOption = new Option<bool>("--yes") { Description = "Skip confirmation prompt" };
 uninstallCommand.Add(uninstallDryRunOption);
 uninstallCommand.Add(uninstallPurgeOption);
+uninstallCommand.Add(uninstallDatabasesOption);
 uninstallCommand.Add(uninstallHostsOption);
 uninstallCommand.Add(uninstallYesOption);
 uninstallCommand.SetAction(async (parseResult, ct) =>
@@ -2992,6 +2994,7 @@ uninstallCommand.SetAction(async (parseResult, ct) =>
     var json = parseResult.GetValue(jsonOption);
     var dryRun = parseResult.GetValue(uninstallDryRunOption);
     var purge = parseResult.GetValue(uninstallPurgeOption);
+    var databases = parseResult.GetValue(uninstallDatabasesOption);
     var hosts = parseResult.GetValue(uninstallHostsOption);
     var yes = parseResult.GetValue(uninstallYesOption);
 
@@ -3000,7 +3003,9 @@ uninstallCommand.SetAction(async (parseResult, ct) =>
         AnsiConsole.MarkupLine("[yellow bold]DESTRUCTIVE:[/] this will stop all services and delete NKS WDC state.");
         if (purge) AnsiConsole.MarkupLine("  [red]--purge[/] will also delete [bold]~/.wdc/binaries[/] — you'll need to re-download PHP/Apache/etc.");
         if (hosts) AnsiConsole.MarkupLine("  [red]--hosts[/] will strip the managed block from the system hosts file.");
-        AnsiConsole.MarkupLine("[dim]A pre-uninstall safety backup will be created automatically.[/]");
+        if (databases) AnsiConsole.MarkupLine("  [red]--databases[/] will also delete [bold]all databases[/]. The safety backup does not contain them.");
+        else AnsiConsole.MarkupLine("[dim]Database data stays in ~/.wdc/data (pass --databases to delete it too).[/]");
+        AnsiConsole.MarkupLine("[dim]A safety backup of sites, certificates and settings will be created automatically.[/]");
         AnsiConsole.MarkupLine("[dim]Tip: run with --dry-run first to see what will be removed.[/]");
         if (!AnsiConsole.Confirm("Continue?", false)) return;
     }
@@ -3013,6 +3018,7 @@ uninstallCommand.SetAction(async (parseResult, ct) =>
         confirm = dryRun ? null : "YES-UNINSTALL",
         dryRun,
         purge,
+        databases,
         hosts,
     };
     try
