@@ -243,6 +243,7 @@
       "noBackupsYet": "No backup yet. Create one first."
     },
     "snapshots": {
+      "damaged": "Damaged file",
       "count": "{n} backup | {n} backups",
       "loading": "Loading…",
       "empty": "No backups. Run the first one from the Overview tab.",
@@ -268,7 +269,11 @@
     },
     "skipped": {
       "databases": "Some MySQL databases are not in the backup. Check that MySQL is running.",
-      "docroots": "Some site files are not in the backup. A site folder is missing or cannot be read."
+      "docroots": "Some site files are not in the backup. A site folder is missing or cannot be read.",
+      "vhosts": "Some site configurations are not in the backup because they cannot be read.",
+      "pluginConfigs": "Some plugin configurations are not in the backup because they cannot be read.",
+      "ssl": "Some certificates are not in the backup because they cannot be read.",
+      "other": "WDC settings are not in the backup because they cannot be read."
     },
     "restore": {
       "noData": "This backup holds no MySQL databases or site files; they stay as they are.",
@@ -282,7 +287,8 @@
       "doneSites": "Site files: {names}.",
       "skipped": {
         "databases": "Some databases were not restored. Check that MySQL is running.",
-        "docroots": "Some site files were not restored."
+        "docroots": "Some site files were not restored.",
+        "other": "Some items were not restored."
       }
     },
     "schedule": {

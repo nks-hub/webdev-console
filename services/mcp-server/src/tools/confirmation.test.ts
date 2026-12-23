@@ -35,7 +35,7 @@ describe('intentFor', () => {
     ['dns_record_delete', 'zone123', { kind: 'dns_record_delete', domain: 'zone123', host: '*dns*' }],
     ['binary_install', 'php', { kind: 'binary_install', domain: 'php', host: '*binary*' }],
     ['plugin_install', 'nks.wdc.redis', { kind: 'plugin_install', domain: 'nks.wdc.redis', host: '*plugin*' }],
-    ['backup_restore', 'ignored', { kind: 'backup_restore', domain: '*backup*', host: '*backup*' }],
+    ['backup_restore', 'wdc-backup-1.zip', { kind: 'backup_restore', domain: 'wdc-backup-1.zip', host: '*backup*' }],
     ['mysql_user_drop', 'app@localhost', { kind: 'mysql_user_drop', domain: 'app@localhost', host: '*mysql*' }],
     ['mysql_user_password', 'app@localhost', { kind: 'mysql_user_password', domain: 'app@localhost', host: '*mysql*' }],
     ['mysql_user_admin', 'app@%', { kind: 'mysql_user_admin', domain: 'app@%', host: '*mysql*' }],
@@ -251,10 +251,10 @@ describe('confirmation tools', () => {
     const { server, call } = fakeServer()
     registerConfirmationTools(server, { readonly: false, deployScopes: ['*'] })
     recorder.reset(intentDaemon(['pending_confirmation']))
-    const r = await call('wdc_request_confirmation', { operation: 'backup_restore', target: 'x', reason: 'roll back' })
+    const r = await call('wdc_request_confirmation', { operation: 'backup_restore', target: 'wdc-backup-1.zip', reason: 'roll back' })
     expect(r.isError).toBeUndefined()
-    expect(recorder.calls[0]!.body).toEqual({ domain: '*backup*', host: '*backup*', kind: 'backup_restore', expiresIn: 600 })
-    expect(recorder.calls[1]!.body).toMatchObject({ prompt: 'AI wants to restore a backup over the current state: roll back' })
+    expect(recorder.calls[0]!.body).toEqual({ domain: 'wdc-backup-1.zip', host: '*backup*', kind: 'backup_restore', expiresIn: 600 })
+    expect(recorder.calls[1]!.body).toMatchObject({ prompt: 'AI wants to restore over the current state the backup wdc-backup-1.zip: roll back' })
   })
 
   it('rejects waitSeconds above 120', async () => {

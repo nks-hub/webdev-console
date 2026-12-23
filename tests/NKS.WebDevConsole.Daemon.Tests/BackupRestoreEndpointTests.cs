@@ -20,7 +20,7 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 
 /// <summary>
 /// The real restore routes behind the real auth middleware. A backup_restore
-/// intent names no content, so an MCP token must not turn an approved
+/// intent names only the archive, so an MCP token must not turn an approved
 /// configuration restore into a database or site-file overwrite; the user's
 /// token keeps both options.
 /// </summary>
@@ -164,26 +164,26 @@ public class BackupRestoreEndpointTests : IAsyncLifetime
             It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
 
     [Fact]
-    public async Task Mcp_upload_without_the_flags_still_goes_through_its_intent()
+    public async Task Mcp_token_cannot_upload_an_archive_and_keeps_its_intent()
     {
-        var (status, _) = await PostAsync("/api/restore", McpToken, Upload());
+        var (status, body) = await PostAsync("/api/restore", McpToken, Upload());
 
-        Assert.Equal(HttpStatusCode.OK, status);
-        _validator.Verify(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), "backup_restore", It.IsAny<string>(),
-            It.IsAny<string>(), false, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        Assert.Equal("mcp_forbidden", body.GetProperty("error").GetString());
+        AssertIntentNotConsumed();
         AssertNothingRestored();
     }
 
     [Fact]
-    public async Task Mcp_token_without_the_flags_still_goes_through_its_intent()
+    public async Task Mcp_token_without_the_flags_still_goes_through_an_intent_for_that_archive()
     {
         // The archive is not in the real backups folder, so the request ends in
         // 404 after the guard and after the intent check.
         var (status, _) = await PostAsync("/api/backup/missing.zip/restore", McpToken, null);
 
         Assert.Equal(HttpStatusCode.NotFound, status);
-        _validator.Verify(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), "backup_restore", It.IsAny<string>(),
-            It.IsAny<string>(), false, It.IsAny<CancellationToken>()), Times.Once);
+        _validator.Verify(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), "backup_restore", "missing.zip",
+            "*backup*", false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

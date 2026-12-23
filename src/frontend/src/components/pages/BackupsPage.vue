@@ -124,7 +124,8 @@
                 <div class="snapshot-info">
                   <span class="snapshot-date">{{ formatDate(b.createdUtc) }}</span>
                   <span class="snapshot-size">{{ formatSize(b.size) }}</span>
-                  <span class="snapshot-flags">{{ contentLabel(b.contentFlags) }}</span>
+                  <el-tag v-if="b.readable === false" size="small" type="danger">{{ $t('backupsPage.snapshots.damaged') }}</el-tag>
+                  <span v-else class="snapshot-flags">{{ contentLabel(b.contentFlags) }}</span>
                 </div>
                 <div class="snapshot-name mono">{{ fileName(b.path) }}</div>
                 <div class="snapshot-actions">
@@ -135,6 +136,7 @@
                   <el-button
                     size="small"
                     type="warning"
+                    :disabled="b.readable === false"
                     @click="restoreBackup(b)"
                   >{{ $t('backupsPage.snapshots.restore') }}</el-button>
                   <el-button
@@ -277,6 +279,7 @@ interface BackupEntry {
   size: number
   createdUtc: string
   contentFlags: string
+  readable?: boolean
   /** Dumps and site folders in the archive; restored only on request. */
   databases?: string[]
   sites?: Array<{ domain: string; folder: string }>
@@ -631,7 +634,7 @@ function fileName(path: string): string {
 function groupSkipped(skipped: Array<{ content: string; detail: string }>) {
   const groups = new Map<string, string[]>()
   for (const s of skipped) {
-    const key = backupContentKeys(s.content)[0] ?? s.content
+    const key = backupContentKeys(s.content)[0] ?? 'other'
     groups.set(key, [...(groups.get(key) ?? []), s.detail])
   }
   return [...groups].map(([key, details]) => ({ key, details }))

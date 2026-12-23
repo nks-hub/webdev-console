@@ -31,7 +31,7 @@ export const CONFIRMABLE_OPERATIONS = {
   binary_install: { kind: 'binary_install', host: '*binary*', describe: 'install binary' },
   plugin_install: { kind: 'plugin_install', host: '*plugin*', describe: 'install plugin' },
   plugin_uninstall: { kind: 'plugin_uninstall', host: '*plugin*', describe: 'uninstall plugin' },
-  backup_restore: { kind: 'backup_restore', host: '*backup*', describe: 'restore a backup over the current state', fixedDomain: '*backup*' },
+  backup_restore: { kind: 'backup_restore', host: '*backup*', describe: 'restore over the current state the backup' },
   backup_delete: { kind: 'backup_delete', host: '*backup*', describe: 'delete the backup' },
   mysql_user_drop: { kind: 'mysql_user_drop', host: '*mysql*', describe: 'drop the MySQL account' },
   mysql_user_password: { kind: 'mysql_user_password', host: '*mysql*', describe: 'reset the password of the MySQL account' },
@@ -366,9 +366,9 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
         'binary app, plugin id, MySQL account as userName@host for mysql_user_drop, mysql_user_password and ' +
         'mysql_user_admin, "config" or the ' +
         'tunnel id for cloudflare_credentials, site domain for node_process, service id for ' +
-        'service_config_write, backup file name for backup_delete, restart/shutdown/reset/uninstall for ' +
+        'service_config_write, backup file name for backup_restore and backup_delete, restart/shutdown/reset/uninstall for ' +
         'daemon_admin). ' +
-        'Ignored for backup_restore, mysql_root_reset and hosts_write. When the daemon refuses a call ' +
+        'Ignored for mysql_root_reset and hosts_write. When the daemon refuses a call ' +
         'with intent_rejected, its intentKind and intentDomain say what to request.\n' +
         '  reason: One sentence shown to the user.\n' +
         `  waitSeconds: Optionally wait up to ${MAX_WAIT_SECONDS}s for the user to decide before returning.\n\n` +

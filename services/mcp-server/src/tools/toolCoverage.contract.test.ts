@@ -298,7 +298,7 @@ describe('intents for the new gated tools', () => {
     ['service_config_write', 'php', { kind: 'service_config_write', domain: 'php', host: '*svc*' }],
     ['database_import', 'shop', { kind: 'database_import', domain: 'shop', host: '*db*' }],
     ['plugin_uninstall', 'nks.wdc.redis', { kind: 'plugin_uninstall', domain: 'nks.wdc.redis', host: '*plugin*' }],
-    ['backup_restore', 'x', { kind: 'backup_restore', domain: '*backup*', host: '*backup*' }],
+    ['backup_restore', 'wdc-backup-1.zip', { kind: 'backup_restore', domain: 'wdc-backup-1.zip', host: '*backup*' }],
     ['backup_delete', 'wdc-backup-1.zip', { kind: 'backup_delete', domain: 'wdc-backup-1.zip', host: '*backup*' }],
     ['node_process', 'app.loc', { kind: 'node_process', domain: 'app.loc', host: '*mcp*' }],
   ] as const)('%s', (op, target, expected) => {
@@ -310,7 +310,8 @@ describe('intents for the new gated tools', () => {
     ['Services/ServiceConfigEndpoints.cs', '"service_config_write", domain: id, host: "*svc*"'],
     ['Data/DatabaseEndpoints.cs', '"database_import", domain: name, host: "*db*"'],
     ['Plugin/PluginEndpoints.cs', '"plugin_uninstall", domain: id, host: "*plugin*"'],
-    ['Backup/BackupEndpoints.cs', '"backup_restore", domain: "*backup*", host: "*backup*"'],
+    ['Backup/BackupEndpoints.cs', '"backup_restore", domain: archiveName, host: "*backup*"'],
+    ['Backup/BackupEndpoints.cs', '"backup_restore", domain: id, host: "*backup*"'],
   ])('%s checks %s', (file, gate) => {
     const src = readFileSync(join(here, '..', '..', '..', '..', 'src', 'daemon', 'NKS.WebDevConsole.Daemon', file), 'utf8')
     expect(src).toContain(gate)

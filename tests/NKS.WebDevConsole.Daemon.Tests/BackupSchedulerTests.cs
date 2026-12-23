@@ -59,12 +59,18 @@ public sealed class BackupSchedulerTests : IDisposable
     private BackupScheduler NewScheduler() =>
         new(_manager, _settings, new SseService(), NullLogger<BackupScheduler>.Instance);
 
-    private string Touch(string name)
+    /// <summary>A readable archive whose manifest claims <paramref name="flags"/>.</summary>
+    private string Touch(string name, BackupContentFlags flags = BackupContentFlags.Default)
     {
         var path = Path.Combine(_backupDir, name);
-        File.WriteAllBytes(path, [0x50, 0x4B]);
+        using var fs = File.Create(path);
+        using var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create);
+        using var writer = new StreamWriter(zip.CreateEntry("manifest.json").Open());
+        writer.Write($"{{\"flags\":\"{flags}\"}}");
         return path;
     }
+
+    private void Truncated(string name) => File.WriteAllBytes(Path.Combine(_backupDir, name), [0x50, 0x4B]);
 
     private string[] BackupFileNames() =>
         Directory.GetFiles(_backupDir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray()!;
@@ -125,6 +131,41 @@ public sealed class BackupSchedulerTests : IDisposable
 
         Assert.Empty(_manager.PruneScheduledBackups(retain: 1));
         Assert.Equal(2, BackupFileNames().Length);
+    }
+
+    [Fact]
+    public void PruneScheduledBackups_DamagedArchive_DoesNotPushOutAGoodOne()
+    {
+        Touch("wdc-scheduled-20260101-000000.zip");
+        Truncated("wdc-scheduled-20260102-000000.zip");
+
+        Assert.Empty(_manager.PruneScheduledBackups(retain: 1));
+        Assert.Equal(2, BackupFileNames().Length);
+    }
+
+    [Fact]
+    public void PruneScheduledBackups_KeepsTheLastArchiveWithDatabases()
+    {
+        const BackupContentFlags all = BackupContentFlags.Default | BackupContentFlags.Databases;
+        Touch("wdc-scheduled-20260101-000000.zip", all);
+        Touch("wdc-scheduled-20260102-000000.zip", all);
+        Touch("wdc-scheduled-20260103-000000.zip");
+        Touch("wdc-scheduled-20260104-000000.zip");
+
+        var deleted = _manager.PruneScheduledBackups(retain: 2, required: all);
+
+        Assert.Equal("wdc-scheduled-20260101-000000.zip", Path.GetFileName(Assert.Single(deleted)));
+    }
+
+    [Fact]
+    public void RunTick_NewestFileDamaged_StillCreatesABackup()
+    {
+        Truncated("wdc-scheduled-20260102-000000.zip");
+
+        NewScheduler().RunTick();
+
+        Assert.Equal(2, BackupFileNames().Length);
+        Assert.Single(_manager.ListBackups(), b => b.Readable);
     }
 
     [Theory]

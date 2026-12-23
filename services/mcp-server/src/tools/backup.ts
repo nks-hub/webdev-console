@@ -99,7 +99,8 @@ export function registerBackupTools(server: McpServer, opts: RegisterOptions): v
         'user restores them in the WDC app (Backups). ' +
         'The daemon creates a safety pre-restore backup automatically.\n\n' +
         `${BACKUP_RESTORE} Each restore needs the user's approval: ` +
-        'wdc_request_confirmation(operation: "backup_restore").\n\n' +
+        'wdc_request_confirmation(operation: "backup_restore", target: the backup file name). The current ' +
+        'MCP settings and trust rules stay as they are.\n\n' +
         'Args:\n  path: Absolute path to a backup zip under the backup root.\n  confirm: Must be "YES".\n' +
         '  intentToken: Approved intent.\n\n' +
         'You MUST show the user the backup path + timestamp before passing confirm="YES".\n\n' +
@@ -155,7 +156,8 @@ export function registerBackupTools(server: McpServer, opts: RegisterOptions): v
         'restored through MCP: the user restores them in the WDC app (Backups). The daemon makes a ' +
         'safety backup first.\n\n' +
         `${BACKUP_RESTORE} Each restore needs the user's approval: ` +
-        'wdc_request_confirmation(operation: "backup_restore").\n\n' +
+        'wdc_request_confirmation(operation: "backup_restore", target: the backup file name). The current ' +
+        'MCP settings and trust rules stay as they are.\n\n' +
         'Args:\n  id: File name of the backup (or its path from wdc_list_backups).\n  confirm: Must be "YES".\n' +
         '  intentToken: Approved intent.\n\n' +
         'You MUST show the user the backup name and date before passing confirm="YES".\n\n' +

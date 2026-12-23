@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using NKS.WebDevConsole.Core.Interfaces;
@@ -98,17 +99,30 @@ public sealed class BackupManager
     /// Deletes scheduler-created backups in the backup root beyond the
     /// <paramref name="retain"/> newest (ordered by the timestamp in the file
     /// name). Manual backups, restore safety backups and any other zip are
-    /// never touched. Returns the deleted paths.
+    /// never touched. An archive that cannot be read does not count towards
+    /// <paramref name="retain"/> and is left alone, and when none of the kept
+    /// ones holds all of <paramref name="required"/> (MySQL was down for the
+    /// last N runs) the newest one that does is kept as well.
+    /// Returns the deleted paths.
     /// </summary>
-    public IReadOnlyList<string> PruneScheduledBackups(int retain)
+    public IReadOnlyList<string> PruneScheduledBackups(int retain, BackupContentFlags required = BackupContentFlags.None)
     {
         if (!Directory.Exists(_backupRoot)) return Array.Empty<string>();
         var deleted = new List<string>();
-        var stale = Directory.GetFiles(_backupRoot, ScheduledBackupPrefix + "*.zip")
+        var archives = Directory.GetFiles(_backupRoot, ScheduledBackupPrefix + "*.zip")
             .Where(IsScheduledBackup)
             .OrderByDescending(p => Path.GetFileName(p), StringComparer.Ordinal)
-            .Skip(Math.Max(retain, 0));
-        foreach (var path in stale)
+            .Select(p => (Path: p, Manifest: ReadManifest(p)))
+            .Where(a => a.Manifest.Readable)
+            .ToList();
+        var keep = Math.Max(retain, 0);
+        var stale = archives.Skip(keep).ToList();
+        if (keep > 0 && !archives.Take(keep).Any(a => a.Manifest.Flags.HasFlag(required)))
+        {
+            var lastComplete = stale.FindIndex(a => a.Manifest.Flags.HasFlag(required));
+            if (lastComplete >= 0) stale.RemoveAt(lastComplete);
+        }
+        foreach (var (path, _) in stale)
         {
             try
             {
@@ -122,6 +136,19 @@ public sealed class BackupManager
             }
         }
         return deleted;
+    }
+
+    private const string PartialPrefix = ".partial-";
+
+    /// <summary>Deletes unfinished archives left by a daemon that was stopped mid-backup. Call before any backup can run.</summary>
+    public void DeletePartialBackups()
+    {
+        if (!Directory.Exists(_backupRoot)) return;
+        foreach (var path in Directory.GetFiles(_backupRoot, PartialPrefix + "*"))
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) { _logger.LogWarning("Failed to delete unfinished backup {Path}: {Error}", path, ex.Message); }
+        }
     }
 
     /// <summary>
@@ -166,13 +193,17 @@ public sealed class BackupManager
     /// folder missing). The manifest records the same categories as the result.
     /// The backup is listed in the activity feed unless <paramref name="recordActivity"/>
     /// is false (the safety copy a restore makes first is not news).
+    /// The archive is written under a temporary name and renamed when it is
+    /// complete, so a failed or interrupted backup never looks like a good one.
+    /// <paramref name="extraRoots"/> names more folders to pack with the site files.
     /// </summary>
     /// <exception cref="ArgumentException">The path is outside the backup folder or not a .zip file.</exception>
     /// <exception cref="BackupTargetExistsException">A file already exists at the path.</exception>
     public (string Path, int FileCount, long SizeBytes, BackupContentFlags Flags, IReadOnlyList<BackupSkip> Skipped) CreateBackup(
         string? outputPath = null,
         BackupContentFlags flags = BackupContentFlags.Default,
-        bool recordActivity = true)
+        bool recordActivity = true,
+        IReadOnlyDictionary<string, string>? extraRoots = null)
     {
         var target = ResolveOutputPath(outputPath);
         var targetDir = Path.GetDirectoryName(target)!;
@@ -197,52 +228,54 @@ public sealed class BackupManager
         // each site's files go back.
         var dumped = new List<string>();
         var siteRoots = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var partial = Path.Combine(targetDir, $"{PartialPrefix}{Guid.NewGuid():N}");
         try
         {
-            using var fs = OpenNewArchive(target);
-            _logger.LogDebug("Archive file stream opened: {Path}", target);
-
-            using var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false);
-
-            if (flags.HasFlag(BackupContentFlags.Vhosts))
-                count += PackVhosts(zip);
-
-            if (flags.HasFlag(BackupContentFlags.Ssl))
-                count += PackSsl(zip);
-
-            if (flags.HasFlag(BackupContentFlags.PluginConfigs))
-                count += PackPluginConfigs(zip);
-
-            // null = the whole category could not be packed; it leaves the flags.
-            if (flags.HasFlag(BackupContentFlags.Databases))
+            using (var fs = OpenNewArchive(partial))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
             {
-                if (PackDatabases(zip, skipped, dumped) is int dumpCount) count += dumpCount;
-                else flags &= ~BackupContentFlags.Databases;
+
+                if (flags.HasFlag(BackupContentFlags.Vhosts))
+                    count += PackVhosts(zip, skipped);
+
+                if (flags.HasFlag(BackupContentFlags.Ssl))
+                    count += PackSsl(zip, skipped);
+
+                if (flags.HasFlag(BackupContentFlags.PluginConfigs))
+                    count += PackPluginConfigs(zip, skipped);
+
+                // null = the whole category could not be packed; it leaves the flags.
+                if (flags.HasFlag(BackupContentFlags.Databases))
+                {
+                    if (PackDatabases(zip, skipped, dumped) is int dumpCount) count += dumpCount;
+                    else flags &= ~BackupContentFlags.Databases;
+                }
+
+                if (flags.HasFlag(BackupContentFlags.Docroots))
+                {
+                    if (PackDocroots(zip, skipped, siteRoots, extraRoots) is int siteFiles) count += siteFiles;
+                    else flags &= ~BackupContentFlags.Docroots;
+                }
+
+                // Always pack state.db — small and critical
+                count += PackStateDb(zip, skipped);
+
+                // Manifest last, so its flags name only what was actually packed.
+                var manifest = JsonSerializer.Serialize(new
+                {
+                    created = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    source = Environment.MachineName,
+                    version = "2",
+                    flags = flags.ToString(),
+                    databases = dumped,
+                    docroots = siteRoots,
+                });
+                var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
+                using (var writer = new StreamWriter(manifestEntry.Open()))
+                    writer.Write(manifest);
+                count++;
             }
-
-            if (flags.HasFlag(BackupContentFlags.Docroots))
-            {
-                if (PackDocroots(zip, skipped, siteRoots) is int siteFiles) count += siteFiles;
-                else flags &= ~BackupContentFlags.Docroots;
-            }
-
-            // Always pack state.db — small and critical
-            count += PackStateDb(zip);
-
-            // Manifest last, so its flags name only what was actually packed.
-            var manifest = JsonSerializer.Serialize(new
-            {
-                created = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                source = Environment.MachineName,
-                version = "2",
-                flags = flags.ToString(),
-                databases = dumped,
-                docroots = siteRoots,
-            });
-            var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
-            using (var writer = new StreamWriter(manifestEntry.Open()))
-                writer.Write(manifest);
-            count++;
+            MoveIntoPlace(partial, target);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -253,6 +286,11 @@ public sealed class BackupManager
         {
             _logger.LogError(ex, "Backup FAILED — IO error writing {Path}. Disk full or file locked?", target);
             throw;
+        }
+        finally
+        {
+            // Gone after a successful move; what is left here is a fragment.
+            try { File.Delete(partial); } catch { /* DeletePartialBackups gets it at the next start */ }
         }
 
         long size = 0;
@@ -275,23 +313,35 @@ public sealed class BackupManager
         return (target, count, size, flags, skipped);
     }
 
-    private int PackVhosts(ZipArchive zip)
+    private static void MoveIntoPlace(string partial, string target)
+    {
+        try
+        {
+            File.Move(partial, target, overwrite: false);
+        }
+        catch (IOException) when (File.Exists(target) || Directory.Exists(target))
+        {
+            throw new BackupTargetExistsException(target);
+        }
+    }
+
+    private int PackVhosts(ZipArchive zip, List<BackupSkip> skipped)
     {
         // sites/ directory contains per-site TOML configs (the source of truth
         // for WDC vhost generation). Pack them all.
-        return PackDirectory(zip, "sites", "vhosts/sites");
+        return PackDirectory(zip, "sites", "vhosts/sites", BackupContentFlags.Vhosts, skipped);
     }
 
-    private int PackSsl(ZipArchive zip)
+    private int PackSsl(ZipArchive zip, List<BackupSkip> skipped)
     {
-        return PackDirectory(zip, Path.Combine("ssl", "sites"), "ssl/sites");
+        return PackDirectory(zip, Path.Combine("ssl", "sites"), "ssl/sites", BackupContentFlags.Ssl, skipped);
     }
 
-    private int PackPluginConfigs(ZipArchive zip)
+    private int PackPluginConfigs(ZipArchive zip, List<BackupSkip> skipped)
     {
         int count = 0;
         // Pack caddy config
-        count += PackDirectory(zip, "caddy", "plugin-configs/caddy");
+        count += PackDirectory(zip, "caddy", "plugin-configs/caddy", BackupContentFlags.PluginConfigs, skipped);
         // Pack any plugin sub-dirs under ~/.wdc/plugins/ that contain config files
         var pluginsDir = Path.Combine(_wdcRoot, "plugins");
         if (Directory.Exists(pluginsDir))
@@ -303,7 +353,7 @@ public sealed class BackupManager
                 if (File.Exists(configFile))
                 {
                     var entryName = $"plugin-configs/{pluginId}/config.json";
-                    count += AddFileToZipSafe(zip, configFile, entryName);
+                    count += AddFileToZipSafe(zip, configFile, entryName, BackupContentFlags.PluginConfigs, skipped);
                 }
             }
         }
@@ -370,26 +420,39 @@ public sealed class BackupManager
     /// a tree outside the site or loop; the backups folder itself is never packed.
     /// Returns null when there is no site registry to read the folders from.
     /// Each packed domain and its folder go to <paramref name="roots"/>.
+    /// Folders in <paramref name="extraRoots"/> that no site uses any more are
+    /// packed too, under <c>{domain}~2</c> when the domain now has another folder.
     /// </summary>
-    private int? PackDocroots(ZipArchive zip, List<BackupSkip> skipped, IDictionary<string, string> roots)
+    private int? PackDocroots(ZipArchive zip, List<BackupSkip> skipped, IDictionary<string, string> roots,
+        IReadOnlyDictionary<string, string>? extraRoots)
     {
-        if (_sites is null)
+        if (_sites is null && extraRoots is null)
         {
             skipped.Add(new(BackupContentFlags.Docroots, "The site list is not available in this process"));
             return null;
         }
 
         var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 };
-        var packedRoots = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var packedRoots = new HashSet<string>(FilePathComparer);
         int count = 0;
-        foreach (var (domain, site) in _sites.Sites.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase))
+        var folders = new List<(string Domain, string? Folder)>();
+        if (_sites is not null)
+            folders.AddRange(_sites.Sites.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(s => (s.Key, (string?)s.Value.DocumentRoot)));
+        var siteDomains = folders.Select(f => f.Domain).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A folder that is gone or unusable has nothing to lose, so it is no skip here.
+        foreach (var (domain, folder) in extraRoots ?? new Dictionary<string, string>())
+            if (SiteRootProblem(folder) is null && Directory.Exists(folder))
+                folders.Add((siteDomains.Contains(domain) ? domain + "~2" : domain, folder));
+
+        foreach (var (domain, folder) in folders)
         {
-            if (string.IsNullOrWhiteSpace(site.DocumentRoot) || !Directory.Exists(site.DocumentRoot))
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             {
-                skipped.Add(new(BackupContentFlags.Docroots, $"{domain}: folder {site.DocumentRoot} not found"));
+                skipped.Add(new(BackupContentFlags.Docroots, $"{domain}: folder {folder} not found"));
                 continue;
             }
-            var root = Path.GetFullPath(site.DocumentRoot);
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
             if (!packedRoots.Add(root)) continue;
             roots[domain] = root;
 
@@ -403,7 +466,7 @@ public sealed class BackupManager
                     {
                         if (NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(_backupRoot, file)) continue;
                         var rel = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
-                        count += AddFileToZipSafe(zip, file, $"docroots/{domain}/{rel}");
+                        count += AddFileToZipSafe(zip, file, $"docroots/{domain}/{rel}", BackupContentFlags.Docroots, skipped);
                     }
                     foreach (var sub in new DirectoryInfo(dir).EnumerateDirectories("*", options))
                     {
@@ -420,6 +483,9 @@ public sealed class BackupManager
         return count;
     }
 
+    private static StringComparer FilePathComparer =>
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     /// <summary>Scratch file next to the archives, owner-only on Unix, deleted on close.</summary>
     private static FileStream OpenTempFile(string path)
     {
@@ -435,7 +501,7 @@ public sealed class BackupManager
         return new FileStream(path, options);
     }
 
-    private int PackStateDb(ZipArchive zip)
+    private int PackStateDb(ZipArchive zip, List<BackupSkip> skipped)
     {
         var src = Path.Combine(_wdcRoot, "data", "state.db");
         if (!File.Exists(src))
@@ -451,8 +517,8 @@ public sealed class BackupManager
         try
         {
             return TrySqliteCopy(src, snapshot)
-                ? AddFileToZipSafe(zip, snapshot, "data/state.db")
-                : AddFileToZipSafe(zip, src, "data/state.db");
+                ? AddFileToZipSafe(zip, snapshot, "data/state.db", BackupContentFlags.None, skipped)
+                : AddFileToZipSafe(zip, src, "data/state.db", BackupContentFlags.None, skipped);
         }
         finally
         {
@@ -499,7 +565,8 @@ public sealed class BackupManager
         }
     }
 
-    private int PackDirectory(ZipArchive zip, string relativeSubdir, string zipPrefix)
+    private int PackDirectory(ZipArchive zip, string relativeSubdir, string zipPrefix,
+        BackupContentFlags content, List<BackupSkip> skipped)
     {
         var src = Path.Combine(_wdcRoot, relativeSubdir.Replace('/', Path.DirectorySeparatorChar));
         if (!Directory.Exists(src))
@@ -513,36 +580,59 @@ public sealed class BackupManager
         {
             var rel = Path.GetRelativePath(src, file).Replace(Path.DirectorySeparatorChar, '/');
             var entryName = $"{zipPrefix}/{rel}";
-            count += AddFileToZipSafe(zip, file, entryName);
+            count += AddFileToZipSafe(zip, file, entryName, content, skipped);
         }
         _logger.LogDebug("Packed directory {Dir} → {Prefix} ({Count} files)", src, zipPrefix, count);
         return count;
     }
 
-    private int AddFileToZipSafe(ZipArchive zip, string sourcePath, string entryName)
+    /// <summary>Files up to this size are read into memory before they are packed, larger ones into a scratch file.</summary>
+    private const long InMemoryCopyLimit = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// Packs one file, or adds it to <paramref name="skipped"/> when it cannot
+    /// be read. The source is read completely first: an entry cannot be taken
+    /// back out of the archive, and an empty or truncated one would overwrite
+    /// the real file on restore.
+    /// </summary>
+    private int AddFileToZipSafe(ZipArchive zip, string sourcePath, string entryName,
+        BackupContentFlags content, List<BackupSkip> skipped)
     {
+        Stream? copy = null;
         try
         {
+            try
+            {
+                // FileShare.ReadWrite | Delete is required because state.db is held open by
+                // the running daemon (SQLite WAL). Plain File.OpenRead would throw IOException.
+                using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                copy = source.Length <= InMemoryCopyLimit
+                    ? new MemoryStream((int)source.Length)
+                    : OpenTempFile(Path.Combine(_backupRoot, $".copy-{Guid.NewGuid():N}"));
+                source.CopyTo(copy);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && !IsDiskFull(ex))
+            {
+                _logger.LogWarning(ex, "Backup leaves out {File}: it cannot be read", sourcePath);
+                skipped.Add(new(content, $"{sourcePath}: {ex.Message}"));
+                return 0;
+            }
+            copy.Position = 0;
             var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
             using var entryStream = entry.Open();
-            // FileShare.ReadWrite | Delete is required because state.db is held open by
-            // the running daemon (SQLite WAL). Plain File.OpenRead would throw IOException.
-            using var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            fs.CopyTo(entryStream);
+            copy.CopyTo(entryStream);
             return 1;
         }
-        catch (UnauthorizedAccessException ex)
+        finally
         {
-            _logger.LogWarning(ex, "Skipping file — access denied: {File}. Check antivirus exclusions for ~/.wdc/", sourcePath);
-            return 0;
-        }
-        catch (IOException ex)
-        {
-            _logger.LogWarning(ex, "Skipping file — IO error: {File}", sourcePath);
-            return 0;
+            copy?.Dispose();
         }
     }
+
+    /// <summary>ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL or ENOSPC: the whole backup fails, not one file.</summary>
+    private static bool IsDiskFull(Exception ex) =>
+        OperatingSystem.IsWindows() ? (ex.HResult & 0xFFFF) is 112 or 39 : ex.HResult == 28;
 
     /// <summary>
     /// Restores a backup zip into the user's NKS WebDev Console state. Before
@@ -554,6 +644,8 @@ public sealed class BackupManager
     /// holds the current databases and site files they overwrite. What could
     /// not be restored (MySQL not running, a path outside the site folder) is
     /// reported in <c>Skipped</c> and does not stop the rest of the restore.
+    /// A database or file the safety backup could not hold is left as it is
+    /// and reported the same way, never overwritten without a copy.
     /// </summary>
     public (int RestoredFiles, string SafetyBackupPath, IReadOnlyList<BackupRestored> Items, IReadOnlyList<BackupSkip> Skipped) RestoreBackup(
         string archivePath, BackupRestoreOptions? options = null)
@@ -575,7 +667,8 @@ public sealed class BackupManager
             var safetyFlags = BackupContentFlags.Default
                 | (restoreDatabases ? BackupContentFlags.Databases : BackupContentFlags.None)
                 | (restoreSiteFiles ? BackupContentFlags.Docroots : BackupContentFlags.None);
-            CreateBackup(safetyBackup, safetyFlags, recordActivity: false);
+            CreateBackup(safetyBackup, safetyFlags, recordActivity: false,
+                extraRoots: restoreSiteFiles ? manifest.Docroots : null);
         }
         catch (Exception ex)
         {
@@ -612,6 +705,10 @@ public sealed class BackupManager
                 entryStream.CopyTo(outFs);
             }
 
+            var srcDb = Path.Combine(tempExtract, "data", "state.db");
+            var dstDb = Path.Combine(_wdcRoot, "data", "state.db");
+            if (options.KeepMcpPolicy && File.Exists(srcDb)) CarryOverMcpPolicy(dstDb, srcDb);
+
             int promoted = 0;
             promoted += PromoteDirectory(tempExtract, "vhosts/sites", Path.Combine("sites"));
             promoted += PromoteDirectory(tempExtract, "ssl/sites", Path.Combine("ssl", "sites"));
@@ -645,8 +742,6 @@ public sealed class BackupManager
             }
 
             // state.db
-            var srcDb = Path.Combine(tempExtract, "data", "state.db");
-            var dstDb = Path.Combine(_wdcRoot, "data", "state.db");
             if (File.Exists(srcDb))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(dstDb)!);
@@ -672,8 +767,8 @@ public sealed class BackupManager
             _history?.RecordOnce("backup", Path.GetFileName(archivePath), "INSERT",
                 manifest.Created ?? File.GetCreationTimeUtc(archivePath));
 
-            if (restoreDatabases) RestoreDatabases(zip, items, skipped);
-            if (restoreSiteFiles) RestoreSiteFiles(zip, manifest.Docroots, items, skipped);
+            if (restoreDatabases) RestoreDatabases(zip, ReadManifest(safetyBackup).Databases, items, skipped);
+            if (restoreSiteFiles) RestoreSiteFiles(zip, manifest.Docroots, PackedSiteFiles(safetyBackup), items, skipped);
 
             foreach (var skip in skipped)
                 _logger.LogWarning("Restore of {Archive} left out {Content}: {Detail}", archivePath, skip.Content, skip.Detail);
@@ -686,6 +781,41 @@ public sealed class BackupManager
         {
             try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, recursive: true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// Replaces the MCP switches and trust grants in the unpacked state.db with
+    /// the live ones, so a restore started by an AI client cannot change what
+    /// that client may do. Runs before anything is overwritten and throws when
+    /// it cannot be done.
+    /// </summary>
+    private static void CarryOverMcpPolicy(string liveDb, string unpackedDb)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = unpackedDb, Mode = SqliteOpenMode.ReadWrite, Pooling = false,
+        }.ToString());
+        db.Open();
+        if (File.Exists(liveDb)) db.Execute("ATTACH DATABASE @liveDb AS live", new { liveDb });
+
+        List<string> Columns(string schema, string table) =>
+            db.Query<string>("SELECT name FROM pragma_table_info(@table, @schema)", new { table, schema }).ToList();
+
+        void Replace(string table, string where)
+        {
+            var target = Columns("main", table);
+            if (target.Count == 0) return;
+            db.Execute($"DELETE FROM main.{table} WHERE {where}");
+            var shared = File.Exists(liveDb)
+                ? target.Intersect(Columns("live", table)).Where(c => table != "settings" || c != "id").ToList()
+                : [];
+            if (shared.Count == 0) return;
+            var columns = string.Join(", ", shared.Select(c => $"\"{c}\""));
+            db.Execute($"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM live.{table} WHERE {where}");
+        }
+
+        Replace("settings", "category = 'mcp'");
+        Replace("mcp_session_grants", "1 = 1");
     }
 
     private int PromoteDirectory(string stagingRoot, string stagingRelPath, string wdcRelPath)
@@ -701,18 +831,21 @@ public sealed class BackupManager
 
     /// <summary>
     /// Imports each <c>databases/{name}.sql</c> (CREATE DATABASE when missing).
-    /// MySQL not answering skips the whole category with one reason.
+    /// MySQL not answering skips the whole category with one reason, and an
+    /// existing database missing from <paramref name="safetyCopies"/> is not touched.
     /// </summary>
-    private void RestoreDatabases(ZipArchive zip, List<BackupRestored> items, List<BackupSkip> skipped)
+    private void RestoreDatabases(ZipArchive zip, IReadOnlyList<string> safetyCopies, List<BackupRestored> items, List<BackupSkip> skipped)
     {
         if (_mysql is null)
         {
             skipped.Add(new(BackupContentFlags.Databases, "MySQL is not available in this process"));
             return;
         }
+        HashSet<string> unprotected;
         try
         {
-            _mysql.ListDatabases();
+            unprotected = _mysql.ListDatabases().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            unprotected.ExceptWith(safetyCopies);
         }
         catch (Exception ex)
         {
@@ -726,6 +859,11 @@ public sealed class BackupManager
             if (!MysqlBackupClient.IsSafeDatabaseName(database))
             {
                 skipped.Add(new(BackupContentFlags.Databases, $"{database}: not a database name restore accepts"));
+                continue;
+            }
+            if (unprotected.Contains(database))
+            {
+                skipped.Add(new(BackupContentFlags.Databases, $"{database}: left as it is, the safety backup could not dump the current database"));
                 continue;
             }
             try
@@ -751,9 +889,10 @@ public sealed class BackupManager
     /// recorded for that domain, overwriting files of the same name and
     /// leaving other files alone. Nothing is written outside that folder: an
     /// entry whose path leaves it (<c>..</c>, an absolute path) or runs
-    /// through a linked folder is skipped, as is a domain with no usable folder.
+    /// through a linked folder is skipped, as is a domain with no usable folder
+    /// and an existing file that is not in <paramref name="safetyCopies"/>.
     /// </summary>
-    private void RestoreSiteFiles(ZipArchive zip, IReadOnlyDictionary<string, string> roots,
+    private void RestoreSiteFiles(ZipArchive zip, IReadOnlyDictionary<string, string> roots, IReadOnlySet<string> safetyCopies,
         List<BackupRestored> items, List<BackupSkip> skipped)
     {
         var byDomain = zip.Entries
@@ -781,6 +920,11 @@ public sealed class BackupManager
                     skipped.Add(new(BackupContentFlags.Docroots, $"{domain}: {rel} would land outside {root}"));
                     continue;
                 }
+                if (File.Exists(target) && !safetyCopies.Contains(target))
+                {
+                    skipped.Add(new(BackupContentFlags.Docroots, $"{domain}: {rel} left as it is, the safety backup does not hold the current file"));
+                    continue;
+                }
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
@@ -794,6 +938,22 @@ public sealed class BackupManager
             }
             items.Add(new(BackupContentFlags.Docroots, domain, files));
         }
+    }
+
+    /// <summary>Full paths of the site files an archive holds, at the folders its manifest records.</summary>
+    private static HashSet<string> PackedSiteFiles(string archivePath)
+    {
+        using var fs = File.OpenRead(archivePath);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
+        var roots = ReadManifest(zip).Docroots;
+        var files = new HashSet<string>(FilePathComparer);
+        foreach (var entry in zip.Entries)
+        {
+            var parts = entry.FullName.Split('/', 3);
+            if (parts.Length == 3 && parts[0] == "docroots" && roots.TryGetValue(parts[1], out var root))
+                files.Add(Path.GetFullPath(Path.Combine(root, parts[2].Replace('/', Path.DirectorySeparatorChar))));
+        }
+        return files;
     }
 
     /// <summary>Why a recorded site folder cannot take files back, or null when it can.</summary>
@@ -861,7 +1021,7 @@ public sealed class BackupManager
             {
                 var manifest = ReadManifest(p);
                 return new BackupEntry(p, new FileInfo(p).Length, File.GetCreationTimeUtc(p),
-                    manifest.Flags, manifest.Databases, manifest.Docroots);
+                    manifest.Flags, manifest.Databases, manifest.Docroots, manifest.Readable);
             })
             .OrderByDescending(x => x.Created)
             .ToList();
@@ -877,7 +1037,7 @@ public sealed class BackupManager
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            return BackupManifest.Fallback; // corrupt zip or not our format
+            return BackupManifest.Unreadable; // truncated, corrupt or not a zip
         }
     }
 
@@ -916,26 +1076,34 @@ public sealed class BackupManager
 
     private sealed record BackupManifest(
         BackupContentFlags Flags, IReadOnlyList<string> Databases, IReadOnlyDictionary<string, string> Docroots,
-        DateTime? Created = null)
+        DateTime? Created = null, bool Readable = true)
     {
         public static readonly BackupManifest Fallback =
             new(BackupContentFlags.Default, Array.Empty<string>(), new Dictionary<string, string>());
+
+        public static readonly BackupManifest Unreadable =
+            Fallback with { Flags = BackupContentFlags.None, Readable = false };
     }
 
     /// <summary>
     /// A single backup archive in the listing. <paramref name="Databases"/>
     /// and <paramref name="Sites"/> (domain → recorded folder) are what a
-    /// restore can bring back on request.
+    /// restore can bring back on request. <paramref name="Readable"/> is false
+    /// for a truncated or damaged file, which holds nothing to restore.
     /// </summary>
     public record BackupEntry(string Path, long Size, DateTime Created, BackupContentFlags ContentFlags,
-        IReadOnlyList<string> Databases, IReadOnlyDictionary<string, string> Sites);
+        IReadOnlyList<string> Databases, IReadOnlyDictionary<string, string> Sites, bool Readable = true);
 }
 
 /// <summary>Something a backup was asked to include but left out, and why.</summary>
 public sealed record BackupSkip(BackupContentFlags Content, string Detail);
 
-/// <summary>Opt-in parts of a restore; without them only the configuration comes back.</summary>
-public sealed record BackupRestoreOptions(bool Databases = false, bool SiteFiles = false);
+/// <summary>
+/// Opt-in parts of a restore; without them only the configuration comes back.
+/// <paramref name="KeepMcpPolicy"/> keeps the current MCP switches and grants
+/// instead of the ones in the archive.
+/// </summary>
+public sealed record BackupRestoreOptions(bool Databases = false, bool SiteFiles = false, bool KeepMcpPolicy = false);
 
 /// <summary>One database or one site's files a restore brought back.</summary>
 public sealed record BackupRestored(BackupContentFlags Content, string Name, int Files);

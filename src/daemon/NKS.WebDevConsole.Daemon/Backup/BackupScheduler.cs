@@ -51,6 +51,7 @@ public sealed class BackupScheduler : IDisposable
 
     public void Start()
     {
+        _backupManager.DeletePartialBackups();
         // Check every 10 minutes whether the schedule changed or a backup
         // is due. This is intentionally coarse — backups are hours apart,
         // so 10-minute polling is negligible overhead while keeping the
@@ -76,7 +77,8 @@ public sealed class BackupScheduler : IDisposable
                 return; // disabled: 0 means off, and a negative value must not mean "every tick"
 
             // Check if enough time has passed since the last backup
-            var backups = _backupManager.ListBackups();
+            // A damaged file is no backup: it must not postpone the next one.
+            var backups = _backupManager.ListBackups().Where(b => b.Readable).ToList();
             if (backups.Count > 0)
             {
                 var newest = backups[0]; // already sorted newest-first
@@ -121,7 +123,7 @@ public sealed class BackupScheduler : IDisposable
 
             // Only scheduler-created archives are pruned; manual backups and
             // auto-pre-restore safety copies are left for the user to manage.
-            _backupManager.PruneScheduledBackups(retain);
+            _backupManager.PruneScheduledBackups(retain, flags);
         }
         catch (Exception ex)
         {

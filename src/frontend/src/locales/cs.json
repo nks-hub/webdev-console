@@ -243,6 +243,7 @@
       "noBackupsYet": "Zatím tu není žádná záloha. Nejdřív nějakou vytvořte."
     },
     "snapshots": {
+      "damaged": "Poškozený soubor",
       "count": "{n} záloha | {n} zálohy | {n} záloh",
       "loading": "Načítám…",
       "empty": "Žádné zálohy. Spusťte první zálohu přes záložku Přehled.",
@@ -268,7 +269,11 @@
     },
     "skipped": {
       "databases": "Některé databáze MySQL v záloze nejsou. Zkontrolujte, že MySQL běží.",
-      "docroots": "Soubory některých webů v záloze nejsou. Složka webu chybí nebo nejde přečíst."
+      "docroots": "Soubory některých webů v záloze nejsou. Složka webu chybí nebo nejde přečíst.",
+      "vhosts": "Některá nastavení webů v záloze nejsou, protože nejdou přečíst.",
+      "pluginConfigs": "Některá nastavení pluginů v záloze nejsou, protože nejdou přečíst.",
+      "ssl": "Některé certifikáty v záloze nejsou, protože nejdou přečíst.",
+      "other": "Nastavení WDC v záloze není, protože nejde přečíst."
     },
     "restore": {
       "noData": "Databáze MySQL ani soubory webů tato záloha neobsahuje, zůstanou beze změny.",
@@ -282,7 +287,8 @@
       "doneSites": "Soubory webů: {names}.",
       "skipped": {
         "databases": "Některé databáze se neobnovily. Zkontrolujte, že MySQL běží.",
-        "docroots": "Některé soubory webů se neobnovily."
+        "docroots": "Některé soubory webů se neobnovily.",
+        "other": "Některé položky se neobnovily."
       }
     },
     "schedule": {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
+using Dapper;
 using Moq;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Models;
@@ -17,6 +18,8 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 internal sealed class FakeMysql(IReadOnlyList<string>? databases, params string[] failing) : IMysqlBackupClient
 {
     public Dictionary<string, string> Imported { get; } = new();
+    public string[] FailingDumps { get; init; } = [];
+    public string[] FailingImports { get; init; } = [];
 
     public IReadOnlyList<string> ListDatabases() =>
         databases ?? throw new InvalidOperationException("Can't connect to MySQL server on '127.0.0.1:3306'");
@@ -24,12 +27,12 @@ internal sealed class FakeMysql(IReadOnlyList<string>? databases, params string[
     public void Dump(string database, Stream output)
     {
         output.Write(Encoding.UTF8.GetBytes($"CREATE DATABASE `{database}`;"));
-        if (failing.Contains(database)) throw new InvalidOperationException("Lost connection");
+        if (failing.Contains(database) || FailingDumps.Contains(database)) throw new InvalidOperationException("Lost connection");
     }
 
     public void Import(string database, Stream sql)
     {
-        if (failing.Contains(database)) throw new InvalidOperationException("Lost connection");
+        if (failing.Contains(database) || FailingImports.Contains(database)) throw new InvalidOperationException("Lost connection");
         using var reader = new StreamReader(sql);
         Imported[database] = reader.ReadToEnd();
     }
@@ -151,13 +154,134 @@ public class BackupRestoreTests : IDisposable
     public void A_failing_import_skips_that_database_only()
     {
         var archive = FullBackup(Bm(new FakeMysql(["shop", "blog"])));
-        var mysql = new FakeMysql(["shop", "blog"], "blog");
+        var mysql = new FakeMysql(["shop", "blog"]) { FailingImports = ["blog"] };
 
         var (_, _, items, skipped) = Bm(mysql).RestoreBackup(archive, new BackupRestoreOptions(Databases: true));
 
         Assert.Equal("blog: Lost connection", Assert.Single(skipped).Detail);
         Assert.True(mysql.Imported.ContainsKey("shop"));
         Assert.Single(items);
+    }
+
+    [Fact]
+    public void A_database_the_safety_backup_could_not_dump_is_not_overwritten()
+    {
+        var archive = FullBackup(Bm(new FakeMysql(["shop", "blog"])));
+        var mysql = new FakeMysql(["shop", "blog"]) { FailingDumps = ["shop"] };
+
+        var (_, _, items, skipped) = Bm(mysql).RestoreBackup(archive, new BackupRestoreOptions(Databases: true));
+
+        Assert.StartsWith("shop: left as it is", Assert.Single(skipped).Detail);
+        Assert.Equal("blog", Assert.Single(mysql.Imported).Key);
+        Assert.Single(items);
+    }
+
+    [Fact]
+    public void The_safety_backup_holds_the_folder_of_a_site_that_was_removed()
+    {
+        var archive = FullBackup(Bm());
+        File.WriteAllText(Path.Combine(_siteRoot, "index.php"), "still worked on");
+        var bm = new BackupManager(NullLogger<BackupManager>.Instance, _wdcDir, Sites(), new FakeMysql([]));
+
+        var (_, safety, _, skipped) = bm.RestoreBackup(archive, new BackupRestoreOptions(SiteFiles: true));
+
+        Assert.Empty(skipped);
+        using var zip = ZipFile.OpenRead(safety);
+        using var reader = new StreamReader(zip.GetEntry("docroots/shop.loc/index.php")!.Open());
+        Assert.Equal("still worked on", reader.ReadToEnd());
+    }
+
+    [Fact]
+    public void The_safety_backup_holds_both_folders_of_a_site_that_moved()
+    {
+        var archive = FullBackup(Bm());
+        var moved = Path.Combine(_tempRoot, "shop2");
+        Directory.CreateDirectory(moved);
+        File.WriteAllText(Path.Combine(moved, "index.php"), "new folder");
+        var bm = new BackupManager(NullLogger<BackupManager>.Instance, _wdcDir, Sites(("shop.loc", moved)), new FakeMysql([]));
+
+        var (_, safety, _, skipped) = bm.RestoreBackup(archive, new BackupRestoreOptions(SiteFiles: true));
+
+        Assert.Empty(skipped);
+        using var zip = ZipFile.OpenRead(safety);
+        Assert.NotNull(zip.GetEntry("docroots/shop.loc/index.php"));
+        Assert.NotNull(zip.GetEntry("docroots/shop.loc~2/index.php"));
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_read_is_reported_and_not_packed_empty()
+    {
+        var locked = Path.Combine(_siteRoot, "data.db");
+        File.WriteAllText(locked, "rows");
+        // An exclusive handle blocks readers on Windows only.
+        if (!OperatingSystem.IsWindows()) return;
+        using var hold = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var (path, _, _, _, skipped) = Bm().CreateBackup("locked.zip", BackupContentFlags.Docroots);
+
+        var skip = Assert.Single(skipped);
+        Assert.Equal(BackupContentFlags.Docroots, skip.Content);
+        Assert.Contains("data.db", skip.Detail);
+        using var zip = ZipFile.OpenRead(path);
+        Assert.Null(zip.GetEntry("docroots/shop.loc/data.db"));
+        Assert.NotNull(zip.GetEntry("docroots/shop.loc/index.php"));
+    }
+
+    [Fact]
+    public void A_backup_that_fails_leaves_no_file_behind()
+    {
+        var sites = new Mock<ISiteRegistry>();
+        sites.Setup(r => r.Sites).Throws(new IOException("disk gone"));
+        var bm = new BackupManager(NullLogger<BackupManager>.Instance, _wdcDir, sites.Object);
+
+        Assert.Throws<IOException>(() => bm.CreateBackup("broken.zip", BackupContentFlags.Docroots));
+
+        Assert.Empty(Directory.GetFiles(bm.BackupRoot));
+    }
+
+    [Fact]
+    public void Unfinished_archives_are_removed_at_start()
+    {
+        var bm = Bm();
+        File.WriteAllText(Path.Combine(bm.BackupRoot, ".partial-0123"), "half");
+        var good = FullBackup(bm);
+
+        bm.DeletePartialBackups();
+
+        Assert.Equal(good, Assert.Single(Directory.GetFiles(bm.BackupRoot)));
+    }
+
+    [Theory]
+    [InlineData(true, "false", "current")]
+    [InlineData(false, "true", "archived")]
+    public void Restore_for_an_ai_client_keeps_the_current_mcp_policy(bool keep, string capability, string grant)
+    {
+        void WriteState(string file, string value, string grantId)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=False");
+            db.Open();
+            db.Execute("""
+                CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, category TEXT, key TEXT, value TEXT);
+                CREATE TABLE IF NOT EXISTS mcp_session_grants (id TEXT PRIMARY KEY, kind_pattern TEXT);
+                DELETE FROM settings; DELETE FROM mcp_session_grants;
+                """);
+            db.Execute("INSERT INTO settings (category, key, value) VALUES ('mcp', 'capabilities.daemon_admin', @value), ('ui', 'theme', @grantId)", new { value, grantId });
+            db.Execute("INSERT INTO mcp_session_grants VALUES (@grantId, '*')", new { grantId });
+        }
+        var live = Path.Combine(_wdcDir, "data", "state.db");
+        WriteState(live, "true", "archived");
+        var bm = Bm();
+        var archive = bm.CreateBackup("policy.zip").Path;
+        WriteState(live, "false", "current");
+
+        bm.RestoreBackup(archive, new BackupRestoreOptions(KeepMcpPolicy: keep));
+
+        using var check = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={live};Pooling=False");
+        check.Open();
+        Assert.Equal(capability, check.QuerySingle<string>("SELECT value FROM settings WHERE category = 'mcp'"));
+        Assert.Equal(grant, check.QuerySingle<string>("SELECT id FROM mcp_session_grants"));
+        Assert.Equal("archived", check.QuerySingle<string>("SELECT value FROM settings WHERE category = 'ui'"));
     }
 
     /// <summary>Hand-built archive: a manifest recording <paramref name="root"/> for evil.loc, plus the given entries.</summary>

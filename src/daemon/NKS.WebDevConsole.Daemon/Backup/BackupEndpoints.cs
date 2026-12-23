@@ -39,7 +39,7 @@ internal static class BackupEndpoints
             catch { /* SSE is best-effort */ }
         }
 
-        // A backup_restore intent names no content, so an AI client could get
+        // A backup_restore intent names only the archive, so an AI client could get
         // "restore the configuration" approved and then ask for databases too.
         // Dumps and site files are restored from the WDC app only.
         IResult? McpDataRestoreForbidden(BackupRestoreOptions options) =>
@@ -81,6 +81,7 @@ internal static class BackupEndpoints
                 .Select(b => new
                 {
                     path = b.Path, size = b.Size, createdUtc = b.Created, contentFlags = b.ContentFlags.ToString(),
+                    readable = b.Readable,
                     databases = b.Databases,
                     sites = b.Sites.Select(s => new { domain = s.Key, folder = s.Value }).ToList(),
                 })
@@ -195,6 +196,7 @@ internal static class BackupEndpoints
                 // Read the request first: the MCP check below needs the options and
                 // must run before the intent is consumed, as on /api/backup/{id}/restore.
                 string? archivePath = null;
+                var archiveName = "";
                 IFormFile? upload = null;
                 var options = new BackupRestoreOptions();
                 if (ctx.Request.HasFormContentType)
@@ -202,9 +204,15 @@ internal static class BackupEndpoints
                     var form = await ctx.Request.ReadFormAsync();
                     upload = form.Files.FirstOrDefault();
                     if (upload is null) return Results.BadRequest(new { error = "No file uploaded" });
+                    // The operator approves a backup by name; nobody has seen what is in an uploaded one.
+                    if (McpCallerContext.IsMcpToken)
+                        return Results.Json(
+                            new { error = "mcp_forbidden", detail = "A backup file is uploaded in the WDC app; restore one from the backup folder instead" },
+                            statusCode: 403);
                     options = new BackupRestoreOptions(
                         string.Equals(form["databases"], "true", StringComparison.OrdinalIgnoreCase),
                         string.Equals(form["siteFiles"], "true", StringComparison.OrdinalIgnoreCase));
+                    archiveName = upload.FileName;
                 }
                 else
                 {
@@ -217,7 +225,8 @@ internal static class BackupEndpoints
                     if (!PathContainment.IsUnder(backupRoot, resolved))
                         return Results.BadRequest(new { error = "Path escapes backup root" });
                     archivePath = resolved;
-                    options = new BackupRestoreOptions(body!.Databases, body.SiteFiles);
+                    archiveName = Path.GetRelativePath(backupRoot, resolved);
+                    options = new BackupRestoreOptions(body!.Databases, body.SiteFiles, KeepMcpPolicy: McpCallerContext.IsMcpToken);
                 }
                 if (McpDataRestoreForbidden(options) is { } forbidden) return forbidden;
 
@@ -227,7 +236,7 @@ internal static class BackupEndpoints
                 if (!string.IsNullOrEmpty(brIntentToken) || McpCallerContext.IsMcpToken)
                 {
                     var brVerdict = await intentValidator.ValidateAndConsumeAsync(
-                        brIntentToken ?? "", "backup_restore", domain: "*backup*", host: "*backup*", allowUnconfirmed: false, ctx.RequestAborted);
+                        brIntentToken ?? "", "backup_restore", domain: archiveName, host: "*backup*", allowUnconfirmed: false, ctx.RequestAborted);
                     if (!brVerdict.Ok)
                         return Results.Json(
                             new { error = "intent_rejected", reason = brVerdict.Reason, detail = brVerdict.Detail },
@@ -268,13 +277,13 @@ internal static class BackupEndpoints
         {
             // Optional body { databases, siteFiles }: both off (and no body at
             // all) restores only the configuration, as before.
-            var options = new BackupRestoreOptions();
+            var options = new BackupRestoreOptions(KeepMcpPolicy: McpCallerContext.IsMcpToken);
             if (ctx.Request.ContentLength > 0 && ctx.Request.ContentType?.Contains("json") == true)
             {
                 try
                 {
                     var body = await ctx.Request.ReadFromJsonAsync<RestoreRequest>(caseInsensitiveJson);
-                    options = new BackupRestoreOptions(body?.Databases ?? false, body?.SiteFiles ?? false);
+                    options = options with { Databases = body?.Databases ?? false, SiteFiles = body?.SiteFiles ?? false };
                 }
                 catch (JsonException ex) { return Results.BadRequest(new { error = $"Invalid JSON body: {ex.Message}" }); }
             }
@@ -287,7 +296,7 @@ internal static class BackupEndpoints
             if (!string.IsNullOrEmpty(brIntentToken) || McpCallerContext.IsMcpToken)
             {
                 var brVerdict = await intentValidator.ValidateAndConsumeAsync(
-                    brIntentToken ?? "", "backup_restore", domain: "*backup*", host: "*backup*", allowUnconfirmed: false, ctx.RequestAborted);
+                    brIntentToken ?? "", "backup_restore", domain: id, host: "*backup*", allowUnconfirmed: false, ctx.RequestAborted);
                 if (!brVerdict.Ok)
                     return Results.Json(
                         new { error = "intent_rejected", reason = brVerdict.Reason, detail = brVerdict.Detail },
