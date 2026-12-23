@@ -65,6 +65,8 @@ let resizeObserver: ResizeObserver | null = null
 // leak and keep writing to a hidden or disposed terminal).
 let generation = 0
 let live = false
+// Number of the first line not received yet; undefined until the daemon tells.
+let position: number | undefined
 
 // xterm hard-wraps at the column edge, which splits words; wrap at spaces first.
 function wrapWords(text: string, cols: number): string {
@@ -133,6 +135,7 @@ async function start() {
   live = true
   const run = ++generation
   const id = props.serviceId
+  position = undefined
   notice.value = ''
   lines = []
   hasLines.value = false
@@ -149,6 +152,7 @@ async function start() {
     } else {
       const history = await resp.json() as string[]
       if (run !== generation) return
+      position = Number(resp.headers.get('X-Log-Position')) || undefined
       if (!Array.isArray(history) || history.length === 0) notice.value = t('logs.viewer.noLog')
       else history.forEach(append)
     }
@@ -160,7 +164,8 @@ async function start() {
   // The daemon only tails a service's log while a viewer renews its watch
   // lease (30 s), so a hidden viewer lets the lease lapse.
   const renew = () => {
-    void fetch(`${daemonBaseUrl()}/api/services/${encodeURIComponent(id)}/logs/watch`, {
+    const after = position === undefined ? '' : `?after=${position}`
+    void fetch(`${daemonBaseUrl()}/api/services/${encodeURIComponent(id)}/logs/watch${after}`, {
       method: 'POST',
       headers: authHeaders(),
     }).catch(() => { /* daemon restarting: the next renewal retries */ })
@@ -171,9 +176,15 @@ async function start() {
   // log events carry the text as `message`; older builds used `line`.
   closeEventSource = subscribeEventsMap({
     log: (raw) => {
-      const data = raw as { serviceId?: string; line?: string; message?: string }
+      const data = raw as { serviceId?: string; line?: string; message?: string; seq?: number }
       const text = data.line ?? data.message
-      if (data.serviceId !== id || !text) return
+      if (data.serviceId !== id || text === undefined) return
+      if (data.seq !== undefined) {
+        // Sent again for another viewer that is further behind.
+        if (position !== undefined && data.seq < position) return
+        position = data.seq + 1
+      }
+      if (!text) return
       notice.value = ''
       append(text)
     },

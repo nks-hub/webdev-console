@@ -31,6 +31,9 @@ internal static class ServiceConfigEndpoints
     // Serialises config/validate runs that swap a draft into a live Apache include.
     private static readonly SemaphoreSlim LiveDraftGate = new(1, 1);
 
+    /// <summary>Number of the first log line after those in the response.</summary>
+    internal const string LogPositionHeader = "X-Log-Position";
+
     public static void MapServiceConfigEndpoints(this WebApplication app, PluginLoader pluginLoader)
     {
         // Version validation (checks if a version string is available for a service)
@@ -80,13 +83,15 @@ internal static class ServiceConfigEndpoints
         // Service logs
         // An open log viewer renews this every ~15 s so ServiceLogTailer
         // streams that service's new lines (see ServiceLogTailer.Watch).
-        app.MapPost("/api/services/{id}/logs/watch", (string id, ServiceLogTailer tailer) =>
+        // `after` is the X-Log-Position of the viewer's history, so lines written
+        // since that read are streamed too.
+        app.MapPost("/api/services/{id}/logs/watch", (string id, long? after, ServiceLogTailer tailer) =>
         {
-            tailer.Watch(id);
+            tailer.Watch(id, after);
             return Results.NoContent();
         });
 
-        app.MapGet("/api/services/{id}/logs", async (string id, IServiceProvider sp, ServiceLogBuffer logBuffer, int? lines) =>
+        app.MapGet("/api/services/{id}/logs", async (string id, HttpContext ctx, IServiceProvider sp, ServiceLogBuffer logBuffer, int? lines) =>
         {
             var modules = sp.GetServices<IServiceModule>();
             var module = modules.FirstOrDefault(m => m.ServiceId.Equals(id, StringComparison.OrdinalIgnoreCase)
@@ -95,7 +100,8 @@ internal static class ServiceConfigEndpoints
             try
             {
                 var logs = await logBuffer.TailAsync(module, lines ?? 100, CancellationToken.None);
-                return Results.Ok(logs);
+                ctx.Response.Headers[LogPositionHeader] = logs.Position.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return Results.Ok(logs.Lines);
             }
             catch (Exception ex)
             {
@@ -176,7 +182,7 @@ internal static class ServiceConfigEndpoints
             }
         });
 
-        // Config validation — dispatches to Apache / PHP / MySQL / Redis based on serviceId.
+        // Config validation — dispatches to the service's own checker based on serviceId.
         // Frontend sends serviceId from the ServiceConfig.vue editor; legacy callers that
         // omit serviceId get Apache validation (backwards compat with the original endpoint).
         // Broadcasts SSE `validation` events (phase: started|passed|failed) so the UI
@@ -312,8 +318,23 @@ internal static class ServiceConfigEndpoints
                     var (isValid, output) = await ValidateDraftAsync(path => validator.ValidatePhpIni(phpPath, path));
                     return await Finish(isValid, output);
                 }
-                case "mysql":
                 case "mariadb":
+                {
+                    var mariadbdPath = bm.ListInstalled("mariadb").FirstOrDefault()?.Executable;
+                    if (string.IsNullOrEmpty(mariadbdPath) || !File.Exists(mariadbdPath))
+                        return await Finish(false, "mariadbd not found in managed binaries");
+                    var (isValid, output) = await ValidateDraftAsync(path => validator.ValidateMariaDbCnf(mariadbdPath, path));
+                    return await Finish(isValid, output);
+                }
+                case "caddy":
+                {
+                    var caddyPath = bm.ListInstalled("caddy").FirstOrDefault()?.Executable;
+                    if (string.IsNullOrEmpty(caddyPath) || !File.Exists(caddyPath))
+                        return await Finish(false, "caddy not found in managed binaries");
+                    var (isValid, output) = await ValidateDraftAsync(path => validator.ValidateCaddyfile(caddyPath, path));
+                    return await Finish(isValid, output);
+                }
+                case "mysql":
                 {
                     var mysqldPath = bm.ListInstalled("mysql").FirstOrDefault()?.Executable;
                     if (string.IsNullOrEmpty(mysqldPath) || !File.Exists(mysqldPath))
@@ -330,7 +351,7 @@ internal static class ServiceConfigEndpoints
                     return await Finish(isValid, output);
                 }
                 default:
-                    return await Finish(false, $"Unknown serviceId '{body.ServiceId}'. Use apache | php | mysql | redis.");
+                    return await Finish(false, $"Unknown serviceId '{body.ServiceId}'. Use apache | caddy | php | mysql | mariadb | redis.");
             }
         });
     }

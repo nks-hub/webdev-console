@@ -21,7 +21,6 @@ namespace NKS.WebDevConsole.Daemon.Services;
 /// </summary>
 public sealed class ServiceLogTailer : BackgroundService
 {
-    private const int WindowLines = 200;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WatchLease = TimeSpan.FromSeconds(30);
 
@@ -30,9 +29,13 @@ public sealed class ServiceLogTailer : BackgroundService
     private readonly WebSocketLogStreamer _streamer;
     private readonly ILogger<ServiceLogTailer> _logger;
     private readonly ServiceLogBuffer _buffer;
-    // Services read at least once since someone started listening.
-    private readonly HashSet<string> _synced = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, DateTime> _watchedUntil = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ViewerLease> _viewers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Open log viewers of one service and the first line one of them still misses.</summary>
+    private sealed record ViewerLease(DateTime Until, long? Position)
+    {
+        public bool IsOpen => Until > DateTime.UtcNow;
+    }
 
     public ServiceLogTailer(IServiceProvider sp, SseService sse, WebSocketLogStreamer streamer, ILogger<ServiceLogTailer> logger, ServiceLogBuffer? buffer = null)
     {
@@ -46,11 +49,18 @@ public sealed class ServiceLogTailer : BackgroundService
     /// <summary>
     /// A log viewer for <paramref name="serviceId"/> is open; it renews this
     /// while it stays open, and the lease lapses on its own when it closes.
+    /// <paramref name="after"/> is the position the viewer has read up to. Events
+    /// go to every viewer, so the one furthest behind decides what is sent and
+    /// the others skip the numbers they already have.
     /// </summary>
-    public void Watch(string serviceId) => _watchedUntil[serviceId] = DateTime.UtcNow + WatchLease;
-
-    private bool IsWatched(string serviceId) =>
-        _watchedUntil.TryGetValue(serviceId, out var until) && until > DateTime.UtcNow;
+    public void Watch(string serviceId, long? after = null)
+    {
+        var until = DateTime.UtcNow + WatchLease;
+        _viewers.AddOrUpdate(serviceId,
+            _ => new ViewerLease(until, after),
+            (_, open) => new ViewerLease(until, !open.IsOpen || open.Position is null ? after
+                : after is null ? open.Position : Math.Min(open.Position.Value, after.Value)));
+    }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -75,18 +85,11 @@ public sealed class ServiceLogTailer : BackgroundService
         foreach (var module in _sp.GetServices<IServiceModule>())
         {
             var id = module.ServiceId;
-            var sseListening = sseClients && IsWatched(id);
+            var lease = sseClients && _viewers.TryGetValue(id, out var open) && open.IsOpen ? open : null;
             var wsListening = _streamer.SubscriberCount(id) > 0;
-            if (!sseListening && !wsListening)
-            {
-                // Nobody watching: the next listener starts from a fresh read
-                // so it doesn't receive a burst of everything logged meanwhile.
-                _synced.Remove(id);
-                continue;
-            }
+            if (lease is null && !wsListening) continue;
 
-            IReadOnlyList<string> fresh;
-            try { fresh = await _buffer.PullAsync(module, WindowLines, ct); }
+            try { await _buffer.PullAsync(module, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
@@ -94,19 +97,15 @@ public sealed class ServiceLogTailer : BackgroundService
                 continue;
             }
 
-            if (_synced.Add(id))
-            {
-                // First look after (re)starting to listen: those lines are
-                // history, delivered by GET /api/services/{id}/logs and the WS handshake.
-                continue;
-            }
+            if (wsListening) _streamer.Deliver(id, position => _buffer.Since(id, position));
+            if (lease is null) continue;
 
-            foreach (var line in fresh)
-            {
-                if (wsListening) _streamer.Push(id, line);
-                if (sseListening)
-                    await _sse.BroadcastAsync("log", new { serviceId = id, level = "info", message = line });
-            }
+            var news = _buffer.Since(id, lease.Position);
+            var seq = news.Position - news.Lines.Count;
+            foreach (var line in news.Lines)
+                await _sse.BroadcastAsync("log", new { serviceId = id, level = "info", message = line, seq = seq++ });
+            // A viewer that renewed meanwhile may need older lines; its lease stays as it is.
+            _viewers.TryUpdate(id, lease with { Position = news.Position }, lease);
         }
     }
 

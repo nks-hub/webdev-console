@@ -44,3 +44,10 @@ internal sealed class RecordingWebSocket : WebSocket
         return Task.CompletedTask;
     }
 }
+
+internal static class WebSocketLogStreamerExtensions
+{
+    /// <summary>Delivers one line to every subscriber, whatever it has had before.</summary>
+    public static void DeliverLine(this NKS.WebDevConsole.Daemon.Services.WebSocketLogStreamer streamer, string serviceId, string line) =>
+        streamer.Deliver(serviceId, position => new NKS.WebDevConsole.Daemon.Services.LogSlice([line], (position ?? 0) + 1));
+}

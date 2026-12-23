@@ -6,7 +6,7 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 /// Tests for <see cref="WebSocketLogStreamer"/>. The StreamAsync loop requires
 /// a live WebSocket and is covered by integration tests elsewhere — these
 /// tests exercise the synchronous / deterministic surface:
-///   - Push with no subscribers is a safe no-op
+///   - Deliver with no subscribers is a safe no-op
 ///   - SubscriberCount returns 0 for unknown / never-seen service ids
 ///   - Service ids are matched case-insensitively (ToLowerInvariant keying)
 ///   - Dispose doesn't throw on fresh or empty instances
@@ -16,19 +16,19 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 public sealed class WebSocketLogStreamerTests
 {
     [Fact]
-    public void Push_WithNoSubscribers_DoesNotThrow()
+    public void Deliver_WithNoSubscribers_DoesNotThrow()
     {
         using var streamer = new WebSocketLogStreamer();
-        streamer.Push("apache", "line1");
-        streamer.Push("apache", "line2");
-        streamer.Push("mysql", "line3");
+        streamer.DeliverLine("apache", "line1");
+        streamer.DeliverLine("apache", "line2");
+        streamer.DeliverLine("mysql", "line3");
     }
 
     [Fact]
-    public void Push_EmptyServiceId_DoesNotThrow()
+    public void Deliver_EmptyServiceId_DoesNotThrow()
     {
         using var streamer = new WebSocketLogStreamer();
-        streamer.Push("", "orphaned line");
+        streamer.DeliverLine("", "orphaned line");
     }
 
     [Fact]
@@ -57,10 +57,10 @@ public sealed class WebSocketLogStreamerTests
     }
 
     [Fact]
-    public void Dispose_AfterPush_DoesNotThrow()
+    public void Dispose_AfterDeliver_DoesNotThrow()
     {
         var streamer = new WebSocketLogStreamer();
-        streamer.Push("apache", "line1");
+        streamer.DeliverLine("apache", "line1");
         streamer.Dispose();
     }
 
@@ -73,12 +73,12 @@ public sealed class WebSocketLogStreamerTests
     }
 
     [Fact]
-    public void Push_ManyLinesManyServices_NoExceptions()
+    public void Deliver_ManyLinesManyServices_NoExceptions()
     {
         using var streamer = new WebSocketLogStreamer();
         for (int i = 0; i < 1000; i++)
         {
-            streamer.Push($"svc{i % 10}", $"line {i}");
+            streamer.DeliverLine($"svc{i % 10}", $"line {i}");
         }
     }
 }

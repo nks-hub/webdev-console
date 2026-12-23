@@ -56,7 +56,7 @@ internal static class EventStreamEndpoints
 
             // Send recent log history first so the client doesn't start with an empty viewer
             var history = await ctx.RequestServices.GetRequiredService<ServiceLogBuffer>().TailAsync(module, 50, ctx.RequestAborted);
-            foreach (var line in history)
+            foreach (var line in history.Lines)
             {
                 var payload = System.Text.Json.JsonSerializer.Serialize(new { line, ts = DateTime.UtcNow });
                 var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
@@ -65,7 +65,7 @@ internal static class EventStreamEndpoints
             }
 
             // Stream new lines as they arrive
-            await streamer.StreamAsync(id, ws, ctx.RequestAborted);
+            await streamer.StreamAsync(id, ws, ctx.RequestAborted, history.Position);
         });
 
         // SSE endpoint

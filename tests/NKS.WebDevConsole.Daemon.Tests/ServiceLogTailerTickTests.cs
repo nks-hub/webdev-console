@@ -48,12 +48,15 @@ public sealed class ServiceLogTailerTickTests
         }
     }
 
-    private static (ServiceLogTailer Tailer, CapturingLogger Logger) Build(SseService sse, WebSocketLogStreamer streamer, params IServiceModule[] modules)
+    private static (ServiceLogTailer Tailer, CapturingLogger Logger) Build(SseService sse, WebSocketLogStreamer streamer, params IServiceModule[] modules) =>
+        Build(sse, streamer, new ServiceLogBuffer(), modules);
+
+    private static (ServiceLogTailer Tailer, CapturingLogger Logger) Build(SseService sse, WebSocketLogStreamer streamer, ServiceLogBuffer buffer, params IServiceModule[] modules)
     {
         var services = new ServiceCollection();
         foreach (var m in modules) services.AddSingleton(m);
         var logger = new CapturingLogger();
-        return (new ServiceLogTailer(services.BuildServiceProvider(), sse, streamer, logger), logger);
+        return (new ServiceLogTailer(services.BuildServiceProvider(), sse, streamer, logger, buffer), logger);
     }
 
     [Fact]
@@ -142,6 +145,84 @@ public sealed class ServiceLogTailerTickTests
         while (ws.Sent.IsEmpty && DateTime.UtcNow < deadline) await Task.Delay(10);
         Assert.Contains("\"c\"", Assert.Single(ws.Sent));
 
+        cts.Cancel();
+        await stream.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static (SseService Sse, Func<string[]> Messages) SseClient()
+    {
+        var response = new DefaultHttpContext().Response;
+        var body = new MemoryStream();
+        response.Body = body;
+        var sse = new SseService();
+        sse.AddClient(response);
+        return (sse, () => System.Text.Encoding.UTF8.GetString(body.ToArray())
+            .Split('\n')
+            .Where(l => l.StartsWith("data: ", StringComparison.Ordinal))
+            .Select(l => System.Text.Json.JsonDocument.Parse(l[6..]).RootElement.GetProperty("message").GetString()!)
+            .ToArray());
+    }
+
+    [Fact]
+    public async Task Tick_SendsLinesWrittenSinceTheViewerReadTheHistory()
+    {
+        var window = new List<string> { "a" };
+        var module = new FakeModule("apache") { Logs = () => window.ToList() };
+        var (sse, messages) = SseClient();
+        var buffer = new ServiceLogBuffer();
+        using var streamer = new WebSocketLogStreamer();
+        var (tailer, _) = Build(sse, streamer, buffer, module);
+
+        var history = await buffer.TailAsync(module, 100, CancellationToken.None);
+        window.Add("b");
+        await buffer.TailAsync(module, 100, CancellationToken.None); // the CLI reads the log meanwhile
+        tailer.Watch("apache", history.Position);
+        window.Add("c");
+        await tailer.TickAsync(CancellationToken.None);
+        await tailer.TickAsync(CancellationToken.None);
+
+        Assert.Equal(["b", "c"], messages());
+    }
+
+    [Fact]
+    public async Task Watch_ViewerFurthestBehindDecidesWhatIsSent()
+    {
+        var window = new List<string> { "a" };
+        var module = new FakeModule("apache") { Logs = () => window.ToList() };
+        var (sse, messages) = SseClient();
+        var buffer = new ServiceLogBuffer();
+        using var streamer = new WebSocketLogStreamer();
+        var (tailer, _) = Build(sse, streamer, buffer, module);
+
+        var early = await buffer.TailAsync(module, 100, CancellationToken.None);
+        window.Add("b");
+        var late = await buffer.TailAsync(module, 100, CancellationToken.None);
+        tailer.Watch("apache", early.Position);
+        tailer.Watch("apache", late.Position);
+        await tailer.TickAsync(CancellationToken.None);
+
+        Assert.Equal(["b"], messages());
+    }
+
+    [Fact]
+    public async Task Tick_WebSocketClientGetsLinesAfterItsHistory()
+    {
+        var window = new List<string> { "a" };
+        var module = new FakeModule("php") { Logs = () => window.ToList() };
+        var buffer = new ServiceLogBuffer();
+        using var streamer = new WebSocketLogStreamer();
+        using var cts = new CancellationTokenSource();
+        var history = await buffer.TailAsync(module, 50, CancellationToken.None);
+        window.Add("b");
+        var ws = new RecordingWebSocket();
+        var stream = streamer.StreamAsync("php", ws, cts.Token, history.Position);
+        var (tailer, _) = Build(new SseService(), streamer, buffer, module);
+
+        await tailer.TickAsync(CancellationToken.None);
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (ws.Sent.IsEmpty && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Contains("\"b\"", Assert.Single(ws.Sent));
         cts.Cancel();
         await stream.WaitAsync(TimeSpan.FromSeconds(10));
     }

@@ -75,7 +75,7 @@ public sealed class WebSocketLogStreamerSubscriptionTests
         Assert.Equal(total / 11, liveTasks.Count);
         Assert.Equal(liveTasks.Count, streamer.SubscriberCount("mysql"));
 
-        streamer.Push("mysql", "hello");
+        streamer.DeliverLine("mysql", "hello");
         await WaitUntilAsync(() => liveSockets.All(s => s.Sent.Count == 1));
         Assert.All(liveSockets, s => Assert.Contains("hello", s.Sent.Single()));
 
@@ -86,7 +86,7 @@ public sealed class WebSocketLogStreamerSubscriptionTests
     }
 
     [Fact]
-    public async Task Reconnect_AfterLastSubscriberLeft_ReceivesPushes()
+    public async Task Reconnect_AfterLastSubscriberLeft_ReceivesLines()
     {
         using var streamer = new WebSocketLogStreamer();
         using (var cts = new CancellationTokenSource())
@@ -99,7 +99,7 @@ public sealed class WebSocketLogStreamerSubscriptionTests
         using var cts2 = new CancellationTokenSource();
         var ws = new RecordingWebSocket();
         var second = streamer.StreamAsync("redis", ws, cts2.Token);
-        streamer.Push("redis", "after-reconnect");
+        streamer.DeliverLine("redis", "after-reconnect");
         await WaitUntilAsync(() => ws.Sent.Count == 1);
         Assert.Contains("after-reconnect", ws.Sent.Single());
 

@@ -10,14 +10,13 @@ namespace NKS.WebDevConsole.Daemon.Services;
 /// <summary>
 /// Manages WebSocket connections for real-time log streaming.
 /// Each connected client gets its own <see cref="Channel{String}"/> for
-/// fan-out — when a log line arrives via <see cref="Push"/>, it is
-/// written to every subscriber's channel independently so no client
-/// steals lines from another.
+/// fan-out: <see cref="Deliver"/> writes the lines each subscriber still
+/// misses into its own channel, so no client steals lines from another.
 /// </summary>
 public sealed class WebSocketLogStreamer : IDisposable
 {
     // Set semantics per service (the byte value is unused) so a subscriber
-    // is removed by identity. Push enumerates lock-free; adding a subscriber
+    // is removed by identity. Deliver enumerates lock-free; adding a subscriber
     // and removing one (plus dropping the service key once it is empty) go
     // through _membershipLock so a connect can never land in a set that a
     // concurrent disconnect is about to unlink from the dictionary.
@@ -25,17 +24,20 @@ public sealed class WebSocketLogStreamer : IDisposable
     private readonly object _membershipLock = new();
 
     /// <summary>
-    /// Push a log line for a service. All connected WebSocket clients
-    /// subscribed to this service ID receive the line immediately.
+    /// Sends every WebSocket client of a service the lines it has not had yet.
+    /// <paramref name="since"/> returns the lines from a position on, or none
+    /// and the current end of the log when the client has no position.
     /// </summary>
-    public void Push(string serviceId, string line)
+    public void Deliver(string serviceId, Func<long?, LogSlice> since)
     {
         var key = serviceId.ToLowerInvariant();
         if (!_subscribers.TryGetValue(key, out var set)) return;
 
         foreach (var (sub, _) in set)
         {
-            sub.Channel.Writer.TryWrite(line);
+            var news = since(sub.Position);
+            foreach (var line in news.Lines) sub.Channel.Writer.TryWrite(line);
+            sub.Position = news.Position;
         }
     }
 
@@ -43,11 +45,12 @@ public sealed class WebSocketLogStreamer : IDisposable
     /// Register a WebSocket client for log streaming on a service.
     /// Blocks until the socket closes or the token is cancelled.
     /// Each client gets its own channel for independent fan-out.
+    /// <paramref name="after"/> is the log position the client already has.
     /// </summary>
-    public async Task StreamAsync(string serviceId, WebSocket socket, CancellationToken ct)
+    public async Task StreamAsync(string serviceId, WebSocket socket, CancellationToken ct, long? after = null)
     {
         var key = serviceId.ToLowerInvariant();
-        var sub = new SubscriberChannel(socket);
+        var sub = new SubscriberChannel(socket) { Position = after };
 
         Subscribe(key, sub);
 
@@ -141,6 +144,8 @@ public sealed class WebSocketLogStreamer : IDisposable
     private sealed class SubscriberChannel
     {
         public WebSocket Socket { get; }
+        /// <summary>First line the client has not had. Written only by the tailer once subscribed.</summary>
+        public long? Position { get; set; }
         public Channel<string> Channel { get; } = System.Threading.Channels.Channel.CreateBounded<string>(
             new BoundedChannelOptions(2000) { FullMode = BoundedChannelFullMode.DropOldest });
 

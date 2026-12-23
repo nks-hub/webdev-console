@@ -74,4 +74,24 @@ public sealed class ServiceConfigManagerTests : IDisposable
 
         Assert.Equal("ServerName alias.loc", await File.ReadAllTextAsync(path));
     }
+
+    [Theory]
+    [InlineData("php", "binaries/php/8.3.6/bin/php.ini")]
+    [InlineData("php", "data/php/8.3/php.ini")]
+    [InlineData("php", "data/php/8.3/php-cli.ini")]
+    [InlineData("mariadb", "data/mariadb/my.ini")]
+    [InlineData("caddy", "caddy/Caddyfile")]
+    public async Task EveryOfferedFile_CanBeSaved(string service, string relativePath)
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "binaries", service));
+        var path = Path.GetFullPath(Path.Combine(_tempDir, relativePath));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, "old");
+
+        var file = Assert.Single(await _manager.GetFilesAsync(service));
+        await _manager.SaveAsync(service, file.Path, "new");
+
+        Assert.Equal(path, file.Path);
+        Assert.Equal("new", await File.ReadAllTextAsync(path));
+    }
 }

@@ -38,12 +38,12 @@ public class ServiceLogBufferTests
         var module = Draining("mailpit", queue);
         var buffer = new ServiceLogBuffer();
 
-        Assert.Equal(["a", "b"], await buffer.TailAsync(module, 100, CancellationToken.None));
-        Assert.Equal(["a", "b"], await buffer.TailAsync(module, 100, CancellationToken.None));
+        Assert.Equal(["a", "b"], (await buffer.TailAsync(module, 100, CancellationToken.None)).Lines);
+        Assert.Equal(["a", "b"], (await buffer.TailAsync(module, 100, CancellationToken.None)).Lines);
 
         queue.Enqueue("c");
-        Assert.Equal(["a", "b", "c"], await buffer.TailAsync(module, 100, CancellationToken.None));
-        Assert.Equal(["b", "c"], await buffer.TailAsync(module, 2, CancellationToken.None));
+        Assert.Equal(["a", "b", "c"], (await buffer.TailAsync(module, 100, CancellationToken.None)).Lines);
+        Assert.Equal(["b", "c"], (await buffer.TailAsync(module, 2, CancellationToken.None)).Lines);
     }
 
     [Fact]
@@ -53,9 +53,39 @@ public class ServiceLogBufferTests
         var module = new FakeModule("apache", max => window.TakeLast(max).ToList());
         var buffer = new ServiceLogBuffer();
 
-        Assert.Equal(["a", "b"], await buffer.PullAsync(module, 200, CancellationToken.None));
+        await buffer.PullAsync(module, CancellationToken.None);
         window.Add("c");
-        Assert.Equal(["c"], await buffer.PullAsync(module, 200, CancellationToken.None));
-        Assert.Equal(["a", "b", "c"], await buffer.TailAsync(module, 100, CancellationToken.None));
+        await buffer.PullAsync(module, CancellationToken.None);
+        Assert.Equal(["a", "b", "c"], (await buffer.TailAsync(module, 100, CancellationToken.None)).Lines);
+    }
+
+    [Fact]
+    public async Task LongReadAfterAShortOne_KeepsTheOrderAndRepeatsNothing()
+    {
+        var window = Enumerable.Range(1, 500).Select(i => $"line {i}").ToList();
+        var module = new FakeModule("apache", max => window.TakeLast(max).ToList());
+        var buffer = new ServiceLogBuffer();
+
+        Assert.Equal(window.TakeLast(100), (await buffer.TailAsync(module, 100, CancellationToken.None)).Lines);
+        Assert.Equal(window, (await buffer.TailAsync(module, 1000, CancellationToken.None)).Lines);
+    }
+
+    [Fact]
+    public async Task Since_ContinuesWhereTheReaderStopped()
+    {
+        var queue = new Queue<string>(["a", "b"]);
+        var module = Draining("redis", queue);
+        var buffer = new ServiceLogBuffer();
+        var first = await buffer.TailAsync(module, 100, CancellationToken.None);
+
+        queue.Enqueue("c");
+        await buffer.TailAsync(module, 1, CancellationToken.None); // another reader takes "c" out of the plugin
+
+        var news = buffer.Since("redis", first.Position);
+        Assert.Equal(["c"], news.Lines);
+        Assert.Empty(buffer.Since("redis", news.Position).Lines);
+        // A position from an earlier daemon run, or none, starts at the end.
+        Assert.Empty(buffer.Since("redis", 5).Lines);
+        Assert.Equal(news.Position, buffer.Since("redis", null).Position);
     }
 }

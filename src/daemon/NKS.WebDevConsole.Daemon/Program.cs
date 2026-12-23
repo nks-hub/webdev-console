@@ -63,7 +63,8 @@ builder.Services.AddCors(options =>
         policy
             .SetIsOriginAllowed(DaemonCors.IsAllowedOrigin)
             .AllowAnyMethod()
-            .AllowAnyHeader());
+            .AllowAnyHeader()
+            .WithExposedHeaders(ServiceConfigEndpoints.LogPositionHeader));
 });
 
 // DNS-rebinding defence: answer only Host localhost / 127.0.0.1 / [::1].
@@ -1280,8 +1281,11 @@ else
 {
     reapplySitesAsync = async () =>
     {
-        foreach (var siteToApply in startupSitesSnapshot)
+        foreach (var domain in startupSitesSnapshot.Select(s => s.Domain))
         {
+            // Service start can take a minute before this runs; the site may have
+            // been edited or deleted meanwhile.
+            if (siteManager.Get(domain) is not { } siteToApply) continue;
             try
             {
                 Console.WriteLine($"[startup-bg] re-applying site {siteToApply.Domain}...");
