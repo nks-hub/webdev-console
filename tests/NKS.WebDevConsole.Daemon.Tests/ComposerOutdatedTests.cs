@@ -159,10 +159,27 @@ public sealed class ComposerOutdatedTests : IDisposable
     public async Task ComposerCouldNotStart_RecognisesWhatCliWrapThrowsForAMissingExecutable()
     {
         // The plugin runs Composer through CliWrap; this is the live failure on a machine without Composer.
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() =>
-            CliWrap.Buffered.BufferedCommandExtensions.ExecuteBufferedAsync(
-                CliWrap.Cli.Wrap("composer-that-does-not-exist.bat").WithWorkingDirectory(_dir)));
+        const string missing = "composer-that-does-not-exist.bat";
 
-        Assert.True(ComposerEndpoints.ComposerCouldNotStart(ex, new FakeInvoker("composer.bat")), ex.ToString());
+        var ex = await RunThroughCliWrap(missing);
+
+        Assert.True(ComposerEndpoints.ComposerCouldNotStart(ex, new FakeInvoker(missing)), ex.ToString());
     }
+
+    [Fact]
+    public async Task ComposerCouldNotStart_WhenAnExistingShimFails_IsFalse()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var shim = Path.Combine(_dir, "composer.bat");
+        File.WriteAllText(shim, "@exit /b 1");
+
+        var ex = await RunThroughCliWrap(shim);
+
+        Assert.False(ComposerEndpoints.ComposerCouldNotStart(ex, new FakeInvoker(shim)), ex.ToString());
+    }
+
+    private Task<Exception> RunThroughCliWrap(string executable) =>
+        Assert.ThrowsAnyAsync<Exception>(() =>
+            CliWrap.Buffered.BufferedCommandExtensions.ExecuteBufferedAsync(
+                CliWrap.Cli.Wrap(executable).WithWorkingDirectory(_dir)));
 }
