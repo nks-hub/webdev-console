@@ -112,6 +112,14 @@ internal static class PluginEndpoints
         return i > 0 ? (tag[..i], tag[(i + 2)..]) : (null, tag);
     }
 
+    /// <summary>The archive the marketplace offers for a plugin, or null when there is none with a hash.</summary>
+    private static async Task<MarketplaceEntry?> FindCatalogDownloadAsync(PluginCatalogClient catalog, string id, CancellationToken ct)
+    {
+        if (DateTime.UtcNow - catalog.LastFetch > TimeSpan.FromHours(1)) await catalog.RefreshAsync(ct);
+        return CatalogMarketplace(catalog.Cached, new Dictionary<string, (string, string)>())
+            .FirstOrDefault(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && e.DownloadUrl is not null);
+    }
+
     public static void MapPluginEndpoints(this WebApplication app, PluginLoader pluginLoader, string pluginDir)
     {
         app.MapGet("/api/plugins", (IServiceProvider sp, PluginState pluginState) =>
@@ -621,6 +629,8 @@ internal static class PluginEndpoints
         app.MapPost("/api/plugins/install", async (
             HttpContext ctx,
             IHttpClientFactory httpFactory,
+            PluginCatalogClient pluginCatalog,
+            PluginState pluginState,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
             CancellationToken ct) =>
         {
@@ -637,10 +647,31 @@ internal static class PluginEndpoints
             var pluginId = body?.GetValueOrDefault("id") ?? "";
             var expectedSha256 = (body?.GetValueOrDefault("sha256") ?? "").Trim();
 
-            if (string.IsNullOrWhiteSpace(downloadUrl))
-                return Results.BadRequest(new { error = "downloadUrl required" });
             if (string.IsNullOrWhiteSpace(pluginId))
                 return Results.BadRequest(new { error = "id required" });
+
+            // The running daemon holds the DLL, so replacing it would stop half way.
+            if (pluginLoader.Plugins.Any(p => p.Instance.Id.Equals(pluginId, StringComparison.OrdinalIgnoreCase)
+                                              && PluginFolders.IsInstalledCopy(p.Assembly.Location, pluginId)))
+                return Results.Conflict(new { error = "plugin-is-loaded", detail = $"Uninstall '{pluginId}' and restart the daemon before installing it again." });
+
+            // The user approves an MCP install by plugin id only, so the archive has
+            // to be the one the catalog lists under that id.
+            if (NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken)
+            {
+                var listed = await FindCatalogDownloadAsync(pluginCatalog, pluginId, ct);
+                if (listed is null)
+                    return Results.NotFound(new { error = "not_in_catalog", detail = $"The plugin catalog has no download for '{pluginId}'." });
+                if ((downloadUrl.Length > 0 && !string.Equals(downloadUrl, listed.DownloadUrl, StringComparison.Ordinal))
+                    || (expectedSha256.Length > 0 && !string.Equals(expectedSha256, listed.Sha256, StringComparison.OrdinalIgnoreCase)))
+                    return Results.Json(
+                        new { error = "not_from_catalog", detail = $"downloadUrl and sha256 must match the catalog entry of '{pluginId}'; leave them out to use it." },
+                        statusCode: 403);
+                downloadUrl = listed.DownloadUrl!;
+                expectedSha256 = listed.Sha256!;
+            }
+            if (string.IsNullOrWhiteSpace(downloadUrl))
+                return Results.BadRequest(new { error = "downloadUrl required" });
 
             var piIntentToken = ctx.Request.Headers["X-Intent-Token"].FirstOrDefault();
             if (!string.IsNullOrEmpty(piIntentToken) || NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken)
@@ -730,17 +761,15 @@ internal static class PluginEndpoints
                     }
                 }
 
-                // Sanity check: at least one .dll matching the plugin id
-                var dllExists = Directory.EnumerateFiles(stagingDir, $"*{pluginId}*.dll", SearchOption.AllDirectories).Any()
-                             || Directory.EnumerateFiles(stagingDir, "*.dll", SearchOption.AllDirectories).Any();
-                if (!dllExists)
+                if (PluginFolders.PrepareInstalled(stagingDir, pluginId) is { } problem)
                 {
                     Directory.Delete(stagingDir, recursive: true);
-                    return Results.BadRequest(new { error = "Archive contains no DLL" });
+                    return Results.BadRequest(new { error = problem });
                 }
 
                 if (Directory.Exists(targetDir)) Directory.Delete(targetDir, recursive: true);
                 Directory.Move(stagingDir, targetDir);
+                pluginState.ClearUninstalled(pluginId);
 
                 return Results.Ok(new
                 {
@@ -827,173 +856,48 @@ internal static class PluginEndpoints
                 return Results.BadRequest(new { error = "has-dependents", id, dependents });
             }
 
-            // F91.7: collect all files belonging to this plugin. Two layouts are
-            // supported side-by-side:
-            //   A) per-plugin subfolder (what /install writes):
-            //        {pluginDir}/{id}/*
-            //   B) flat build output (what the solution emits + user typically ships):
-            //        {pluginDir}/{AssemblyName}.dll + .pdb + .deps.json + .runtimeconfig.json
-            // Layout B is detected via the already-loaded Assembly.Location, which
-            // is the authoritative source of where the DLL came from, and we
-            // gather its sibling artifacts by stripping extensions.
-            var targetsToDelete = new List<string>();
-            string? targetDesc = null;
-            try
-            {
-                var pluginsRoot = Path.GetFullPath(pluginDir);
-
-                // A) dedicated folder
-                var candidateDir = Path.GetFullPath(Path.Combine(pluginsRoot, id));
-                if (NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(pluginsRoot, candidateDir)
-                    && Directory.Exists(candidateDir))
-                {
-                    targetsToDelete.AddRange(Directory.EnumerateFiles(candidateDir, "*", SearchOption.AllDirectories));
-                    targetDesc = candidateDir;
-                }
-
-                // A.bis) plugin.json-based folder lookup
-                if (targetsToDelete.Count == 0)
-                {
-                    foreach (var dir in Directory.EnumerateDirectories(pluginsRoot))
-                    {
-                        var manifest = Path.Combine(dir, "plugin.json");
-                        if (!File.Exists(manifest)) continue;
-                        try
-                        {
-                            var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifest));
-                            if (doc.RootElement.TryGetProperty("id", out var idProp)
-                                && string.Equals(idProp.GetString(), id, StringComparison.OrdinalIgnoreCase))
-                            {
-                                targetsToDelete.AddRange(Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories));
-                                targetDesc = dir;
-                                break;
-                            }
-                        }
-                        catch { /* malformed manifest — skip */ }
-                    }
-                }
-
-                // B) flat layout — use the loaded assembly's location to find DLL
-                // + siblings (pdb, deps.json, runtimeconfig.json, xml doc). Guard
-                // against symlinks / location outside pluginsRoot so we never delete
-                // unrelated files sitting somewhere else on disk.
-                if (targetsToDelete.Count == 0)
-                {
-                    try
-                    {
-                        var asmPath = plugin.Assembly.Location;
-                        if (!string.IsNullOrEmpty(asmPath) && File.Exists(asmPath))
-                        {
-                            var asmFull = Path.GetFullPath(asmPath);
-                            if (NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(pluginsRoot, asmFull))
-                            {
-                                var baseName = Path.GetFileNameWithoutExtension(asmPath);
-                                var dir = Path.GetDirectoryName(asmFull)!;
-                                foreach (var f in Directory.EnumerateFiles(dir, baseName + ".*"))
-                                    targetsToDelete.Add(f);
-                                targetDesc = asmFull;
-                            }
-                        }
-                    }
-                    catch { /* some assemblies lack Location (in-memory loads) */ }
-                }
-            }
-            catch (Exception ex)
-            {
-                return Results.Problem($"Uninstall lookup failed: {ex.Message}");
-            }
-
-            if (targetsToDelete.Count == 0)
-            {
-                return Results.Ok(new
-                {
-                    uninstalled = false,
-                    id,
-                    restartRequired = true,
-                    message = "Plugin files not found on disk; DLL stays loaded until daemon restart.",
-                });
-            }
-
+            // Only a marketplace copy is deleted. Files that came with the app stay,
+            // so the plugin can be restored; the list keeps it from loading.
             int deleted = 0, locked = 0;
-            foreach (var file in targetsToDelete)
+            var installedDir = PluginFolders.InstalledDir(pluginDir, id);
+            if (PathContainment.IsUnder(Path.GetFullPath(pluginDir), installedDir) && Directory.Exists(installedDir))
             {
-                try { File.Delete(file); deleted++; }
-                catch { locked++; }
-            }
-            // Try removing an empty folder if we were operating on layout A
-            if (targetDesc is not null && Directory.Exists(targetDesc))
-            {
-                try { Directory.Delete(targetDesc, recursive: true); } catch { /* leftover locked files */ }
+                foreach (var file in Directory.EnumerateFiles(installedDir, "*", SearchOption.AllDirectories).ToList())
+                {
+                    // plugin.json goes last: without it the loader would not see the
+                    // folder and never delete the DLLs this process still holds.
+                    if (Path.GetFileName(file).Equals("plugin.json", StringComparison.OrdinalIgnoreCase)) continue;
+                    try { File.Delete(file); deleted++; }
+                    catch { locked++; }
+                }
+                if (locked == 0)
+                {
+                    try { Directory.Delete(installedDir, recursive: true); } catch { /* deleted on the next start */ }
+                }
             }
 
-            // F91.9: record the uninstall on disk so the next daemon boot skips
-            // loading this plugin AND purges any leftover locked files that we
-            // couldn't delete here. Without this the plugin gets reloaded on
-            // restart because the DLL survived on disk, and it reappears in the
-            // UI as if nothing happened.
             pluginState.MarkUninstalled(id);
 
             return Results.Ok(new
             {
                 uninstalled = true,
                 id,
-                path = targetDesc,
                 deletedFiles = deleted,
                 lockedFiles = locked,
-                restartRequired = locked > 0 || plugin.Assembly.Location is { Length: > 0 },
-                message = locked == 0
-                    ? $"Plugin files removed ({deleted} file(s))."
-                    : $"Removed {deleted} file(s); {locked} were locked by the running daemon — restart to fully unload.",
+                restartRequired = true,
+                message = "Plugin uninstalled. It stays loaded until the daemon restarts.",
             });
         });
 
-        // F91.12: restore a previously uninstalled built-in plugin. Removes the
-        // id from the uninstall blacklist so the next daemon boot loads it —
-        // but only IF the DLL is still on disk. For built-in plugins that were
-        // purged (locked DLL deleted on restart), the user has to rebuild the
-        // solution first (dev) or reinstall from catalog (prod). We detect the
-        // situation and tell the UI instead of silently failing.
-        app.MapPost("/api/plugins/restore/{id}", (string id, PluginState pluginState) =>
+        // F91.12: restore a previously uninstalled plugin whose files are still on
+        // disk. Without them the plugin stays on the uninstalled list and the
+        // caller has to install it again.
+        app.MapPost("/api/plugins/restore/{id}", (string id, PluginState pluginState, IHostApplicationLifetime lifetime) =>
         {
             if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"^[a-zA-Z0-9._\-]{1,128}$"))
                 return Results.BadRequest(new { error = "Invalid plugin id" });
 
-            // Check whether any DLL still matches the plugin id (either via
-            // plugin.json in a subfolder or NKS.WebDevConsole.Plugin.*.dll flat).
-            bool dllPresent = false;
-            try
-            {
-                var pluginsRoot = Path.GetFullPath(pluginDir);
-                if (Directory.Exists(pluginsRoot))
-                {
-                    // Subfolder layout
-                    var idDir = Path.Combine(pluginsRoot, id);
-                    if (Directory.Exists(idDir) &&
-                        Directory.EnumerateFiles(idDir, "*.dll", SearchOption.AllDirectories).Any())
-                    {
-                        dllPresent = true;
-                    }
-                    // Flat layout — match by assembly name suffix (e.g. NKS.WebDevConsole.Plugin.Caddy.dll)
-                    if (!dllPresent)
-                    {
-                        var shortName = id.Split('.').LastOrDefault() ?? id;
-                        foreach (var dll in Directory.EnumerateFiles(pluginsRoot, "NKS.WebDevConsole.Plugin.*.dll"))
-                        {
-                            if (Path.GetFileNameWithoutExtension(dll).EndsWith("." + shortName,
-                                    StringComparison.OrdinalIgnoreCase))
-                            {
-                                dllPresent = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            catch { /* any IO glitch — fall through to "needs rebuild" branch */ }
-
-            pluginState.ClearUninstalled(id);
-
-            if (!dllPresent)
+            if (!PluginFolders.Exists(pluginDir, id))
             {
                 return Results.Ok(new
                 {
@@ -1001,31 +905,19 @@ internal static class PluginEndpoints
                     id,
                     restartRequired = false,
                     rebuildRequired = true,
-                    message = "Plugin DLL není na disku. V dev módu spusť `dotnet build`, "
-                            + "pak klikni Obnovit znovu. V produkci stáhni plugin z katalogu.",
+                    message = "Plugin files are not on disk. Install the plugin from the catalog, or reinstall WDC.",
                 });
             }
 
-            // Fire restart so the loader re-scans with the cleared blacklist.
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(300);
-                try
-                {
-                    var pf = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
-                    if (File.Exists(pf)) File.Delete(pf);
-                }
-                catch { }
-                Environment.Exit(99);
-            });
-
+            pluginState.ClearUninstalled(id);
+            DaemonExit.Schedule(lifetime, DaemonExit.Restart);
             return Results.Ok(new
             {
                 restored = true,
                 id,
                 restartRequired = true,
                 rebuildRequired = false,
-                message = "Plugin obnoven. Restartuji daemon…",
+                message = "Plugin restored. The daemon is restarting.",
             });
         });
 

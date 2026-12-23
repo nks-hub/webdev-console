@@ -258,7 +258,7 @@ import { backupContentKeys, backupContentLabel as contentLabel } from '../../uti
 import { Loading } from '@element-plus/icons-vue'
 import {
   daemonBaseUrl, daemonAuthHeaders, downloadBackup as downloadBackupFile,
-  fetchSettings, fetchSystem, saveSettings, restartDaemon, subscribeEventsMap,
+  fetchSettings, fetchSystem, saveSettings, restartDaemon, waitForDaemon, daemonToken, subscribeEventsMap,
 } from '../../api/daemon'
 import SettingsCard from '../settings/shared/SettingsCard.vue'
 import SettingsShell, { type SettingsSection } from '../settings/SettingsShell.vue'
@@ -556,8 +556,9 @@ async function confirmRestore() {
   // The restore replaced state.db and the site files under a running
   // daemon, which still holds the old sites and settings in memory.
   // Restart it and reload the window, the same way the settings reset does.
+  const tokenBefore = daemonToken()
   try { await restartDaemon() } catch { /* the daemon exits mid-response */ }
-  await new Promise(resolve => setTimeout(resolve, 3500))
+  await waitForDaemon(undefined, tokenBefore)
   if (window.electronAPI?.restartRenderer) await window.electronAPI.restartRenderer()
   else window.location.reload()
 }

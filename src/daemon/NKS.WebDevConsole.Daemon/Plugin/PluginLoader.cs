@@ -142,27 +142,20 @@ public partial class PluginLoader
     }
 
     /// <summary>
-    /// F91.9: delete a plugin's DLL + its sibling artifacts (pdb, deps.json,
-    /// runtimeconfig.json, xml doc). Best-effort — any still-locked file is
-    /// skipped and logged. Called at load time for blacklisted plugins so
-    /// the DLL doesn't linger across reboots.
+    /// Deletes the marketplace copy of an uninstalled plugin; its DLL was locked
+    /// while the previous daemon ran. Files that came with the app stay on disk,
+    /// otherwise the plugin could not be restored.
     /// </summary>
-    private void TryPurgePluginFiles(string dllPath)
+    private void TryPurgeInstalledCopy(string dllPath, string pluginId)
     {
+        if (!PluginFolders.IsInstalledCopy(dllPath, pluginId)) return;
         try
         {
-            var dir = Path.GetDirectoryName(dllPath);
-            var baseName = Path.GetFileNameWithoutExtension(dllPath);
-            if (dir is null || string.IsNullOrEmpty(baseName)) return;
-            foreach (var f in Directory.EnumerateFiles(dir, baseName + ".*"))
-            {
-                try { File.Delete(f); }
-                catch (Exception ex) { _logger.LogDebug("Could not delete {File}: {Msg}", f, ex.Message); }
-            }
+            Directory.Delete(Path.GetDirectoryName(Path.GetFullPath(dllPath))!, recursive: true);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Purge failed for {Dll}", dllPath);
+            _logger.LogWarning(ex, "Could not delete the files of uninstalled plugin {Id}", pluginId);
         }
     }
 
@@ -203,25 +196,33 @@ public partial class PluginLoader
 
         var pluginDlls = EnumeratePluginCandidates(pluginsDirectory);
 
+        foreach (var sub in Directory.GetDirectories(pluginsDirectory))
+        {
+            if (!sub.EndsWith(".staging", StringComparison.OrdinalIgnoreCase)
+                && !File.Exists(Path.Combine(sub, "plugin.json"))
+                && Directory.EnumerateFiles(sub, "NKS.WebDevConsole.Plugin.*.dll").Any())
+                _logger.LogWarning("Plugin folder {Dir} has no plugin.json — skipping", sub);
+        }
+
         _logger.LogInformation("Scanning {Dir} — found {Count} plugin candidates", pluginsDirectory, pluginDlls.Count);
 
         foreach (var dllPath in pluginDlls)
         {
+            // Deleted with the rest of an uninstalled plugin's folder.
+            if (!File.Exists(dllPath)) continue;
             var pluginName = Path.GetFileNameWithoutExtension(dllPath);
             _logger.LogDebug("Loading {Plugin}...", pluginName);
 
-            // F91.9: peek at plugin.json BEFORE touching the DLL. If the
-            // declared id is on the uninstalled blacklist, skip the load
-            // entirely and purge lingering files (File.Delete succeeds now
-            // that no ALC holds them).
+            // Peek at plugin.json before touching the DLL: once loaded, it could
+            // not be deleted. The id stays on the list until the user restores
+            // or installs the plugin again.
             var preManifest = TryLoadManifest(Path.GetDirectoryName(dllPath)!, pluginName);
             var preId = preManifest?.Id;
             if (pluginState is not null && !string.IsNullOrWhiteSpace(preId)
                 && pluginState.IsUninstalled(preId))
             {
-                _logger.LogInformation("Plugin {Id} is uninstalled — skipping load and purging files", preId);
-                TryPurgePluginFiles(dllPath);
-                pluginState.ClearUninstalled(preId);
+                _logger.LogInformation("Plugin {Id} is uninstalled — skipping load", preId);
+                TryPurgeInstalledCopy(dllPath, preId);
                 continue;
             }
 
@@ -265,8 +266,6 @@ public partial class PluginLoader
                         if (pluginState is not null && pluginState.IsUninstalled(plugin.Id))
                         {
                             _logger.LogInformation("Plugin {Id} is uninstalled (discovered via code) — skipping", plugin.Id);
-                            // We can't purge right now because the DLL is loaded in `context`.
-                            // Leave the id in the blacklist so the next boot cleans it up.
                             continue;
                         }
                         if (_plugins.Any(p => string.Equals(p.Instance.Id, plugin.Id, StringComparison.OrdinalIgnoreCase)))

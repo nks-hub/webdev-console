@@ -120,16 +120,15 @@ export function registerPluginsTools(server: McpServer, opts: RegisterOptions): 
     {
       title: 'Install plugin from marketplace',
       description:
-        'Download and install a plugin from a marketplace entry. Requires id + downloadUrl ' +
-        'from the marketplace catalog. The daemon will need a restart after install for the ' +
-        'plugin to be active.\n\n' +
+        'Download and install the plugin version listed in the marketplace catalog. The daemon ' +
+        'takes the archive and its hash from the catalog and refuses any other. It needs a ' +
+        'restart after the install for the plugin to be active.\n\n' +
         `${PLUGIN_INSTALL} Each install needs the user's approval: ` +
         'wdc_request_confirmation(operation: "plugin_install", target: id).\n\n' +
-        'Args:\n  id: Plugin id.\n  downloadUrl: http(s) URL.\n' +
-        '  sha256: SHA-256 of the archive from the same catalog entry (required for non-local URLs).',
+        'Args:\n  id: Plugin id.\n  downloadUrl, sha256: Optional; when given they must match the catalog entry.',
       inputSchema: {
         id: PluginIdSchema,
-        downloadUrl: PluginDownloadUrlSchema,
+        downloadUrl: PluginDownloadUrlSchema.optional(),
         sha256: z
           .string()
           .regex(/^[0-9a-fA-F]{64}$/, 'sha256 must be 64 hex characters')
@@ -148,7 +147,7 @@ export function registerPluginsTools(server: McpServer, opts: RegisterOptions): 
       safe(() =>
         daemonClient.post(
           '/api/plugins/install',
-          sha256 ? { id, downloadUrl, sha256 } : { id, downloadUrl },
+          { id, ...(downloadUrl && { downloadUrl }), ...(sha256 && { sha256 }) },
           intentHeaders(intentToken),
         ),
       ),

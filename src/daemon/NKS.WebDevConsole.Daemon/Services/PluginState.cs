@@ -17,11 +17,8 @@ public sealed class PluginState
 {
     private static readonly string StateFilePath = Path.Combine(
         WdcPaths.DataRoot, "plugin-state.json");
-    // F91.9: persistent "please don't load this plugin again" list.
-    // Uninstall writes here because File.Delete on a loaded DLL is a no-op
-    // on Windows (ALC holds the handle). Next daemon boot honours the list
-    // by skipping Activator.CreateInstance AND retrying the file delete
-    // now that the lock is gone. See PluginLoader.LoadPlugins.
+    // F91.9: persistent "please don't load this plugin again" list, read by
+    // PluginLoader.LoadPlugins.
     private static readonly string UninstalledFilePath = Path.Combine(
         WdcPaths.DataRoot, "uninstalled-plugins.json");
 
@@ -100,10 +97,9 @@ public sealed class PluginState
     }
 
     /// <summary>
-    /// F91.9: mark plugin as uninstalled. PluginLoader skips it on next
-    /// boot AND deletes any lingering files. Called from DELETE
-    /// /api/plugins/{id} because File.Delete can't remove a loaded DLL on
-    /// Windows — the blacklist ensures the plugin stays gone across restart.
+    /// F91.9: mark plugin as uninstalled. PluginLoader skips it from the next
+    /// boot on and deletes a marketplace copy, whose DLL is locked while the
+    /// plugin is loaded.
     /// </summary>
     public void MarkUninstalled(string pluginId)
     {
@@ -114,7 +110,7 @@ public sealed class PluginState
         }
     }
 
-    /// <summary>F91.9: called by PluginLoader after successfully purging the DLL, so the id doesn't stay in the blacklist forever.</summary>
+    /// <summary>Lets the plugin load again, after a restore or a new install.</summary>
     public void ClearUninstalled(string pluginId)
     {
         lock (_lock)

@@ -166,27 +166,9 @@ internal static class AdminEndpoints
         // F91.7/F91.8: graceful restart — daemon exits with code 99, which
         // Electron's main process treats as "respawn me". Used after uninstall to
         // fully unload locked plugin DLLs without forcing the user to kill the app.
-        // Uses Environment.Exit(99) rather than ExitCode + StopApplication because
-        // Program.cs does not `return 99` from Main — after graceful shutdown the
-        // process exits with code 0 and Electron never sees the restart signal.
-        app.MapPost("/api/admin/restart", () =>
+        app.MapPost("/api/admin/restart", (IHostApplicationLifetime lifetime) =>
         {
-            _ = Task.Run(async () =>
-            {
-                // Delay so the HTTP 202 response flushes + port file unlock path
-                // completes before we slam the process. 300ms is empirically safe
-                // on both Windows (locked file handles) and Linux.
-                await Task.Delay(300);
-                // Best-effort port file cleanup so the respawned daemon doesn't
-                // reuse a stale port/token combo while it is still booting.
-                try
-                {
-                    var pf = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
-                    if (File.Exists(pf)) File.Delete(pf);
-                }
-                catch { /* Electron will just see stale file briefly — harmless */ }
-                Environment.Exit(99);
-            });
+            DaemonExit.Schedule(lifetime, DaemonExit.Restart);
             return Results.Accepted();
         });
 
@@ -204,7 +186,7 @@ internal static class AdminEndpoints
         //     ~/.wdc/binaries/ (1 GB Apache/PHP/MySQL) + ~/.wdc/data/{mysql,mariadb}/
         //     which was a UX footgun — user clicked "Factory reset" and saw their
         //     data / credentials / installed PHP versions still there.
-        app.MapPost("/api/admin/reset", async (HttpContext ctx, Database db, SiteManager siteManager, SiteOrchestrator orchestrator, string? scope) =>
+        app.MapPost("/api/admin/reset", async (HttpContext ctx, Database db, SiteManager siteManager, SiteOrchestrator orchestrator, IHostApplicationLifetime lifetime, string? scope) =>
         {
             // Scope is mandatory — missing param used to default to "settings" and
             // that was a footgun (blank curl call silently wiped the DB). Force the
@@ -290,19 +272,8 @@ internal static class AdminEndpoints
             // on Windows), so we signal the parent and let Electron do the nuke
             // between daemon invocations. See src/frontend/electron/main.ts
             // `daemon.on('exit', code => ...)` — code 98 branch.
-            var exitCode = effectiveScope == "factory" ? 98 : 99;
-
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(300);
-                try
-                {
-                    var pf = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
-                    if (File.Exists(pf)) File.Delete(pf);
-                }
-                catch { }
-                Environment.Exit(exitCode);
-            });
+            var exitCode = effectiveScope == "factory" ? DaemonExit.FactoryReset : DaemonExit.Restart;
+            DaemonExit.Schedule(lifetime, exitCode);
             return Results.Ok(new { scope = effectiveScope, restarting = true, exitCode });
         });
     }

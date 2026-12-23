@@ -1200,8 +1200,7 @@ export const restartDaemon = () =>
 
 // F91.12: restore an uninstalled built-in plugin. Removes it from the
 // uninstall blacklist and restarts the daemon. Returns rebuildRequired=true
-// when the DLL has been purged from disk — caller must tell the user to
-// rebuild the solution before retrying.
+// when the plugin's files are not on disk and it has to be installed again.
 export const restorePlugin = (id: string) =>
   json<{
     restored: boolean
@@ -1214,7 +1213,8 @@ export const restorePlugin = (id: string) =>
 /**
  * F91.12: poll the daemon `/healthz` endpoint until it responds 200, or
  * until the timeout expires. Used after a restart so the UI waits for the
- * new daemon to be ready before loading fresh state.
+ * new daemon to be ready before loading fresh state. The old daemon stops
+ * its services first, which alone can take half a minute.
  */
 /**
  * Polls /healthz until the daemon answers. Pass the token that was current
@@ -1223,7 +1223,7 @@ export const restorePlugin = (id: string) =>
  * respawned daemon is the one answering. Without it callers reloaded data
  * from the dying daemon.
  */
-export async function waitForDaemon(timeoutMs = 15000, previousToken?: string): Promise<boolean> {
+export async function waitForDaemon(timeoutMs = 60000, previousToken?: string): Promise<boolean> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     // Outside Electron the token comes from ?token= and never rotates.

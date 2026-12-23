@@ -1079,7 +1079,7 @@ import {
   catalogRegister, catalogLogin, fetchDevices, pushConfigToDevice,
   daemonBaseUrl, daemonAuthHeaders as authHeaders,
   fetchPhpVersions, fetchSettings, saveSettings,
-  subscribeEventsMap,
+  subscribeEventsMap, daemonToken, waitForDaemon,
   type DeviceInfo as CatalogDeviceInfo,
   type SystemInfo,
 } from '../../api/daemon'
@@ -1554,22 +1554,21 @@ const dangerZoneExpanded = ref<string[]>([])
 // then force a full window reload once the daemon-respawn has had time to
 // pick a fresh port. Without the reload the user stays on a stale view —
 // sites list still shows cached rows, toast flashes briefly, "vůbec nic
-// neudělalo" impression. 3.5 s is the upper bound of our observed
-// exit-99 → port-file → `/healthz` bounce window.
+// neudělalo" impression.
 async function doReset(scope: 'settings' | 'factory'): Promise<boolean> {
   const url = `${daemonBaseUrl()}/api/admin/reset?scope=${scope}`
+  const tokenBefore = daemonToken()
   const r = await fetch(url, { method: 'POST', headers: authHeaders() })
   if (!r.ok) {
     const body = await r.text().catch(() => '')
     throw new Error(body || `HTTP ${r.status}`)
   }
   ElMessage.success({ message: t('settings.danger.restarting'), duration: 3500 })
-  // Give the daemon time to exit-99 → Electron respawn → port file → /healthz,
-  // then ask the main process to force-reload the renderer. Main-side
+  // Wait for the new daemon (the old one stops its services first), then ask the main process to force-reload the renderer. Main-side
   // reloadIgnoringCache bypasses cases where `window.location.reload()` in
   // the `app://` scheme kept Pinia state alive and the UI stayed stale
   // (user reported "sees same sites after reset" even with Ctrl+R).
-  await new Promise(resolve => setTimeout(resolve, 3500))
+  await waitForDaemon(undefined, tokenBefore)
   if (window.electronAPI?.restartRenderer) {
     await window.electronAPI.restartRenderer()
   } else {

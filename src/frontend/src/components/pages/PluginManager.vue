@@ -446,9 +446,8 @@ async function toggle(id: string) {
 // AssemblyLoadContext — we pass that note to the user via notification
 // instead of silently succeeding.
 // F91.12: put a previously-uninstalled built-in plugin back into rotation.
-// Backend clears blacklist; if DLL is still on disk → restart daemon; if
-// DLL was purged → prompt user to rebuild. We wait for respawn with
-// waitForDaemon, then refresh both lists.
+// With the files on disk the daemon restarts and loads it; without them the
+// user has to install it again.
 async function doRestore(id: string) {
   restoring.value.add(id)
   try {
@@ -457,7 +456,7 @@ async function doRestore(id: string) {
     if (res.rebuildRequired) {
       ElNotification.warning({
         title: t('plugins.toast.rebuildTitle'),
-        message: res.message,
+        message: t('plugins.toast.rebuildMessage'),
         duration: 8000,
       })
       return
@@ -465,10 +464,10 @@ async function doRestore(id: string) {
     if (res.restartRequired) {
       ElNotification.info({
         title: t('plugins.toast.restoringTitle'),
-        message: res.message,
+        message: t('plugins.toast.restarting'),
         duration: 3000,
       })
-      const ready = await waitForDaemon(15000, tokenBefore)
+      const ready = await waitForDaemon(undefined, tokenBefore)
       if (!ready) ElMessage.warning(t('plugins.toast.restartTimeout'))
       await pluginsStore.loadAll()
       await reloadMarketplace()
@@ -493,12 +492,12 @@ async function confirmUninstall(id: string, name: string) {
   uninstalling.value.add(id)
   try {
     const res = await uninstallPlugin(id)
-    // F91.7: auto-restart when locked files linger — Electron respawns
-    // daemon on exit code 99 so the user doesn't have to do anything.
-    if (res.restartRequired && (res.lockedFiles ?? 0) > 0) {
+    // The plugin stays loaded until the daemon restarts; Electron starts a
+    // new one on exit code 99.
+    if (res.restartRequired) {
       ElNotification.info({
         title: t('plugins.toast.uninstalledNotificationTitle'),
-        message: t('plugins.toast.uninstalledRestarting', { msg: res.message ?? t('plugins.toast.fileDeleted') }),
+        message: t('plugins.toast.restarting'),
         duration: 4000,
       })
       const tokenBefore = daemonToken()
@@ -506,9 +505,9 @@ async function confirmUninstall(id: string, name: string) {
       // F91.12: poll /healthz until the respawned daemon answers.
       // Replaces a flat 3.5s sleep that sometimes reloaded stale data
       // when the new daemon took longer to boot.
-      const ready = await waitForDaemon(15000, tokenBefore)
+      const ready = await waitForDaemon(undefined, tokenBefore)
       if (!ready) {
-        ElMessage.warning(t('plugins.toast.restartTimeoutLong'))
+        ElMessage.warning(t('plugins.toast.restartTimeout'))
       }
       await pluginsStore.loadAll()
       ElMessage.success(t('plugins.toast.uninstalledRestart'))
