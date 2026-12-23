@@ -68,6 +68,9 @@ internal static class MySqlPasswordHelper
             $"CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{escaped}';\n" +
             $"ALTER USER 'root'@'localhost' IDENTIFIED BY '{escaped}';\n" +
             $"ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '{escaped}';\n" +
+            // WDC connects over 127.0.0.1, which matches this account before
+            // root@localhost; one just created would have no privileges.
+            "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n" +
             "FLUSH PRIVILEGES;\n";
     }
 

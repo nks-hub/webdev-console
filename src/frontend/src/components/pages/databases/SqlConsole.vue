@@ -85,9 +85,9 @@
             height="100%"
           >
             <el-table-column
-              v-for="col in r.columns"
-              :key="col.name"
-              :prop="col.name"
+              v-for="(col, ci) in r.columns"
+              :key="ci"
+              :prop="String(ci)"
               :label="col.name"
               min-width="120"
               show-overflow-tooltip
@@ -99,8 +99,8 @@
                 </div>
               </template>
               <template #default="{ row }">
-                <span v-if="row[col.name] === null" class="cell-null">NULL</span>
-                <span v-else class="cell-value">{{ row[col.name] }}</span>
+                <span v-if="row[ci] === null" class="cell-null">NULL</span>
+                <span v-else class="cell-value">{{ row[ci] }}</span>
               </template>
             </el-table-column>
           </el-table>
@@ -202,14 +202,9 @@ function resultLabel(r: QueryResultSet, i: number): string {
   return t('databases.console.tabRows', { n: i + 1, count: r.rows.length })
 }
 
+// Keyed by position: a join can return two columns with the same name.
 function rowsForResult(r: QueryResultSet) {
-  return r.rows.map(arr => {
-    const out: Record<string, unknown> = {}
-    for (let i = 0; i < r.columns.length && i < arr.length; i++) {
-      out[r.columns[i].name] = arr[i]
-    }
-    return out
-  })
+  return r.rows.map(arr => ({ ...arr }) as Record<number, unknown>)
 }
 
 function truncate(s: string, n: number) {

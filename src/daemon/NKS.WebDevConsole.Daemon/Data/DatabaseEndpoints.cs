@@ -171,6 +171,25 @@ internal static class DatabaseEndpoints
     }
 
     /// <summary>
+    /// Column names usable as row keys: a join often returns the same name
+    /// twice, and the later value would replace the earlier one. Repeats get
+    /// a number, e.g. <c>id</c> and <c>id (2)</c>.
+    /// </summary>
+    internal static string[] UniqueColumnNames(IEnumerable<string> names)
+    {
+        var all = names.ToArray();
+        var taken = new HashSet<string>(all, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return all.Select(name =>
+        {
+            if (seen.Add(name)) return name;
+            var n = 2;
+            while (!taken.Add($"{name} ({n})")) n++;
+            return $"{name} ({n})";
+        }).ToArray();
+    }
+
+    /// <summary>
     /// Copies an SQL dump to <paramref name="destPath"/> as UTF-8 for the mysql
     /// client, in chunks. A UTF-8 byte order mark is dropped and UTF-16/32 text
     /// (with a byte order mark) is transcoded, as the former StreamReader-based
@@ -774,24 +793,22 @@ internal static class DatabaseEndpoints
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
             var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
-            var initFile = "";
             try
             {
-                log.LogInformation("change-password: writing ALTER USER init-file for port {Port}", port);
-                var sql = MySqlPasswordHelper.BuildAlterUserSql(newPwd);
-                initFile = MySqlPasswordHelper.WriteTempInitFile(sql);
-
                 var changeArgs = new List<string>
                 {
                     "-h", "127.0.0.1",
                     "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "-u", "root",
-                    "--init-command", $"source {initFile}"
                 };
 
-                log.LogInformation("change-password: executing ALTER USER via mysql CLI");
+                // The statements go through stdin so the password never shows
+                // up in the process list.
+                log.LogInformation("change-password: executing ALTER USER via mysql CLI on port {Port}", port);
                 var changeResult = await CliWrap.Cli.Wrap(mysqlCli)
                     .WithArguments(changeArgs)
+                    .WithStandardInputPipe(CliWrap.PipeSource.FromString(
+                        MySqlPasswordHelper.BuildAlterUserSql(newPwd), new System.Text.UTF8Encoding(false)))
                     .WithEnvironmentVariables(MysqlEnvVarsForPassword(currentPwd))
                     .WithValidation(CliWrap.CommandResultValidation.None)
                     .ExecuteBufferedAsync();
@@ -833,11 +850,6 @@ internal static class DatabaseEndpoints
             {
                 log.LogError(ex, "change-password: unexpected error");
                 return Results.Problem(title: "change-password failed", detail: ex.Message, statusCode: 500);
-            }
-            finally
-            {
-                if (!string.IsNullOrEmpty(initFile))
-                    try { File.Delete(initFile); } catch { /* best effort */ }
             }
         });
 
@@ -1231,9 +1243,21 @@ internal static class DatabaseEndpoints
 
             try
             {
-                var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+                var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+                var listArgs = MysqlBaseArgs(port);
+                listArgs.AddRange(["-N", "-B", "-r", "-e", MySqlUserHelper.BuildListDatabaseGrantsSql(userName, host, database)]);
+                var existing = await CliWrap.Cli.Wrap(mysqlCli)
+                    .WithArguments(listArgs)
+                    .WithEnvironmentVariables(MysqlEnvVars())
+                    .WithValidation(CliWrap.CommandResultValidation.None)
+                    .ExecuteBufferedAsync();
+                if (existing.ExitCode != 0)
+                    return Results.BadRequest(new { success = false, error = existing.StandardError.Trim() });
+
+                var args = MysqlBaseArgs(port);
                 args.Add("-e");
-                args.Add(MySqlUserHelper.BuildGrantDatabaseSql(userName, host, database, privileges));
+                args.Add(MySqlUserHelper.BuildSetDatabasePrivilegesSql(
+                    userName, host, database, privileges, MySqlUserHelper.ParseDatabaseGrants(existing.StandardOutput)));
                 var result = await CliWrap.Cli.Wrap(mysqlCli)
                     .WithArguments(args)
                     .WithEnvironmentVariables(MysqlEnvVars())
@@ -1539,12 +1563,12 @@ internal static class DatabaseEndpoints
             {
                 static object Shape(QueryResultSet set, bool truncated)
                 {
-                    var headers = set.Columns.Select(c => c.Name).ToArray();
+                    var headers = UniqueColumnNames(set.Columns.Select(c => c.Name));
                     var shaped = set.Rows.Select(r =>
                     {
                         var row = new Dictionary<string, string?>();
                         for (int i = 0; i < headers.Length && i < r.Count; i++)
-                            row[headers[i]] = r[i]?.ToString();
+                            row[headers[i]] = r[i] is null ? null : Convert.ToString(r[i], System.Globalization.CultureInfo.InvariantCulture);
                         return row;
                     }).ToList();
                     return new { columns = headers, rows = shaped, rowCount = shaped.Count, truncated };
@@ -1606,7 +1630,7 @@ internal static class DatabaseEndpoints
             var lines = result.StandardOutput.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries);
             if (lines.Length == 0)
                 return Results.Ok(new { rows = Array.Empty<object>(), message = "Query executed successfully (no output)" });
-            var headers = lines[0].Split('\t').Select(h => h.Trim()).ToArray();
+            var headers = UniqueColumnNames(lines[0].Split('\t').Select(h => h.Trim()));
             var rows = lines.Skip(1).Select(l =>
             {
                 var vals = l.Split('\t').Select(v => v.Trim()).ToArray();
@@ -1618,10 +1642,10 @@ internal static class DatabaseEndpoints
             return Results.Ok(new { columns = headers, rows, rowCount = rows.Count });
         });
 
-        // Database export (mysqldump). The dump is buffered in memory before it
-        // is sent; fine for development databases, but a very large database
-        // would need the mysqldump output streamed to the response instead.
-        app.MapGet("/api/databases/{name}/export", async (string name, BinaryManager bm, SettingsStore settings, IServiceProvider sp) =>
+        // Database export (mysqldump). The dump goes to a temp file first: the
+        // bytes stay as mysqldump wrote them, and a failed dump is still
+        // reported as an error instead of a truncated 200 response.
+        app.MapGet("/api/databases/{name}/export", async (string name, BinaryManager bm, SettingsStore settings, IServiceProvider sp, CancellationToken ct) =>
         {
             if (!IsValidDatabaseName(name))
                 return Results.BadRequest(new { error = "Invalid database name" });
@@ -1635,21 +1659,38 @@ internal static class DatabaseEndpoints
             // Without --set-gtid-purged=OFF the export fails to import on this
             // same server (ERROR 3546, GTID set overlap).
             args.AddRange(MysqlDumpCompat.DumpOptions(mysqldump));
+            args.AddRange(MysqlDumpCompat.ExportOptions);
             args.Add(name);
+            // Windows removes the file when the response has been sent and the
+            // handle closes; elsewhere it is unlinked at the same point.
+            var dump = new FileStream(
+                Path.Combine(Path.GetTempPath(), $"wdc-export-{Guid.NewGuid():N}.sql"),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920,
+                FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+            var handedOver = false;
             try
             {
+                var stderr = new System.Text.StringBuilder();
                 var result = await CliWrap.Cli.Wrap(mysqldump)
                     .WithArguments(args)
                     .WithEnvironmentVariables(MysqlEnvVars())
+                    .WithStandardOutputPipe(CliWrap.PipeTarget.ToStream(dump))
+                    .WithStandardErrorPipe(CliWrap.PipeTarget.ToStringBuilder(stderr))
                     .WithValidation(CliWrap.CommandResultValidation.None)
-                    .ExecuteBufferedAsync();
+                    .ExecuteAsync(ct);
                 if (result.ExitCode != 0)
-                    return Results.BadRequest(new { error = result.StandardError.Trim() });
-                return Results.Text(result.StandardOutput, "application/sql");
+                    return Results.BadRequest(new { error = stderr.ToString().Trim() });
+                dump.Position = 0;
+                handedOver = true;
+                return Results.File(dump, "application/sql");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 return Results.BadRequest(new { error = $"Failed to invoke mysqldump: {ex.Message}" });
+            }
+            finally
+            {
+                if (!handedOver) await dump.DisposeAsync();
             }
         });
 

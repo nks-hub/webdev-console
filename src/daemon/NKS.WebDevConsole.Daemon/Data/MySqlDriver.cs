@@ -47,6 +47,8 @@ public sealed class MySqlDriver : IDbDriver
             // browser doesn't fail to load a table whose history pre-dates
             // strict mode.
             ConvertZeroDateTime = true,
+            // TINYINT(1) holds more than 0 and 1; as a bool a 2 reads as true.
+            TreatTinyAsBoolean = false,
         };
         _baseConnectionString = b.ConnectionString;
     }
@@ -456,16 +458,26 @@ public sealed class MySqlDriver : IDbDriver
     /// become hex-prefixed strings (HeidiSQL convention) so the GUI can
     /// render BLOBs as a glyph instead of a corrupted UTF-8 splat.
     /// </summary>
-    private static object? NormalizeValue(object? v) => v switch
+    internal static object? NormalizeValue(object? v) => v switch
     {
         null => null,
         DateTime dt => dt.ToString("yyyy-MM-ddTHH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture),
         DateTimeOffset dto => dto.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
-        TimeSpan ts => ts.ToString(@"hh\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture),
+        TimeSpan ts => FormatTime(ts),
         byte[] bytes => "0x" + Convert.ToHexString(bytes),
         decimal d => d.ToString(System.Globalization.CultureInfo.InvariantCulture),
         _ => v,
     };
+
+    // A TIME column holds -838:59:59 to 838:59:59, not a time of day.
+    private static string FormatTime(TimeSpan ts)
+    {
+        var abs = ts.Duration();
+        var text = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{(ts < TimeSpan.Zero ? "-" : "")}{(long)abs.TotalHours:00}:{abs.Minutes:00}:{abs.Seconds:00}");
+        var micros = abs.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond;
+        return micros == 0 ? text : $"{text}.{micros:000000}".TrimEnd('0');
+    }
 
     private static string TruncateForLabel(string sql, int index)
     {

@@ -1,0 +1,254 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Dapper;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using NKS.WebDevConsole.Core.Interfaces;
+using NKS.WebDevConsole.Core.Services;
+using NKS.WebDevConsole.Daemon.Binaries;
+using NKS.WebDevConsole.Daemon.Data;
+using NKS.WebDevConsole.Daemon.Config;
+using NKS.WebDevConsole.Daemon.Plugin;
+using NKS.WebDevConsole.Daemon.Services;
+
+namespace NKS.WebDevConsole.Daemon.Tests;
+
+/// <summary>
+/// Runs only when WDC_TEST_MYSQL is "1" and WDC_DATA_DIR points at a scratch
+/// data root with a server under binaries/mysql: the tests start their own
+/// mysqld there and must never touch the real installation.
+/// </summary>
+public sealed class MySqlLiveFactAttribute : FactAttribute
+{
+    public MySqlLiveFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("WDC_TEST_MYSQL") != "1"
+            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WDC_DATA_DIR")))
+            Skip = "Set WDC_TEST_MYSQL=1 and WDC_DATA_DIR to a scratch data root to run against a real server.";
+    }
+}
+
+public sealed class MySqlLiveEndpointTests : IAsyncLifetime
+{
+    private const string GuiToken = "gui-token";
+    private const string McpToken = "mcp-token";
+
+    private readonly string _temp = Path.Combine(Path.GetTempPath(), "wdc-mysql-live-" + Guid.NewGuid().ToString("N")[..8]);
+    private Process? _server;
+    private WebApplication? _app;
+    private HttpClient _client = null!;
+    private string _bin = "";
+    private int _port;
+
+    public async Task InitializeAsync()
+    {
+        if (new MySqlLiveFactAttribute().Skip is not null) return;
+
+        Directory.CreateDirectory(_temp);
+        var bm = new BinaryManager(null!, null!, NullLogger<BinaryManager>.Instance);
+        _bin = Path.GetDirectoryName(bm.ListInstalled("mysql")[0].Executable)!;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            _port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+
+        var data = Path.Combine(_temp, "data");
+        var mariaInstaller = Path.Combine(_bin, "mysql_install_db.exe");
+        if (File.Exists(mariaInstaller)) await Run(mariaInstaller, $"--datadir={data}");
+        else await Run(Path.Combine(_bin, "mysqld"), "--no-defaults", "--initialize-insecure", $"--datadir={data}");
+
+        var start = new ProcessStartInfo(Path.Combine(_bin, "mysqld")) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var a in new[] { "--no-defaults", $"--datadir={data}", $"--port={_port}", "--bind-address=127.0.0.1", "--loose-mysqlx=OFF" })
+            start.ArgumentList.Add(a);
+        _server = Process.Start(start)!;
+        for (var i = 0; ; i++)
+        {
+            try { using var tcp = new TcpClient(); await tcp.ConnectAsync(IPAddress.Loopback, _port); break; }
+            catch (SocketException) when (i < 120) { await Task.Delay(500); }
+        }
+
+        var database = new Database(Path.Combine(_temp, "state.db"));
+        using (var conn = database.CreateConnection())
+            conn.Execute("""
+                CREATE TABLE settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                    value_type TEXT NOT NULL DEFAULT 'string', description TEXT, is_readonly INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT, updated_at TEXT, UNIQUE(category, key));
+                """);
+        var settings = new SettingsStore(database);
+        settings.Set("ports", "mysql", _port.ToString());
+        settings.Set("mcp", "enabled", "true");
+
+        var validator = new Mock<IDeployIntentValidator>();
+        validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(IntentValidationResult.Allow());
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(settings);
+        builder.Services.AddSingleton(bm);
+        builder.Services.AddSingleton(validator.Object);
+        builder.Services.AddSingleton(new ConfigHistoryRepository(database, NullLogger<ConfigHistoryRepository>.Instance));
+        _app = builder.Build();
+        _app.UseDaemonAuth(GuiToken, McpToken);
+        _app.MapDatabaseEndpoints(new PluginLoader(NullLogger<PluginLoader>.Instance), database,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        await _app.StartAsync();
+        _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_app is null) return;
+        _client.Dispose();
+        await _app.DisposeAsync();
+        _server!.Kill(entireProcessTree: true);
+        await _server.WaitForExitAsync();
+        MySqlRootPassword.Clear();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        MySqlConnector.MySqlConnection.ClearAllPools();
+        try { Directory.Delete(_temp, recursive: true); } catch { /* best effort */ }
+    }
+
+    private static async Task<string> Run(string exe, params string[] args)
+    {
+        var psi = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var err = p.StandardError.ReadToEndAsync();
+        var output = await p.StandardOutput.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        Assert.True(p.ExitCode == 0, $"{Path.GetFileName(exe)}: {await err}");
+        return output;
+    }
+
+    private Task<string> Sql(string sql, string password = "") => password.Length == 0
+        ? Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", "-N", "-B", "-r", "-e", sql)
+        : Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", $"-p{password}", "-N", "-B", "-r", "-e", sql);
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> Post(string path, object body, string token = GuiToken)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = body as HttpContent ?? JsonContent.Create(body) };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var res = await _client.SendAsync(req);
+        return (res.StatusCode, JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.Clone());
+    }
+
+    [MySqlLiveFact]
+    public async Task Export_and_import_keep_binary_values_routines_and_events()
+    {
+        await Sql("""
+            CREATE DATABASE src; CREATE DATABASE dst;
+            CREATE TABLE src.t (id BINARY(4), name VARCHAR(50)) CHARACTER SET utf8mb4;
+            INSERT INTO src.t VALUES (X'8950FF00', 'Žluťoučký');
+            CREATE PROCEDURE src.p() SELECT 1;
+            CREATE EVENT src.e ON SCHEDULE EVERY 1 YEAR DO SELECT 1;
+            """);
+        using var req = new HttpRequestMessage(HttpMethod.Get, "/api/databases/src/export");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GuiToken);
+        using var res = await _client.SendAsync(req);
+        var dump = await res.Content.ReadAsByteArrayAsync();
+        Assert.True(res.IsSuccessStatusCode, Encoding.UTF8.GetString(dump));
+
+        var (status, body) = await Post("/api/databases/dst/import", new ByteArrayContent(dump));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+
+        Assert.Equal("8950FF00", (await Sql("SELECT HEX(id) FROM dst.t")).Trim());
+        Assert.Equal(await Sql("SELECT HEX(name) FROM src.t"), await Sql("SELECT HEX(name) FROM dst.t"));
+        Assert.Equal("p", (await Sql("SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='dst'")).Trim());
+        Assert.Equal("e", (await Sql("SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA='dst'")).Trim());
+    }
+
+    [MySqlLiveFact]
+    public async Task Export_of_a_missing_database_is_an_error()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "/api/databases/missing/export");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GuiToken);
+        using var res = await _client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [MySqlLiveFact]
+    public async Task Root_password_change_takes_effect()
+    {
+        // The accounts of a fresh server have no password, as WDC stores none.
+        var (status, body) = await Post("/api/plugins/mysql/change-password", new { currentPwd = "", newPwd = "new-password-1" });
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.True(body.GetProperty("verified").GetBoolean());
+        Assert.Equal("new-password-1", MySqlRootPassword.TryRead());
+        Assert.Equal("1", (await Sql("SELECT 1", "new-password-1")).Trim());
+
+        (status, body) = await Post("/api/plugins/mysql/change-password", new { currentPwd = "new-password-1", newPwd = "second-password" });
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal("1", (await Sql("SELECT 1", "second-password")).Trim());
+
+        (status, body) = await Post("/api/databases", new { name = "after_change" });
+        Assert.True((int)status is >= 200 and < 300, body.ToString());
+    }
+
+    [MySqlLiveFact]
+    public async Task Grants_replace_the_previous_ones_and_treat_underscores_literally()
+    {
+        // The wildcard row is what earlier versions wrote.
+        await Sql("""
+            CREATE DATABASE my_app; CREATE DATABASE other;
+            CREATE USER 'app'@'localhost' IDENTIFIED BY 'password1';
+            GRANT ALL PRIVILEGES ON `my_app`.* TO 'app'@'localhost' WITH GRANT OPTION;
+            GRANT SELECT ON other.* TO 'app'@'localhost';
+            """);
+        object Set(string database, string privileges) => new { userName = "app", host = "localhost", database, privileges };
+        Task<string> Rows() => Sql("SELECT Db, Select_priv, Insert_priv, Drop_priv, Grant_priv FROM mysql.db WHERE User='app' ORDER BY Db");
+
+        var (status, body) = await Post("/api/plugins/mysql/users/grants", Set("my_app", "read"));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(["my\\_app\tY\tN\tN\tN", "other\tY\tN\tN\tN"], (await Rows()).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+
+        foreach (var preset in new[] { "readWrite", "admin", "none" })
+        {
+            (status, body) = await Post("/api/plugins/mysql/users/grants", Set("my_app", preset));
+            Assert.True(status == HttpStatusCode.OK, body.ToString());
+        }
+        Assert.Equal("other\tY\tN\tN\tN", (await Rows()).Trim());
+
+        // Revoking what is not there is not an error.
+        (status, body) = await Post("/api/plugins/mysql/users/grants", Set("my_app", "none"));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+
+        (status, body) = await Post("/api/plugins/mysql/users/grants", Set("mysq_", "read"));
+        Assert.Equal("", (await Sql("SELECT Db FROM mysql.db WHERE User='app' AND 'mysql' LIKE Db")).Trim());
+    }
+
+    [MySqlLiveFact]
+    public async Task Mcp_query_returns_every_value_as_stored()
+    {
+        await Sql("""
+            CREATE DATABASE shop;
+            CREATE TABLE shop.o (id INT, total DOUBLE, state TINYINT(1), t TIME, c INT);
+            CREATE TABLE shop.c (id INT, name VARCHAR(20));
+            INSERT INTO shop.o VALUES (17, 1.234, 2, '-36:00:05', 4); INSERT INTO shop.c VALUES (4, 'Firma');
+            """);
+        var culture = Thread.CurrentThread.CurrentCulture;
+        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = new("cs-CZ");
+        try
+        {
+            var (status, body) = await Post("/api/databases/shop/query",
+                new { sql = "SELECT o.id, o.total, o.state, o.t, c.id FROM o JOIN c ON c.id = o.c" }, McpToken);
+            Assert.True(status == HttpStatusCode.OK, body.ToString());
+            Assert.Equal(["id", "total", "state", "t", "id (2)"], body.GetProperty("columns").EnumerateArray().Select(c => c.GetString()));
+            var row = body.GetProperty("rows")[0];
+            Assert.Equal(["17", "1.234", "2", "-36:00:05", "4"], row.EnumerateObject().Select(p => p.Value.GetString()));
+        }
+        finally { System.Globalization.CultureInfo.DefaultThreadCurrentCulture = culture; }
+    }
+}

@@ -98,8 +98,51 @@ internal static class MySqlUserHelper
 
         return string.IsNullOrEmpty(privileges)
             ? "FLUSH PRIVILEGES;\n"
-            : $"GRANT {privileges} ON {Identifier(database)}.* TO {Account(userName, host)};\n" +
+            : $"GRANT {privileges} ON {GrantPattern(database)}.* TO {Account(userName, host)};\n" +
               "FLUSH PRIVILEGES;\n";
+    }
+
+    /// <summary>A database-level privilege row the account already holds.</summary>
+    /// <param name="Pattern">Name as stored in the grant tables, wildcards and escapes included.</param>
+    /// <param name="GrantOption">The row also carries GRANT OPTION, which REVOKE ALL leaves behind.</param>
+    public sealed record DatabaseGrant(string Pattern, bool GrantOption);
+
+    /// <summary>
+    /// Lists the account's rows for one database. Matches the name both with
+    /// and without escaped underscores: older grants were stored unescaped.
+    /// </summary>
+    public static string BuildListDatabaseGrantsSql(string userName, string host, string database)
+    {
+        ValidateUserAndHostOrThrow(userName, host);
+        if (ValidateDatabaseName(database) is not null)
+            throw new ArgumentException("Invalid database name", nameof(database));
+        return
+            "SELECT Db, Grant_priv FROM mysql.db " +
+            $"WHERE User = {Literal(userName)} AND Host = {Literal(host)} " +
+            $"AND REPLACE(Db, CHAR(92), '') = {Literal(database)};";
+    }
+
+    /// <summary>Parses the raw tab-separated output of <see cref="BuildListDatabaseGrantsSql"/>.</summary>
+    public static IReadOnlyList<DatabaseGrant> ParseDatabaseGrants(string output) =>
+        output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.TrimEnd('\r').Split('\t'))
+            .Where(cells => cells.Length == 2)
+            .Select(cells => new DatabaseGrant(cells[0], cells[1].Equals("Y", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+    /// <summary>
+    /// Sets the account's privileges on a database to exactly the preset:
+    /// GRANT only ever adds, so the rows it already holds are revoked first.
+    /// </summary>
+    public static string BuildSetDatabasePrivilegesSql(
+        string userName, string host, string database, string preset, IReadOnlyList<DatabaseGrant> existing)
+    {
+        var grant = BuildGrantDatabaseSql(userName, host, database, preset);
+        var account = Account(userName, host);
+        var revoke = string.Concat(existing.Select(row =>
+            $"REVOKE ALL PRIVILEGES ON {Identifier(row.Pattern)}.* FROM {account};\n" +
+            (row.GrantOption ? $"REVOKE GRANT OPTION ON {Identifier(row.Pattern)}.* FROM {account};\n" : "")));
+        return revoke + grant;
     }
 
     public static string BuildListUsersSql() =>
@@ -117,6 +160,10 @@ internal static class MySqlUserHelper
     private static string Account(string userName, string host) => $"{Literal(userName)}@{Literal(host)}";
 
     private static string Literal(string value) => $"'{value.Replace("'", "''")}'";
+
+    // In a database-level GRANT an unescaped underscore matches any character,
+    // so `mysq_` would also cover the mysql schema.
+    private static string GrantPattern(string database) => Identifier(database.Replace("_", "\\_"));
 
     private static string Identifier(string value) => $"`{value.Replace("`", "``")}`";
 }

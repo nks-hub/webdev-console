@@ -12,6 +12,14 @@ namespace NKS.WebDevConsole.Daemon.Data;
 /// </summary>
 internal static class MysqlDumpCompat
 {
+    /// <summary>
+    /// Options of a dump meant for a file the user keeps: binary values as hex,
+    /// so an editor or a text transfer cannot damage them, and the stored
+    /// routines and events mysqldump leaves out by default.
+    /// </summary>
+    internal static readonly string[] ExportOptions =
+        ["--single-transaction", "--hex-blob", "--routines", "--events", "--triggers"];
+
     // MySQL's mysqldump writes the server's GTID set into the dump, and
     // importing it into a server with GTIDs fails (ERROR 3546, the set overlaps
     // GTID_EXECUTED). MariaDB's mysqldump has no such option, so it is passed

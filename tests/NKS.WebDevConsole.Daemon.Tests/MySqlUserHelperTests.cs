@@ -80,6 +80,41 @@ public sealed class MySqlUserHelperTests
         Assert.EndsWith("FLUSH PRIVILEGES;\n", sql);
     }
 
+    // In GRANT an unescaped "_" matches any character: `mysq_` covers mysql.
+    [Theory]
+    [InlineData("mysq_", "`mysq\\_`.*")]
+    [InlineData("my_app", "`my\\_app`.*")]
+    public void Grants_escape_the_underscore_wildcard(string database, string expectedTarget)
+    {
+        Assert.Contains($"ON {expectedTarget} TO", MySqlUserHelper.BuildGrantDatabaseSql("app", "localhost", database, "readWrite"));
+    }
+
+    [Fact]
+    public void Setting_privileges_revokes_what_the_account_holds_first()
+    {
+        var existing = MySqlUserHelper.ParseDatabaseGrants("my_app\tY\r\nmy\\_app\tN\n");
+        Assert.Equal([new("my_app", true), new("my\\_app", false)], existing);
+
+        var lines = MySqlUserHelper.BuildSetDatabasePrivilegesSql("app", "localhost", "my_app", "read", existing)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(
+        [
+            "REVOKE ALL PRIVILEGES ON `my_app`.* FROM 'app'@'localhost';",
+            "REVOKE GRANT OPTION ON `my_app`.* FROM 'app'@'localhost';",
+            "REVOKE ALL PRIVILEGES ON `my\\_app`.* FROM 'app'@'localhost';",
+            "GRANT SELECT ON `my\\_app`.* TO 'app'@'localhost';",
+            "FLUSH PRIVILEGES;",
+        ], lines);
+    }
+
+    [Fact]
+    public void Preset_none_only_revokes()
+    {
+        var sql = MySqlUserHelper.BuildSetDatabasePrivilegesSql("app", "localhost", "shop", "none", [new("shop", false)]);
+        Assert.Contains("REVOKE ALL PRIVILEGES ON `shop`.*", sql);
+        Assert.DoesNotContain("GRANT ", sql.Replace("GRANT OPTION", ""));
+    }
+
     [Fact]
     public void BuildGrantDatabaseSql_RejectsUnsafeDatabaseName()
     {
