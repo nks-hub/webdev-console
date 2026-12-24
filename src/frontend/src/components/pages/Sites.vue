@@ -394,16 +394,30 @@ async function runBulk(kind: 'enable' | 'disable' | 'apply' | 'delete') {
       return
     }
     let failed = 0
+    const report = (domain: string, reason: string) => {
+      failed++
+      ElMessage.error(t('sitesToast.toggleFailed', { err: `${domain}: ${reason}` }))
+    }
+    const done: string[] = []
     for (const site of targets) {
       try {
         if (kind === 'apply') await siteApplyStore.apply(site.domain)
         else await siteApplyStore.track(site.domain, () => setSiteEnabled(site.domain, kind === 'enable'))
+        done.push(site.domain)
       } catch (e) {
-        failed++
-        ElMessage.error(t('sitesToast.toggleFailed', { err: `${site.domain}: ${errorMessage(e)}` }))
+        report(site.domain, errorMessage(e))
       }
     }
-    if (kind !== 'apply') await sitesStore.load()
+    if (kind !== 'apply') {
+      await sitesStore.load()
+      // Switching a site answers with the site only; the outcome of its steps is in the apply status.
+      await siteApplyStore.hydrate()
+    }
+    for (const domain of done) {
+      const result = siteApplyStore.results[domain]
+      if (!result || result.success) continue
+      report(domain, result.steps.find(s => s.status === 'failed')?.detail || t('sites.bulk.stepFailed'))
+    }
     if (failed < targets.length) ElMessage.success(t(`sites.bulk.done.${kind}`, { n: targets.length - failed }, targets.length - failed))
   } finally {
     bulkBusy.value = false
