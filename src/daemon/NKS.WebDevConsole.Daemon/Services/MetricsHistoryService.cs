@@ -84,13 +84,7 @@ public sealed class MetricsHistoryService : BackgroundService
         var samples = new List<(string Domain, string SampledAt, long RequestCount, long SizeBytes, string? LastWriteUtc)>();
         foreach (var site in sites)
         {
-            var candidates = new List<string>();
-            foreach (var logsDir in apacheRoots)
-            {
-                candidates.Add(Path.Combine(logsDir, $"{site.Domain}-access.log"));
-                candidates.Add(Path.Combine(logsDir, $"{site.Domain}-ssl-access.log"));
-            }
-            var stats = AccessLogInspector.Inspect(candidates);
+            var stats = AccessLogInspector.Inspect(AccessLogInspector.SiteLogs(apacheRoots, site.Domain));
             if (stats is null) continue;
             samples.Add((
                 site.Domain,

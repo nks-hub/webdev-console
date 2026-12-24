@@ -127,13 +127,8 @@ internal static class SiteEndpoints
             // Build candidate paths from every installed Apache version.
             // The vhost template writes access logs under that version's logs/
             // subdirectory with {domain}-access.log / {domain}-ssl-access.log.
-            var candidates = new List<string>();
-            foreach (var apache in bm.ListInstalled("apache"))
-            {
-                var logsDir = Path.Combine(apache.InstallPath, "logs");
-                candidates.Add(Path.Combine(logsDir, $"{domain}-access.log"));
-                candidates.Add(Path.Combine(logsDir, $"{domain}-ssl-access.log"));
-            }
+            var candidates = AccessLogInspector.SiteLogs(
+                bm.ListInstalled("apache").Select(a => Path.Combine(a.InstallPath, "logs")), domain);
 
             var accessStats = AccessLogInspector.Inspect(candidates);
             return Results.Ok(new
@@ -242,23 +237,8 @@ internal static class SiteEndpoints
             if (site is null) return Results.NotFound();
 
             var clamped = Math.Clamp(limit ?? 100, 1, 1000);
-            var candidates = new List<string>();
-            foreach (var apache in bm.ListInstalled("apache"))
-            {
-                var logsDir = Path.Combine(apache.InstallPath, "logs");
-                // Prefer the SSL log for HTTPS sites — it contains the real
-                // traffic once the plaintext vhost turns into a redirect stub.
-                if (site.SslEnabled)
-                {
-                    candidates.Add(Path.Combine(logsDir, $"{domain}-ssl-access.log"));
-                    candidates.Add(Path.Combine(logsDir, $"{domain}-access.log"));
-                }
-                else
-                {
-                    candidates.Add(Path.Combine(logsDir, $"{domain}-access.log"));
-                    candidates.Add(Path.Combine(logsDir, $"{domain}-ssl-access.log"));
-                }
-            }
+            var candidates = AccessLogInspector.SiteLogs(
+                bm.ListInstalled("apache").Select(a => Path.Combine(a.InstallPath, "logs")), domain);
 
             try
             {
@@ -356,13 +336,8 @@ internal static class SiteEndpoints
 
             var limit = Math.Clamp(lines ?? 100, 1, 1000);
 
-            var candidates = new List<string>();
-            foreach (var apache in bm.ListInstalled("apache"))
-            {
-                var logsDir = Path.Combine(apache.InstallPath, "logs");
-                candidates.Add(Path.Combine(logsDir, $"{domain}-access.log"));
-                candidates.Add(Path.Combine(logsDir, $"{domain}-ssl-access.log"));
-            }
+            var candidates = AccessLogInspector.SiteLogs(
+                bm.ListInstalled("apache").Select(a => Path.Combine(a.InstallPath, "logs")), domain);
 
             try
             {

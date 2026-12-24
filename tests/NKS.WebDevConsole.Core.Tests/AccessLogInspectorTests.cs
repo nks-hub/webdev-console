@@ -249,4 +249,24 @@ public sealed class AccessLogInspectorTests : IDisposable
         Assert.Null(entry.CfConnectingIp);
         Assert.Equal("192.168.0.1", entry.EffectiveClientIp);
     }
+
+    [Fact]
+    public void SiteLogs_PutsTheLogStillBeingWrittenFirst()
+    {
+        var older = Directory.CreateDirectory(Path.Combine(_tempDir, "apache-old")).FullName;
+        var current = Directory.CreateDirectory(Path.Combine(_tempDir, "apache-new")).FullName;
+        string Log(string dir, string name, int minutesAgo)
+        {
+            var path = Path.Combine(dir, name);
+            File.WriteAllText(path, "");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-minutesAgo));
+            return path;
+        }
+        var http = Log(current, "shop.loc-access.log", 60);
+        var https = Log(current, "shop.loc-ssl-access.log", 1);
+        var previous = Log(older, "shop.loc-ssl-access.log", 600);
+        Log(current, "blog.loc-access.log", 0);
+
+        Assert.Equal([https, http, previous], AccessLogInspector.SiteLogs([older, current], "shop.loc"));
+    }
 }

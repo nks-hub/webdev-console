@@ -61,6 +61,21 @@ public static class AccessLogInspector
     }
 
     /// <summary>
+    /// A site's access logs in <paramref name="logsDirs"/>, the one written last first. Turning HTTPS
+    /// on or updating Apache moves the traffic to another file and leaves the old one in place.
+    /// </summary>
+    public static IReadOnlyList<string> SiteLogs(IEnumerable<string> logsDirs, string domain) =>
+        logsDirs
+            .SelectMany(dir => new[]
+            {
+                System.IO.Path.Combine(dir, $"{domain}-ssl-access.log"),
+                System.IO.Path.Combine(dir, $"{domain}-access.log"),
+            })
+            .Where(File.Exists)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .ToList();
+
+    /// <summary>
     /// Inspects the first log file from <paramref name="candidatePaths"/>
     /// that exists on disk. Returns <c>null</c> if none are present or
     /// reads fail for any reason (permission, file locked by Apache, etc.).
