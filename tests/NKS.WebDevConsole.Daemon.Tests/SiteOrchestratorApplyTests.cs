@@ -35,6 +35,14 @@ public sealed class SiteOrchestratorApplyTests
 
         public int MaxConcurrentRemovals => Volatile.Read(ref _maxActive);
         public int RemoveCount;
+        public int ReloadCount;
+        public List<string> Generated { get; } = [];
+
+        public Task GenerateVhostAsync(SiteConfig site, CancellationToken ct = default)
+        {
+            Generated.Add(site.Domain);
+            return Task.CompletedTask;
+        }
 
         public async Task RemoveVhostAsync(string domain, CancellationToken ct = default)
         {
@@ -58,8 +66,11 @@ public sealed class SiteOrchestratorApplyTests
         public Task<ServiceStatus> GetStatusAsync(CancellationToken ct) =>
             Task.FromResult(new ServiceStatus(ServiceId, DisplayName, ServiceState.Running, null, 0, 0, TimeSpan.Zero));
 
-        public Task ReloadAsync(CancellationToken ct) =>
-            ReloadError is null ? Task.CompletedTask : Task.FromException(ReloadError);
+        public Task ReloadAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref ReloadCount);
+            return ReloadError is null ? Task.CompletedTask : Task.FromException(ReloadError);
+        }
 
         public Task InitializeAsync(CancellationToken ct) => Task.CompletedTask;
         public Task<ValidationResult> ValidateConfigAsync(CancellationToken ct) => Task.FromResult(new ValidationResult(true));
@@ -129,6 +140,75 @@ public sealed class SiteOrchestratorApplyTests
         Assert.Contains("bad config", reload.Detail);
         // The vhost itself was removed, so that step still reports success.
         Assert.Contains(result.Steps, s => s.Name == "vhost" && s.Status == SiteApplyStep.Succeeded);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_DisabledSitesInABatch_ReloadOnlyOnceAtTheEnd()
+    {
+        var apache = new ControllableHttpdModule("apache");
+        var nginx = new ControllableHttpdModule("nginx");
+        var orchestrator = Build(apache, nginx);
+
+        foreach (var domain in new[] { "a.loc", "b.loc", "c.loc" })
+            Assert.True((await orchestrator.ApplyAsync(Disabled(domain), reloadWebServer: false)).Success);
+        Assert.Equal((3, 0, 0), (apache.RemoveCount, apache.ReloadCount, nginx.ReloadCount));
+
+        Assert.True(await orchestrator.ReloadWebServerAsync());
+        Assert.Equal((1, 1), (apache.ReloadCount, nginx.ReloadCount));
+    }
+
+    [Fact]
+    public async Task RefreshVhosts_RemovesTheVhostOfAMissingPhp_AndReloadsOnce()
+    {
+        if (!OperatingSystem.IsWindows()) return; // elsewhere a vhost names only the PHP port
+        var apache = new ControllableHttpdModule("apache");
+        var orchestrator = Build(apache);
+        SiteConfig Site(string domain, string php, int nodePort = 0) => new()
+        {
+            Domain = domain, DocumentRoot = "C:/sites/" + domain, Enabled = true, PhpVersion = php, NodeUpstreamPort = nodePort,
+        };
+
+        await orchestrator.RefreshVhostsAsync([Site("old.loc", "5.1"), Site("static.loc", "none"), Site("node.loc", "5.1", 3000)]);
+
+        Assert.Equal(["static.loc", "node.loc"], apache.Generated);
+        Assert.Equal((1, 1), (apache.RemoveCount, apache.ReloadCount));
+        var failed = Assert.Single(orchestrator.LastApplyResults);
+        Assert.Equal("old.loc", failed.Domain);
+        Assert.Contains("PHP 5.1 is not installed", Assert.Single(failed.Steps).Detail);
+    }
+
+    /// <summary>Like the Node plugin: a failed start is recorded in the state, never thrown.</summary>
+    private sealed class FakeNodeModule(ServiceState state) : IServiceModule
+    {
+        public sealed record SiteStatus(string Domain, ServiceState State);
+
+        public string ServiceId => "node";
+        public string DisplayName => "Node.js";
+        public ServiceType Type => ServiceType.Other;
+        public Task StartSiteAsync(string domain, string documentRoot, int port, string startCommand, CancellationToken ct) => Task.CompletedTask;
+        public SiteStatus? GetSiteStatus(string domain) => new(domain, state);
+        public Task<ServiceStatus> GetStatusAsync(CancellationToken ct) =>
+            Task.FromResult(new ServiceStatus(ServiceId, DisplayName, state, null, 0, 0, TimeSpan.Zero));
+        public Task ReloadAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task InitializeAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<ValidationResult> ValidateConfigAsync(CancellationToken ct) => Task.FromResult(new ValidationResult(true));
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<IReadOnlyList<string>> GetLogsAsync(int lines, CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>([]);
+    }
+
+    [Theory]
+    [InlineData(ServiceState.Running, SiteApplyStep.Succeeded)]
+    [InlineData(ServiceState.Crashed, SiteApplyStep.Failed)]
+    public async Task ApplyAsync_NodeSite_ReportsWhetherTheAppIsRunning(ServiceState state, string expected)
+    {
+        var orchestrator = Build(new ControllableHttpdModule("apache"), new FakeNodeModule(state));
+        var result = await orchestrator.ApplyAsync(new SiteConfig
+        {
+            Domain = "node.loc", DocumentRoot = "C:/sites/node.loc", Enabled = true, SslEnabled = false,
+            PhpVersion = "none", NodeUpstreamPort = 3000,
+        });
+        Assert.Equal(expected, Assert.Single(result.Steps, s => s.Name == "node").Status);
     }
 
     [Fact]

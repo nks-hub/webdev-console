@@ -153,6 +153,8 @@ internal static class BinaryEndpoints
             HttpContext ctx,
             BinaryManager bm,
             SseService sse,
+            SiteManager sites,
+            SiteOrchestrator orchestrator,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator) =>
         {
             InstallBinaryRequest? req;
@@ -189,6 +191,7 @@ internal static class BinaryEndpoints
                     new BinaryInstallProgress(sse.BroadcastAsync), ctx.RequestAborted);
                 try { await sse.BroadcastAsync("binary:installed", new { app = installed.App, version = installed.Version }); }
                 catch { /* SSE fan-out is best-effort */ }
+                await RefreshSitesOnPhpAsync(req.App, installed.Version, sites, orchestrator);
                 return Results.Ok(installed);
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -203,7 +206,7 @@ internal static class BinaryEndpoints
         });
 
         app.MapDelete("/api/binaries/{app}/{version}", async (
-            string app, string version, HttpContext ctx, BinaryManager bm,
+            string app, string version, HttpContext ctx, BinaryManager bm, SiteManager sites, SiteOrchestrator orchestrator,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator) =>
         {
             try
@@ -213,6 +216,7 @@ internal static class BinaryEndpoints
                         ctx, intentValidator, "binary_uninstall", $"{app} {version}", "*binary*", ctx.RequestAborted) is { } denied)
                     return denied;
                 bm.Uninstall(app, version);
+                await RefreshSitesOnPhpAsync(app, version, sites, orchestrator);
                 return Results.NoContent();
             }
             catch (BinaryInUseException ex)
@@ -223,6 +227,16 @@ internal static class BinaryEndpoints
             catch (UnauthorizedAccessException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
     }
+
+    /// <summary>
+    /// Vhosts name the exact PHP folder, so installing or removing one changes the vhosts of the
+    /// sites on that version. Left alone, a vhost with a removed php-cgi stops Apache from reloading any site.
+    /// </summary>
+    private static Task RefreshSitesOnPhpAsync(string app, string version, SiteManager sites, SiteOrchestrator orchestrator) =>
+        app.Equals("php", StringComparison.OrdinalIgnoreCase)
+            ? orchestrator.RefreshVhostsAsync(sites.Sites.Values
+                .Where(s => s.Enabled && s.NodeUpstreamPort == 0 && InstalledPhp.Matches(s.PhpVersion, version)).ToList())
+            : Task.CompletedTask;
 
     private static IEnumerable<BinaryRelease> ForThisPlatform(IEnumerable<BinaryRelease> releases, bool? currentPlatform)
     {

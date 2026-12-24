@@ -45,25 +45,82 @@ public sealed class SiteOrchestrator
     /// <summary>The most recent apply result of every site that has been applied since the daemon started.</summary>
     public IReadOnlyCollection<SiteApplyResult> LastApplyResults => _lastApply.Values.ToList();
 
+    private static readonly string[] HttpdIds = ["apache", "nginx"];
+
     /// <summary>
-    /// Reloads Apache once if it is running; used after applying a batch of
-    /// sites with <c>reloadWebServer: false</c>. Returns false when the reload failed.
+    /// Reloads every running web server once; used after applying a batch of
+    /// sites with <c>reloadWebServer: false</c>. Returns false when a reload failed.
     /// </summary>
     public async Task<bool> ReloadWebServerAsync()
     {
+        var ok = true;
+        foreach (var module in _sp.GetServices<IServiceModule>()
+                     .Where(m => HttpdIds.Contains(m.ServiceId, StringComparer.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                if ((await module.GetStatusAsync(CancellationToken.None)).State == ServiceState.Running)
+                    await module.ReloadAsync(CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to reload {Module} after applying a batch of sites", module.ServiceId);
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
+    /// <summary>
+    /// Rewrites only the vhosts of the given sites and reloads the web server once. For changes
+    /// outside the site config (a removed PHP version, a revoked certificate) that leave vhosts
+    /// naming files which no longer exist; one such vhost makes the whole Apache config invalid.
+    /// </summary>
+    public async Task RefreshVhostsAsync(IReadOnlyCollection<SiteConfig> sites)
+    {
         var apache = _sp.GetServices<IServiceModule>()
             .FirstOrDefault(m => m.ServiceId.Equals("apache", StringComparison.OrdinalIgnoreCase));
-        if (apache is null) return true;
+        if (apache is null || sites.Count == 0) return;
+        foreach (var site in sites)
+        {
+            var gate = _applyLocks.GetOrAdd(site.Domain, static _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync();
+            try
+            {
+                var result = new SiteApplyResult(site.Domain);
+                await WriteVhostAsync(apache, site, result, CancellationToken.None);
+                if (!result.Success) await PublishApplyResultAsync(result);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        await ReloadWebServerAsync();
+    }
+
+    /// <summary>
+    /// Generates the site's Apache vhost, or removes it when the site's PHP version is not
+    /// installed: that vhost would stop Apache from loading any site.
+    /// </summary>
+    private async Task WriteVhostAsync(IServiceModule apache, SiteConfig site, SiteApplyResult result, CancellationToken ct)
+    {
         try
         {
-            if ((await apache.GetStatusAsync(CancellationToken.None)).State != ServiceState.Running) return true;
-            await apache.ReloadAsync(CancellationToken.None);
-            return true;
+            if (InstalledPhp.MissingFor(site) is { } version)
+            {
+                await InvokeAsync(apache, "RemoveVhostAsync", new object[] { site.Domain, ct });
+                _logger.LogWarning("PHP {Version} is not installed, no vhost written for {Domain}", version, site.Domain);
+                result.Fail("vhost", $"PHP {version} is not installed. Install it or choose another version for this site.");
+                return;
+            }
+            await InvokeAsync(apache, "GenerateVhostAsync", new object[] { site, ct });
+            result.Ok("vhost");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to reload Apache after applying a batch of sites");
-            return false;
+            _logger.LogError(ex, "Failed to generate vhost for {Domain}", site.Domain);
+            result.Fail("vhost", ex.Message);
         }
     }
 
@@ -97,11 +154,12 @@ public sealed class SiteOrchestrator
 
         if (!site.Enabled)
         {
-            var failures = await RemoveVhostsForDisabledSiteAsync(site.Domain, ct);
+            var failures = await RemoveVhostsForDisabledSiteAsync(site.Domain, reloadWebServer, ct);
             foreach (var (step, detail) in failures)
                 result.Fail(step, detail);
             if (!failures.Any(f => f.Step == "vhost"))
                 result.Ok("vhost", "site disabled — vhosts removed");
+            await SyncCloudflareStepAsync(site.Domain, result, ct);
             _logger.LogInformation("Site {Domain} is disabled — vhost removal finished ({Failed} failed step(s))",
                 site.Domain, failures.Count);
             await PublishApplyResultAsync(result);
@@ -141,7 +199,8 @@ public sealed class SiteOrchestrator
                 var sslPlugin = pluginLoader?.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.ssl");
                 var aliasesForCert = site.Aliases ?? Array.Empty<string>();
                 var certDir = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.SslRoot, "sites", site.Domain);
-                if (sslPlugin != null && ExistingCertCovers(certDir, site.Domain, aliasesForCert, DateTime.UtcNow))
+                if (sslPlugin != null && ExistingCertCovers(certDir, site.Domain, aliasesForCert, DateTime.UtcNow,
+                        Path.Combine(NKS.WebDevConsole.Daemon.Ssl.SslEndpoints.MkcertCaRoot(), "rootCA.pem")))
                 {
                     // Re-issuing on every apply made each daemon start run mkcert for all
                     // sites (slow start, a new certificate every time). Keep a valid one.
@@ -207,16 +266,7 @@ public sealed class SiteOrchestrator
             m.ServiceId.Equals("apache", StringComparison.OrdinalIgnoreCase));
         if (apacheModule is not null)
         {
-            try
-            {
-                await InvokeAsync(apacheModule, "GenerateVhostAsync", new object[] { site, ct });
-                result.Ok("vhost");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to generate vhost for {Domain}", site.Domain);
-                result.Fail("vhost", ex.Message);
-            }
+            await WriteVhostAsync(apacheModule, site, result, ct);
         }
         else
         {
@@ -289,8 +339,19 @@ public sealed class SiteOrchestrator
                     // Cross-ALC: invoke StartSiteAsync(domain, documentRoot, port, startCommand, ct)
                     await InvokeAsync(nodeModule, "StartSiteAsync",
                         new object[] { site.Domain, site.DocumentRoot, site.NodeUpstreamPort, site.NodeStartCommand ?? "", ct });
-                    _logger.LogInformation("Node.js process started for {Domain} on port {Port}", site.Domain, site.NodeUpstreamPort);
-                    result.Ok("node");
+                    // The plugin records a failed or timed-out start in the process state and
+                    // returns normally, so the state has to be read back.
+                    var state = NodeSiteState(nodeModule, site.Domain);
+                    if (state is null or nameof(ServiceState.Running))
+                    {
+                        _logger.LogInformation("Node.js process started for {Domain} on port {Port}", site.Domain, site.NodeUpstreamPort);
+                        result.Ok("node");
+                    }
+                    else
+                    {
+                        _logger.LogWarning("Node.js process for {Domain} is {State} after start", site.Domain, state);
+                        result.Fail("node", $"The app did not start listening on port {site.NodeUpstreamPort} (state: {state}). See the Node.js log.");
+                    }
                 }
                 else
                 {
@@ -350,20 +411,32 @@ public sealed class SiteOrchestrator
         // cloudflare.enabled, so saving a site in the UI immediately pushes the
         // public hostname live without a manual "Sync all sites" click. Best-effort:
         // logs and continues if the plugin isn't loaded or the tunnel isn't set up.
+        await SyncCloudflareStepAsync(site.Domain, result, ct);
+
+        _logger.LogInformation("Site {Domain} applied ({Failed} failed step(s))",
+            site.Domain, result.Steps.Count(st => st.Status == SiteApplyStep.Failed));
+        await PublishApplyResultAsync(result);
+        return result;
+    }
+
+    private async Task SyncCloudflareStepAsync(string domain, SiteApplyResult result, CancellationToken ct)
+    {
         try
         {
             await SyncCloudflareIfConfiguredAsync(ct);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning("Cloudflare sync failed for {Domain}: {Error}", site.Domain, ex.Message);
+            _logger.LogWarning("Cloudflare sync failed for {Domain}: {Error}", domain, ex.Message);
             result.Fail("cloudflare", ex.Message);
         }
+    }
 
-        _logger.LogInformation("Site {Domain} applied ({Failed} failed step(s))",
-            site.Domain, result.Steps.Count(st => st.Status == SiteApplyStep.Failed));
-        await PublishApplyResultAsync(result);
-        return result;
+    /// <summary>State of a site's Node.js process, or null when the plugin does not report one.</summary>
+    private static string? NodeSiteState(IServiceModule nodeModule, string domain)
+    {
+        var status = nodeModule.GetType().GetMethod("GetSiteStatus")?.Invoke(nodeModule, new object[] { domain });
+        return status?.GetType().GetProperty("State")?.GetValue(status)?.ToString();
     }
 
     /// <summary>
@@ -434,114 +507,14 @@ public sealed class SiteOrchestrator
             return;
         }
 
-        // Partition sites into:
-        //   enabled — have a live ingress rule + a proxied CNAME
-        //   dormant — previously enabled but the user just turned the toggle
-        //             off. We keep the sub-config around so re-enabling is
-        //             one click, but we must delete the CNAME from the zone
-        //             (user asked: "deaktivace by mela zrusit i dns zaznam")
-        //             so the public hostname stops resolving.
-        var sm = _sp.GetRequiredService<SiteManager>();
-        var enabledSites = sm.Sites.Values
-            .Where(s => s.Cloudflare is { Enabled: true }
-                     && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneId)
-                     && !string.IsNullOrWhiteSpace(s.Cloudflare.Subdomain))
-            .ToList();
-        var dormantSites = sm.Sites.Values
-            .Where(s => s.Cloudflare is { Enabled: false }
-                     && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneId)
-                     && !string.IsNullOrWhiteSpace(s.Cloudflare.Subdomain)
-                     && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneName))
-            .ToList();
-
-        // Upsert CNAMEs for the currently enabled set.
-        var upsertMethod = apiType.GetMethod("UpsertCnameToTunnelAsync");
-        foreach (var s in enabledSites)
-        {
-            var cf = s.Cloudflare!;
-            var fullName = $"{cf.Subdomain}.{cf.ZoneName}";
-            try
-            {
-                var t = (Task)upsertMethod!.Invoke(api,
-                    new object[] { cf.ZoneId, fullName, tunnelId, ct })!;
-                await t;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning("DNS upsert failed for {Domain}: {Error}", s.Domain, ex.Message);
-            }
-        }
-
-        // Delete CNAMEs for the dormant set so disabling a site actually
-        // takes its public hostname offline at the DNS layer, not just in
-        // the tunnel routing table.
-        var deleteMethod = apiType.GetMethod("DeleteCnameByNameAsync");
-        foreach (var s in dormantSites)
-        {
-            var cf = s.Cloudflare!;
-            var fullName = $"{cf.Subdomain}.{cf.ZoneName}";
-            try
-            {
-                var t = (Task)deleteMethod!.Invoke(api,
-                    new object[] { cf.ZoneId, fullName, ct })!;
-                await t;
-                _logger.LogInformation("Deleted CNAME {Fqdn} for deactivated site {Domain}", fullName, s.Domain);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning("DNS delete failed for dormant {Domain}: {Error}", s.Domain, ex.Message);
-            }
-        }
-
-        // Rebuild the ingress from the current enabled set so disabling a site
-        // actually strips its rule — we can't PATCH a single rule, the whole
-        // ingress array is replaced.
-        var ruleType = apiType.Assembly.GetType("NKS.WebDevConsole.Plugin.Cloudflare.TunnelIngressRule")!;
-        var ruleListType = typeof(List<>).MakeGenericType(ruleType);
-        var ruleList = (System.Collections.IList)Activator.CreateInstance(ruleListType)!;
-        var ruleCtor = ruleType.GetConstructors().First();
-        foreach (var s in enabledSites)
-        {
-            var cf = s.Cloudflare!;
-            var hostname = $"{cf.Subdomain}.{cf.ZoneName}";
-
-            // Choose between http://localhost:{httpPort} and https://localhost:{httpsPort}
-            // based on whether the local vhost has SSL enabled. Critical: sites with
-            // sslEnabled have an Apache HTTP→HTTPS redirect (`RewriteRule ^(.*)$
-            // https://%{HTTP_HOST}$1 [R=301,L]`). If cloudflared forwards to plain HTTP,
-            // Apache bounces every request to https://{local-domain} which is not
-            // publicly reachable — visitor gets a redirect loop + DNS error.
-            // Going straight to local HTTPS with noTLSVerify + originServerName sends
-            // mkcert-signed traffic directly to the HTTPS vhost, skipping the redirect.
-            string service;
-            string? originServerName = null;
-            bool noTLSVerify = false;
-
-            if (s.SslEnabled)
-            {
-                var httpsPort = s.HttpsPort > 0 ? s.HttpsPort : 443;
-                service = $"https://localhost:{httpsPort}";
-                originServerName = s.Domain;
-                noTLSVerify = true; // mkcert-signed certs aren't publicly trusted
-            }
-            else
-            {
-                var httpPort = s.HttpPort > 0 ? s.HttpPort : 80;
-                service = $"http://localhost:{httpPort}";
-            }
-
-            // Ctor signature: (Hostname, Service, HttpHostHeader?, OriginServerName?, NoTLSVerify)
-            ruleList.Add(ruleCtor.Invoke(new object?[]
-            {
-                hostname, service, s.Domain, originServerName, noTLSVerify,
-            }));
-        }
-
-        var ingressMethod = apiType.GetMethod("UpdateTunnelIngressAsync");
-        var ingressTask = (Task)ingressMethod!.Invoke(api, new object[] { tunnelId, ruleList, ct })!;
-        await ingressTask;
-
-        _logger.LogInformation("Cloudflare sync complete: {Count} rule(s) pushed", enabledSites.Count);
+        var outcome = await NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.RunAsync(
+            api, tunnelId, _sp.GetRequiredService<SiteManager>().Sites.Values,
+            NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.WebServerPorts(_sp.GetServices<IServiceModule>()), ct);
+        foreach (var host in outcome.Deleted)
+            _logger.LogInformation("Deleted CNAME {Fqdn} of unpublished site {Domain}", host.Name, host.Domain);
+        foreach (var failure in outcome.Failures)
+            _logger.LogWarning("Cloudflare DNS update of {Fqdn} failed for {Domain}: {Error}", failure.Name, failure.Domain, failure.Error);
+        _logger.LogInformation("Cloudflare sync complete: {Count} site(s) published", outcome.Published.Count);
     }
 
     /// <summary>
@@ -552,13 +525,13 @@ public sealed class SiteOrchestrator
     /// naming the module) so the caller can report them instead of claiming
     /// the vhosts were removed.
     /// </summary>
-    private async Task<List<(string Step, string Detail)>> RemoveVhostsForDisabledSiteAsync(string domain, CancellationToken ct)
+    private async Task<List<(string Step, string Detail)>> RemoveVhostsForDisabledSiteAsync(
+        string domain, bool reloadWebServer, CancellationToken ct)
     {
         var failures = new List<(string Step, string Detail)>();
         var modules = _sp.GetServices<IServiceModule>().ToList();
 
-        var httpdIds = new[] { "apache", "nginx" };
-        foreach (var id in httpdIds)
+        foreach (var id in HttpdIds)
         {
             var mod = modules.FirstOrDefault(m =>
                 m.ServiceId.Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -582,6 +555,7 @@ public sealed class SiteOrchestrator
                 failures.Add(("vhost", $"{id}: {ex.Message}"));
             }
 
+            if (!reloadWebServer) continue;
             try
             {
                 var status = await mod.GetStatusAsync(ct);
@@ -681,9 +655,11 @@ public sealed class SiteOrchestrator
     /// <summary>
     /// True when <paramref name="certDir"/> holds a cert.pem + key.pem pair whose
     /// certificate is valid for at least 30 more days and names the domain and
-    /// every alias (DNS names incl. wildcards, IP aliases as IP SANs).
+    /// every alias (DNS names incl. wildcards, IP aliases as IP SANs). When
+    /// <paramref name="caPem"/> exists it must also be signed by that CA: a certificate
+    /// restored from another PC, or issued before mkcert's CA was re-created, is not trusted here.
     /// </summary>
-    internal static bool ExistingCertCovers(string certDir, string domain, IEnumerable<string> aliases, DateTime nowUtc)
+    internal static bool ExistingCertCovers(string certDir, string domain, IEnumerable<string> aliases, DateTime nowUtc, string? caPem = null)
     {
         var certPath = Path.Combine(certDir, "cert.pem");
         if (!File.Exists(certPath) || !File.Exists(Path.Combine(certDir, "key.pem"))) return false;
@@ -691,12 +667,24 @@ public sealed class SiteOrchestrator
         {
             using var cert = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPemFile(
                 certPath, Path.Combine(certDir, "key.pem"));
-            return CertCovers(cert, domain, aliases, nowUtc);
+            return CertCovers(cert, domain, aliases, nowUtc)
+                && (caPem is null || !File.Exists(caPem) || SignedBy(cert, caPem));
         }
         catch
         {
             return false; // unreadable or key mismatch: let the plugin issue a new one
         }
+    }
+
+    private static bool SignedBy(System.Security.Cryptography.X509Certificates.X509Certificate2 cert, string caPem)
+    {
+        using var ca = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(caPem);
+        using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
+        chain.ChainPolicy.TrustMode = System.Security.Cryptography.X509Certificates.X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(ca);
+        chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+        return chain.Build(cert);
     }
 
     internal static bool CertCovers(System.Security.Cryptography.X509Certificates.X509Certificate2 cert,

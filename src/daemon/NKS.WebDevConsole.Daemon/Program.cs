@@ -990,6 +990,7 @@ app.Lifetime.ApplicationStarted.Register(() =>
             int regenerated = 0;
             foreach (var (_, siteCfg) in siteRegistry.Sites)
             {
+                if (!siteCfg.Enabled || InstalledPhp.MissingFor(siteCfg) is not null) continue;
                 try
                 {
                     var task = generateVhost.Invoke(apache,
@@ -1385,6 +1386,9 @@ if (skipAutoStart)
 // the ApplicationStarted background task below (after Kestrel binds), never
 // on the boot thread.
 Func<Task> autoStartServicesAsync = () => Task.CompletedTask;
+// A web server that did not start because of a stale vhost (removed PHP version or
+// certificate) gets one more try after the re-apply has rewritten the vhosts.
+Func<Task> retryWebServersAsync = () => Task.CompletedTask;
 if (autoStartEnabled)
 {
     var modules = app.Services.GetServices<IServiceModule>().ToList();
@@ -1417,9 +1421,8 @@ if (autoStartEnabled)
     // hands the reason to /api/services so the UI can show it.
     var autoStartTracker = app.Services.GetRequiredService<ServiceRunTracker>();
     var autoStartLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("AutoStart");
-    autoStartServicesAsync = async () =>
-    {
-    var startTasks = modules.Select(async module =>
+    var failedStarts = new System.Collections.Concurrent.ConcurrentQueue<IServiceModule>();
+    async Task StartModuleAsync(IServiceModule module)
     {
         var pid = serviceIdToPluginId.GetValueOrDefault(module.ServiceId);
         if (pid is not null && !enabledPluginIds.Contains(pid))
@@ -1466,6 +1469,7 @@ if (autoStartEnabled)
                 moduleCts.Cancel();
                 Console.WriteLine($"[auto-start] {module.ServiceId}: timed out after 50s — continuing");
                 autoStartTracker.RecordStartFailure(module.ServiceId, "Automatic start did not finish within 50 seconds.");
+                failedStarts.Enqueue(module);
                 return;
             }
             await startTask;
@@ -1476,10 +1480,12 @@ if (autoStartEnabled)
         {
             Console.WriteLine($"[auto-start] {module.ServiceId} failed: {ex.Message}");
             autoStartTracker.RecordStartFailure(module.ServiceId, ex.Message);
+            failedStarts.Enqueue(module);
         }
-    });
-    await Task.WhenAll(startTasks);
-    };
+    }
+    autoStartServicesAsync = () => Task.WhenAll(modules.Select(StartModuleAsync));
+    retryWebServersAsync = () => Task.WhenAll(failedStarts.ToArray()
+        .Where(m => m.Type == ServiceType.WebServer).Select(StartModuleAsync));
 }
 
 // F-stability (bind-first): run service auto-start + startup site re-apply
@@ -1496,7 +1502,11 @@ app.Lifetime.ApplicationStarted.Register(() =>
             .CreateLogger("StartupBackground");
         try { await autoStartServicesAsync(); }
         catch (Exception ex) { bgLogger.LogError(ex, "Background service auto-start failed"); }
-        try { await reapplySitesAsync(); }
+        try
+        {
+            await reapplySitesAsync();
+            await retryWebServersAsync();
+        }
         catch (Exception ex) when (app.Lifetime.ApplicationStopping.IsCancellationRequested)
         {
             // A stop during the (long) startup re-apply disposes services under it.
@@ -1677,7 +1687,8 @@ record HostsEntryDto(
     string? Comment,
     int LineNumber);
 
-record HostsApplyRequest(List<HostsApplyEntry> Entries);
+// Baseline: the rows the client loaded; when given, the WDC block must still match them.
+record HostsApplyRequest(List<HostsApplyEntry> Entries, List<HostsApplyEntry>? Baseline = null);
 // LineNumber > 0 marks a row read from the file (GET /api/hosts); rows without it are new.
 record HostsApplyEntry(bool Enabled, string Ip, string Hostname, string Source, string? Comment, int? LineNumber = null);
 record HostsRestoreRequest(string? Path, string? Content);

@@ -46,6 +46,50 @@ public class CertCoversSiteTests
     }
 
     [Fact]
+    public void Cert_from_another_authority_is_reissued()
+    {
+        var dir = Directory.CreateTempSubdirectory("wdc-cert-test-").FullName;
+        try
+        {
+            using var ours = MakeCa();
+            // Same subject as a CA re-created on this PC, but a different key.
+            using var theirs = MakeCa();
+            var caPem = Path.Combine(dir, "rootCA.pem");
+            File.WriteAllText(caPem, ours.ExportCertificatePem());
+            bool Kept() => SiteOrchestrator.ExistingCertCovers(dir, "shop.loc", [], DateTime.UtcNow, caPem);
+
+            Issue(ours, dir);
+            Assert.True(Kept());
+            Issue(theirs, dir);
+            Assert.False(Kept());
+            // Without a CA on this PC there is nothing to compare with.
+            File.Delete(caPem);
+            Assert.True(Kept());
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static X509Certificate2 MakeCa()
+    {
+        using var key = RSA.Create(2048);
+        var req = new CertificateRequest("CN=mkcert test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        return req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(3000));
+    }
+
+    private static void Issue(X509Certificate2 ca, string dir)
+    {
+        using var key = RSA.Create(2048);
+        var req = new CertificateRequest("CN=shop.loc", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("shop.loc");
+        req.CertificateExtensions.Add(san.Build());
+        using var cert = req.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(800), RandomNumberGenerator.GetBytes(8));
+        File.WriteAllText(Path.Combine(dir, "cert.pem"), cert.ExportCertificatePem());
+        File.WriteAllText(Path.Combine(dir, "key.pem"), key.ExportPkcs8PrivateKeyPem());
+    }
+
+    [Fact]
     public void Missing_files_mean_no_cert()
     {
         var dir = Path.Combine(Path.GetTempPath(), "wdc-cert-test-" + Guid.NewGuid().ToString("N"));

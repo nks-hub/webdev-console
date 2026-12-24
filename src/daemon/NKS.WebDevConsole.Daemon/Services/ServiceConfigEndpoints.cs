@@ -158,7 +158,9 @@ internal static class ServiceConfigEndpoints
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return Results.BadRequest(new { error = "path is required" });
 
-            await configManager.SaveAsync(id, body.Path, body.Content ?? string.Empty, ctx.RequestAborted);
+            // From here on a closed window must not cancel anything: a stop without the start
+            // that follows would leave the service down.
+            await configManager.SaveAsync(id, body.Path, body.Content ?? string.Empty, CancellationToken.None);
 
             var modules = sp.GetServices<IServiceModule>();
             var module = modules.FirstOrDefault(m => m.ServiceId.Equals(id, StringComparison.OrdinalIgnoreCase)
@@ -166,14 +168,14 @@ internal static class ServiceConfigEndpoints
             if (module == null)
                 return Results.Ok(new { saved = true, applied = false, restarted = false, message = "Configuration saved. No matching service module found to apply changes." });
 
-            var status = await module.GetStatusAsync(ctx.RequestAborted);
+            var status = await module.GetStatusAsync(CancellationToken.None);
             if (status.State != ServiceState.Running)
                 return Results.Ok(new { saved = true, applied = false, restarted = false, message = "Configuration saved. Service is stopped, so changes will apply on next start." });
 
             try
             {
-                await module.StopAsync(ctx.RequestAborted);
-                await module.StartAsync(ctx.RequestAborted);
+                await module.StopAsync(CancellationToken.None);
+                await module.StartAsync(CancellationToken.None);
                 return Results.Ok(new { saved = true, applied = true, restarted = true, message = "Configuration saved and service restarted." });
             }
             catch (Exception ex)

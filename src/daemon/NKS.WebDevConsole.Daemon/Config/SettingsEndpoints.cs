@@ -223,12 +223,13 @@ internal static class SettingsEndpoints
                                     int regenerated = 0;
                                     foreach (var (_, siteCfg) in siteRegistry.Sites)
                                     {
+                                        if (!siteCfg.Enabled || InstalledPhp.MissingFor(siteCfg) is not null) continue;
                                         try
                                         {
                                             // Signature is GenerateVhostAsync(SiteConfig site, CancellationToken ct = default).
                                             // Pass the optional CT explicitly so reflection doesn't trip on default-arg metadata.
                                             var task = generateVhost.Invoke(module,
-                                                new object[] { siteCfg, ctx.RequestAborted }) as Task;
+                                                new object[] { siteCfg, CancellationToken.None }) as Task;
                                             if (task is not null) await task;
                                             regenerated++;
                                         }
@@ -261,7 +262,8 @@ internal static class SettingsEndpoints
                     if (reload is null) continue;
                     try
                     {
-                        var result = reload.Invoke(module, new object[] { ctx.RequestAborted });
+                        // Reload may be a stop + start; a closed window must not leave the service stopped.
+                        var result = reload.Invoke(module, new object[] { CancellationToken.None });
                         if (result is Task t) await t;
                     }
                     catch (Exception ex)

@@ -251,6 +251,8 @@ internal static class SslEndpoints
         app.MapDelete("/api/ssl/certs/{domain}", async (
             string domain,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator,
+            SiteManager sites,
+            SiteOrchestrator orchestrator,
             HttpContext ctx,
             CancellationToken ct) =>
         {
@@ -275,6 +277,10 @@ internal static class SslEndpoints
             try
             {
                 var success = (bool)method.Invoke(sslPlugin.Instance, new object[] { domain })!;
+                // The live vhost still names the deleted files. Without them the template leaves
+                // the HTTPS block out, so the site falls back to HTTP.
+                if (success && sites.Get(domain) is { Enabled: true } site)
+                    await orchestrator.RefreshVhostsAsync([site]);
                 return success
                     ? Results.Ok(new { ok = true, message = $"Certificate for {domain} revoked" })
                     : Results.NotFound(new { ok = false, code = "not_found", message = $"No certificate found for {domain}" });
