@@ -5,7 +5,7 @@ namespace NKS.WebDevConsole.Daemon.Services;
 
 /// <summary>
 /// Per-user opt-in consent storage for Sentry crash reporting and anonymous
-/// telemetry. Phase 7 plan item "#111 Sentry/telemetry opt-in with explicit consent".
+/// telemetry. Phase 7 plan item "Sentry/telemetry opt-in with explicit consent".
 ///
 /// The wdc daemon **never** sends any telemetry unless the user has actively
 /// opted in via the Settings page. Consent is persisted to

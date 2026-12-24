@@ -1,5 +1,5 @@
 #!/bin/bash
-# Phase D (#109-D2) — end-to-end validation that the cutover toggle
+# Phase D: end-to-end validation that the cutover toggle
 # actually flips authority for the 11 gated endpoints (see
 # /api/admin/plugin-readiness gatedEndpoints[] for the live list).
 #
@@ -21,10 +21,10 @@
 
 set -euo pipefail
 
-PORT_FILE="/c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.port"
-DAEMON_DIR="/c/work/sources/nks-ws/src/daemon/NKS.WebDevConsole.Daemon"
+PORT_FILE="${TEMP:-/tmp}/nks-wdc-daemon.port"
+DAEMON_DIR="$(cd "$(dirname "$0")/.." && pwd)/src/daemon/NKS.WebDevConsole.Daemon"
 DAEMON_BIN="$DAEMON_DIR/bin/Debug/net9.0/NKS.WebDevConsole.Daemon.dll"
-LOG="/c/Users/LuRy/AppData/Local/Temp/wdc-daemon.log"
+LOG="${TEMP:-/tmp}/wdc-daemon.log"
 
 GRN=$'\033[32m'
 YEL=$'\033[33m'

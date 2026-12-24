@@ -34,14 +34,14 @@
             🔓 {{ t('deploySettings.mcpGrantsBadge', { n: mcpGrantsCount }) }}
           </el-tag>
         </el-tooltip>
-        <!-- #109 — surface which backend the daemon will route deploys
+        <!-- Surface which backend the daemon will route deploys
              through. Today (host-native) it shows "built-in" so operators
              know the LocalDeployBackend is in charge; once the
              nks.wdc.deploy plugin is loaded after restart it flips to
              "plugin v<version>" so the migration progress is visible
              without reading the daemon log. Static text for now — a
-             follow-up "Switch backend" CTA arrives in #109-D1. -->
-        <!-- #109-D1+: badge becomes a popover trigger when readiness
+             follow-up "Switch backend" CTA arrives in a later phase. -->
+        <!-- Badge becomes a popover trigger when readiness
              diagnostic is loaded. Click → see blockers + recommendation
              from /api/admin/plugin-readiness inline. Falls back to plain
              tooltip when readiness fetch failed (older daemons or net
@@ -365,7 +365,7 @@
         </div>
       </el-tab-pane>
 
-      <!-- ── C: Hooks (redesign #155 — card per hook) ─────────────── -->
+      <!-- ── C: Hooks (redesign card per hook) ─────────────── -->
       <el-tab-pane name="hooks" :label="t('deploySettings.tabs.hooks')">
         <div class="section-body">
           <div class="section-intro">
@@ -521,7 +521,7 @@
         </div>
       </el-tab-pane>
 
-      <!-- ── D: Notifications (redesign #156 — per-channel cards) ─── -->
+      <!-- ── D: Notifications (redesign per-channel cards) ─── -->
       <el-tab-pane name="notifications" :label="t('deploySettings.tabs.notifications')">
         <div class="section-body">
           <div class="section-intro">
@@ -674,7 +674,7 @@
         </div>
       </el-tab-pane>
 
-      <!-- ── E: Advanced (redesign #171 — grouped into Lifecycle + Env cards) ── -->
+      <!-- ── E: Advanced (redesign grouped into Lifecycle + Env cards) ── -->
       <el-tab-pane name="advanced" :label="t('deploySettings.tabs.advanced')">
         <div class="section-body">
           <div class="section-intro">
@@ -1168,10 +1168,10 @@ function goToMcpGrants(): void {
   router.push({ path: '/mcp/grants', query: { target: props.domain } })
 }
 
-// #109 — deploy backend identity badge in the header. Two-source
+// Deploy backend identity badge in the header. Two-source
 // detection so the badge reflects the EFFECTIVE backend, not just
 // plugin presence:
-//   1. X-Wdc-Backend-Mode response header (#109-D1) — authoritative
+//   1. X-Wdc-Backend-Mode response header — authoritative
 //      "which handler ACTUALLY served this request" signal. Values:
 //      "built-in" (default, host's Program.cs handlers) or "plugin"
 //      (after the operator flips deploy.useLegacyHostHandlers=false
@@ -1188,7 +1188,7 @@ function goToMcpGrants(): void {
 // never blocks the settings panel from rendering.
 const deployBackendVersion = ref<string | null>(null)
 const deployBackendEffectiveMode = ref<'built-in' | 'plugin' | null>(null)
-// #109-D1+: cached readiness payload from /api/admin/plugin-readiness.
+// Cached readiness payload from /api/admin/plugin-readiness.
 // When non-null, the badge becomes a popover trigger showing blockers +
 // recommendation inline. Null when fetch fails (old daemon binaries
 // pre-D1 don't expose this endpoint) — UI falls back to plain tooltip.
@@ -1776,7 +1776,7 @@ defineExpose({ saveSettings })
 .mcp-grants-tag:hover {
   background: var(--el-color-info-light-7);
 }
-/* #109 — backend identity badge sits next to grants tag in the header.
+/* Backend identity badge sits next to grants tag in the header.
    Static (no click), default cursor distinguishes it from clickable tags. */
 .deploy-backend-tag {
   margin-left: var(--wdc-space-1);
@@ -1963,7 +1963,7 @@ defineExpose({ saveSettings })
   font-size: 13px;
 }
 
-/* Advanced redesign #171 — Lifecycle + Env cards */
+/* Advanced redesign Lifecycle + Env cards */
 .advanced-grid {
   display: grid;
   gap: var(--wdc-space-3);
@@ -2005,7 +2005,7 @@ defineExpose({ saveSettings })
   font-size: 12px;
 }
 
-/* Notifications redesign #156 — per-channel cards */
+/* Notifications redesign per-channel cards */
 .notify-grid {
   display: grid;
   gap: var(--wdc-space-3);
@@ -2052,7 +2052,7 @@ defineExpose({ saveSettings })
   flex-wrap: wrap;
 }
 
-/* Hooks redesign #155 — card grid */
+/* Hooks redesign card grid */
 .hooks-grid {
   display: flex;
   flex-direction: column;

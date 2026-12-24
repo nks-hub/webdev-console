@@ -399,7 +399,7 @@ function daemonPost(path: string, timeoutMs = 5000): Promise<void> {
       }
     )
     req.on('error', reject)
-    req.setTimeout(5000, () => { req.destroy(); reject(new Error('timeout')) })
+    req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error('timeout')) })
     req.end()
   })
 }
@@ -1471,7 +1471,7 @@ async function updateTray() {
   return
 }
 
-// Task 16: tray icon now uses pre-rendered NKS logo + state-color corner
+// Tray icon now uses pre-rendered NKS logo + state-color corner
 // dot (green/red/yellow/gray). The old procedural colored-circle fallback
 // is kept as an in-process failsafe if the asset files can't be located
 // (e.g. custom build layouts).
@@ -2173,7 +2173,7 @@ ipcMain.handle('renderer-log', (_evt, payload: { level?: string; args?: unknown[
   }
 })
 
-// #147 — cross-platform OS notifications. The renderer sends
+// Cross-platform OS notifications. The renderer sends
 // {title, body, urgency, channel, route?, key?, once?, test?}; every gate
 // (master switch, channel toggle, background-only, 60 s throttle, once per
 // key), platform option and the click → focus + navigate wiring live in

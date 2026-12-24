@@ -66,7 +66,7 @@ public partial class PluginLoader
         // case during the nksdeploy plugin migration: the daemon currently
         // owns /api/nks.wdc.deploy/* routes inline, and the plugin (in the
         // sibling webdev-console-plugins repo) registers overlapping paths.
-        // Phase #109 will move ownership to the plugin; until then, the
+        // A later phase will move ownership to the plugin; until then, the
         // host wins and the plugin's clashing endpoints are skipped with a
         // visible log so operators can see the migration is in flight.
         // Route templates that differ only by parameter NAME (e.g. host's

@@ -111,7 +111,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   rendererLog: (level: 'info' | 'warn' | 'error' | 'debug', args: unknown[]) =>
     ipcRenderer.invoke('renderer-log', { level, args }),
 
-  // #147 — cross-platform OS notifications. Renderer side fires this
+  // Cross-platform OS notifications. Renderer side fires this
   // on important events (deploy completed, MCP confirm requested, etc.)
   // and main hands off to Electron's Notification API which uses the
   // platform-native mechanism (Win toast, macOS notification centre,

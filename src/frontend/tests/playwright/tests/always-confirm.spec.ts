@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Always-confirm override coverage. Bash e2e #198 already proves the
+// Always-confirm override coverage. Bash e2e already proves the
 // validator path with full MCP caller context; this Playwright spec
 // stays at the surface where the operator interacts: the
 // mcp.always_confirm_kinds setting drives the alwaysConfirm flag on

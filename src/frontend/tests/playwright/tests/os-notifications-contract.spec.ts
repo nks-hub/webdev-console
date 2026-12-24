@@ -8,7 +8,7 @@ import {
   defaultNotificationPrefs,
 } from '../../../src/services/osNotificationShared'
 
-// Source-level contract for native OS notifications (#147). Locks the
+// Source-level contract for native OS notifications. Locks the
 // platform identity (Windows AppUserModelID), the click-route validation in
 // main, the click → focus → `navigate` IPC → router.push wiring, the i18n
 // coverage of every channel and the Settings → Notifications section.

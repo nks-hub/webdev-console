@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Phase 7.4 #109-D1+ iter 11 — readiness ↔ settings round-trip contract.
+// Readiness ↔ settings round-trip contract.
 //
 // Settings.vue's locked toggle binds disabled state to readiness.readyToFlip,
 // and DeploySettingsPanel.vue's popover surfaces readiness.blockers. Both
@@ -16,7 +16,7 @@ import { test, expect } from './_fixtures'
 // If a future refactor decouples the readiness echo from SettingsStore,
 // the UI's lock state will drift silently — this test catches that loud.
 
-test.describe('Readiness ↔ settings round-trip (#109-D1+)', () => {
+test.describe('Readiness ↔ settings round-trip', () => {
   test('useLegacyHostHandlers flip echoes through plugin-readiness', async ({ authedRequest }) => {
     // Iter 34 — defensive baseline reset. If a previous test run was
     // killed mid-test (signal interrupt), the setting may still be 'false'

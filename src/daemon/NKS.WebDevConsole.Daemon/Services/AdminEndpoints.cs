@@ -30,7 +30,7 @@ internal static class AdminEndpoints
 {
     public static void MapAdminEndpoints(this WebApplication app, bool legacyHostHandlersAtBoot)
     {
-        // Phase 7.4 #109-D1 — plugin migration readiness diagnostic. Operator
+        // Plugin migration readiness diagnostic. Operator
         // (or future automation) reads this before flipping
         // deploy.useLegacyHostHandlers=false to know whether the plugin has
         // feature parity. Returns a structured advisory:
@@ -59,7 +59,7 @@ internal static class AdminEndpoints
             var mode = legacyHandlers ? "built-in" : "plugin";
             // Today's static blockers for the flip — surfaced even when no
             // plugin is loaded so operators see WHY they can't flip yet.
-            // Iter 17 #109-D1+: each blocker also gets a structured detail
+            // Each blocker also gets a structured detail
             // record (phase + remediation) used when ?explain=true. Keeping
             // the flat blockers[] for back-compat with iter 5/6 consumers.
             var blockerDetails = new List<(string Summary, string Phase, string Remediation)>();

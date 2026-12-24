@@ -83,7 +83,7 @@ step "2/7  dotnet build ($CONFIG)"
 #      to tools/remote-cmd.sh which forwards Stop-Process to the
 #      wdc-restart-elevated relay client. The relay client is itself
 #      elevated, so nothing pops UAC in this shell.
-PORT_FILE="/c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.port"
+PORT_FILE="${TEMP:-/tmp}/nks-wdc-daemon.port"
 REMOTECMD="$(dirname "$0")/remote-cmd.sh"
 if [ -f "$PORT_FILE" ]; then
     PORT=$(awk 'NR==1' "$PORT_FILE")
@@ -186,7 +186,7 @@ if ! $SKIP_FE; then
     # Mirror .github/workflows/api-type-check.yml — start daemon, regen
     # generated-types.ts, fail if it drifted from committed file. This is
     # the most-missed CI check because the drift is silent locally.
-    PORT_FILE="/c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.port"
+    PORT_FILE="${TEMP:-/tmp}/nks-wdc-daemon.port"
     if [ ! -f "$PORT_FILE" ]; then
         REBUILD="$(dirname "$0")/dev-daemon-rebuild.sh"
         if [ -x "$REBUILD" ]; then

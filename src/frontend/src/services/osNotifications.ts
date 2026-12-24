@@ -1,5 +1,5 @@
 /**
- * #147 — OS notifications service. Single facade that any feature can
+ * OS notifications service. Single facade that any feature can
  * import and call without knowing whether Electron's preload bridge is
  * available (renderer in browser dev mode falls back to `console.info`
  * so dev still works without the desktop shell).

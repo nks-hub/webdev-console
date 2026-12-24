@@ -226,7 +226,7 @@ function startDeploySse(): void {
       // The banner stays authoritative for the queue + expiry; the toast
       // gives one-click Approve/Reject right where the operator's eyes are.
       void showMcpConfirmToast(evt)
-      // #147 — fire OS notification so the operator sees the request
+      // Fire OS notification so the operator sees the request
       // even when the WDC window is in the background. Click → MCP intents.
       notifyMcpConfirm({ ...evt, kindLabel: mcpKindLabel(evt) })
     },
@@ -239,7 +239,7 @@ function startDeploySse(): void {
       closeMcpConfirmToast(evt.intentId)
       mcpConfirmStore.handleIntentChanged(evt)
     },
-    // #147 — surface deploy completion in OS notification center so a
+    // Surface deploy completion in OS notification center so a
     // long-running deploy doesn't require the operator to keep the
     // window foregrounded to know when it finished.
     'deploy:complete': (data) => {

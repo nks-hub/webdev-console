@@ -66,7 +66,7 @@ public sealed class PluginCatalogSyncService : BackgroundService
                         _logger.LogDebug("Plugin auto-sync: catalog has {C} entries, all cached", catalogCount);
                 }
 
-                // Task 36: record lastSyncAt so Settings > About can display
+                // Record lastSyncAt so Settings > About can display
                 // "Last synced: <relative>" instead of an indefinite
                 // "nesynchronizováno" after the first successful refresh.
                 _settings.Set("catalog", "plugin.lastSyncAt", DateTime.UtcNow.ToString("o"));

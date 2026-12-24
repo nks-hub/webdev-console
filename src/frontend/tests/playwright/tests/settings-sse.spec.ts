@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Phase 7.4 #109-D1+ iter 35 — verify the iter 28 deploy:settings-changed
+// Verify the iter 28 deploy:settings-changed
 // SSE broadcast fires on deploy.* settings save. The bash AAA section
 // already covers this end-to-end via curl -N; Playwright version uses
 // fetch with a streaming body reader so the contract is locked from
@@ -10,7 +10,7 @@ import { test, expect } from './_fixtures'
 // Pattern: open /api/events stream, fire PUT /api/settings, scan the
 // chunked body for the expected event line, abort.
 
-test.describe('SSE deploy:settings-changed broadcast (#109-D1+ iter 28)', () => {
+test.describe('SSE deploy:settings-changed broadcast', () => {
   test('PUT /api/settings with deploy.* key fires deploy:settings-changed', async ({ authedRequest, daemonAuth }) => {
     // Spawn a streaming fetch — Playwright's request fixture exposes
     // body() but not chunked reading; we use the underlying URL +

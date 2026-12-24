@@ -81,7 +81,7 @@
         <PluginAutostartSwitch :plugin="manifest" />
       </div>
 
-      <!-- Task 26: plugin-delivered custom UI bundle. When the plugin's
+      <!-- Plugin-delivered custom UI bundle. When the plugin's
            manifest declares { pageBundleUrl }, lazy-load it (UMD/ESM)
            and mount as the primary page body. Schema-driven panels then
            serve as a fallback when no bundle is declared. -->
@@ -133,7 +133,7 @@ const pluginsStore = usePluginsStore()
 const loading = ref(false)
 const loadError = ref('')
 
-// Task 26: lazy-loaded plugin page bundle (UMD/ESM). Non-null when the
+// Lazy-loaded plugin page bundle (UMD/ESM). Non-null when the
 // plugin's manifest declares pageBundleUrl AND the bundle resolved
 // successfully. shallowRef to avoid Vue reactively walking the entire
 // component tree (components are immutable).
@@ -193,7 +193,7 @@ const pluginDescription = computed(() => {
 const daemonStore = useDaemonStore()
 const uiDef = computed(() => pluginsStore.getPanelUi(props.id, daemonStore.services.map(s => s.id)))
 
-// Task 26: watch manifest for pageBundleUrl and lazy-load when it shows up.
+// Watch manifest for pageBundleUrl and lazy-load when it shows up.
 // Using watch rather than onMounted-only so plugin reloads (hot-swap
 // during dev, or catalog refresh) can swap in the bundle without a full
 // page refresh.

@@ -1095,7 +1095,7 @@ app.MapAdminEndpoints(legacyHostHandlersAtBoot);
 // middleware below share one definition.
 static bool IsDeployEnabled(HttpContext ctx) => DeployEndpoints.IsDeployEnabled(ctx);
 
-// Phase 7.4 #109-D1 — operator-controlled flag for the upcoming plugin
+// Operator-controlled flag for the upcoming plugin
 // cutover. Default TRUE (current behavior — host's Program.cs handlers
 // own /api/nks.wdc.deploy/* routes; plugin endpoints get skipped by the
 // PluginLoader.WireEndpoints route-conflict guard). Reserved for future
@@ -1145,7 +1145,7 @@ if (app.Services.GetRequiredService<NKS.WebDevConsole.Core.Interfaces.IDeployInt
 // works before relying on it. Body shape: { type, command, timeoutSeconds?,
 // description?, workingDir? }. Returns { ok, durationMs, error? }.
 //
-// Phase D (#109) — startup-time decision: when the operator has flipped
+// Phase D, decided at startup: when the operator has flipped
 // `deploy.useLegacyHostHandlers=false` we skip registering the 3
 // host-only daemon handlers below (hooks/test, notifications/test,
 // test-host-connection). Their plugin equivalents shipped in
@@ -1178,7 +1178,7 @@ app.Use(async (ctx, next) =>
             await ctx.Response.WriteAsJsonAsync(new { error = "deploy_disabled" });
             return;
         }
-        // Phase 7.4 #109-D1 — informational header surfacing which backend
+        // Informational header surfacing which backend
         // mode is in effect. Today always "built-in" because
         // useLegacyHostHandlers defaults true. Operators (and the
         // DeploySettings GUI badge / future alerting) can read this

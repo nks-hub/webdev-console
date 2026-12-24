@@ -76,7 +76,7 @@ export interface SiteInfo {
   /** Localhost only: also route localhost/127.0.0.1 through a name-based loopback vhost. */
   localhostLoopbackEnabled?: boolean
   aliases: string[]
-  /** Task 31: soft enable/disable. When false, httpd vhosts are removed
+  /** Soft enable/disable. When false, httpd vhosts are removed
    *  on apply; the TOML config stays on disk. Default true for backward
    *  compat with pre-31 sites that don't serialize the field. */
   enabled?: boolean

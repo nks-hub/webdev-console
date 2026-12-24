@@ -36,7 +36,7 @@ public class SiteConfig
     public bool LocalhostLoopbackEnabled { get; set; }
 
     /// <summary>
-    /// Task 31: soft enable/disable flag. When false, the site's TOML
+    /// Soft enable/disable flag. When false, the site's TOML
     /// config stays on disk but all httpd generators (Apache, Nginx,
     /// Caddy) write their vhost as <c>{domain}.conf.disabled</c>
     /// (comment-wrapped) instead of the active <c>{domain}.conf</c>.

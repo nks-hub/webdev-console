@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Phase 7.4 #109-D1 — `X-Wdc-Backend-Mode` response header on every
+// `X-Wdc-Backend-Mode` response header on every
 // /api/nks.wdc.deploy/* response. Locks the contract so future
 // refactors of the deploy.enabled middleware don't accidentally drop
 // the informational header (DeploySettings GUI badge + downstream
@@ -17,7 +17,7 @@ import { test, expect } from './_fixtures'
 // 404 deploy_disabled — operators see backend-mode regardless of
 // downstream handler outcome. We assert on a known-200 path here.
 
-test.describe('X-Wdc-Backend-Mode response header (#109-D1)', () => {
+test.describe('X-Wdc-Backend-Mode response header', () => {
   test('GET /api/nks.wdc.deploy/* returns X-Wdc-Backend-Mode: built-in by default', async ({ authedRequest }) => {
     const r = await authedRequest.get('/api/nks.wdc.deploy/sites/blog.loc/history')
     expect(r.status()).toBe(200)

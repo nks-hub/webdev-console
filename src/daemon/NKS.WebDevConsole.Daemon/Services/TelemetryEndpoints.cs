@@ -30,7 +30,7 @@ internal static class TelemetryEndpoints
 {
     public static void MapTelemetryEndpoints(this WebApplication app)
     {
-        // Telemetry consent — Phase 7 plan item #111.
+        // Telemetry consent — Phase 7 plan item.
         // NKS WDC sends NO telemetry by default. This endpoint lets the Settings page
         // read the current consent state and update it. No actual Sentry/metrics
         // transport is wired yet — this iteration establishes the consent gate and

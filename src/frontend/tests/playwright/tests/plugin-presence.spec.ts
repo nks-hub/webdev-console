@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Phase 7.4 #109-A3 — plugin migration smoke test, live-asserted.
+// Plugin migration smoke test, live-asserted.
 //
 // `nks.wdc.deploy` plugin DLL is staged in build/plugins/ and the
 // daemon's PluginLoader picks it up at boot. The plugin's 15 endpoint

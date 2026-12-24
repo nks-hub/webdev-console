@@ -778,7 +778,7 @@ onMounted(async () => {
       selectedDnsZoneId.value = config.defaultZoneId
       void loadDns()
     }
-    // Task 37: auto-verify stored token on mount so "Token stored (not
+    // Auto-verify stored token on mount so "Token stored (not
     // verified)" doesn't linger. Silent background probe — failures stay
     // visible via tokenVerdict badge, user can re-verify manually.
     void autoVerifyToken()

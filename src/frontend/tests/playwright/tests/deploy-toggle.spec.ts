@@ -7,7 +7,7 @@ import { test, expect } from './_fixtures'
 // This spec validates the gate from the prompt's perspective —
 // "nksdeply jako plugin vypinatelny" — by flipping the setting through
 // the public API and asserting deploy routes flip to 404. It mirrors
-// the bash e2e #105 sections in TS so a regression on the toggle's
+// the bash e2e sections in TS so a regression on the toggle's
 // short-circuit middleware (Program.cs line ~3804) breaks Playwright
 // loud, not just the bash suite.
 //

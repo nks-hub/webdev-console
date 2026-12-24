@@ -14,8 +14,8 @@
 
 set -euo pipefail
 
-PORT_FILE="/c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.port"
-DAEMON_DIR="/c/work/sources/nks-ws/src/daemon/NKS.WebDevConsole.Daemon"
+PORT_FILE="${TEMP:-/tmp}/nks-wdc-daemon.port"
+DAEMON_DIR="$(cd "$(dirname "$0")/.." && pwd)/src/daemon/NKS.WebDevConsole.Daemon"
 DAEMON_BIN="$DAEMON_DIR/bin/Debug/net9.0/NKS.WebDevConsole.Daemon.dll"
 
 GRN=$'\033[32m'
@@ -132,7 +132,7 @@ if $DO_RESPAWN; then
         err "relay respawn failed — falling back to a NON-ELEVATED daemon."
         err "Hosts-file writes will pop UAC until it is restarted via the relay."
         cd "$DAEMON_DIR"
-        nohup dotnet "$DAEMON_BIN" >/c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.log 2>&1 &
+        nohup dotnet "$DAEMON_BIN" >"${TEMP:-/tmp}/nks-wdc-daemon.log" 2>&1 &
         log "daemon PID $! (non-elevated fallback)"
     fi
     log "waiting for port file to refresh (max 15s)"
@@ -146,7 +146,7 @@ if $DO_RESPAWN; then
         fi
         sleep 1
         if [ $i -eq 15 ]; then
-            err "daemon failed to come up — check /c/Users/LuRy/AppData/Local/Temp/nks-wdc-daemon.log"
+            err "daemon failed to come up — check ${TEMP:-/tmp}/nks-wdc-daemon.log"
             exit 1
         fi
     done

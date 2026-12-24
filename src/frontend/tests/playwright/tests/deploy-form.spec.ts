@@ -36,9 +36,9 @@ test.describe('Deploy form (dry-run preview)', () => {
     expect(j.healthCheckUrl === null || typeof j.healthCheckUrl === 'string').toBe(true)
   })
 
-  test('dry-run plan exposes #188/#189 telemetry fields', async ({ authedRequest }) => {
-    // Phase 7.5+++ #188 added branch + currentRelease + totalHooksEnabled
-    // to the dry-run response; #189 added sourceLastModified so the
+  test('dry-run plan exposes telemetry fields', async ({ authedRequest }) => {
+    // The dry run reports branch + currentRelease + totalHooksEnabled
+    // in its response, and sourceLastModified so the
     // operator spots stale-source re-deploys before committing. Keep all
     // four asserted so a refactor that drops one breaks Playwright loud.
     const r = await authedRequest.post('/api/nks.wdc.deploy/sites/blog.loc/deploy', {
@@ -122,7 +122,7 @@ test.describe('Deploy form (dry-run preview)', () => {
   })
 
   test('test-host-connection probes TCP and surfaces structured result', async ({ authedRequest }) => {
-    // Host-only endpoint (#127) used by the host-edit dialog's "Test SSH"
+    // Host-only endpoint used by the host-edit dialog's "Test SSH"
     // button. Two cases: (1) reachable host:port → ok=true + latencyMs,
     // (2) unreachable → ok=false + code=socket_error|timeout.
     //

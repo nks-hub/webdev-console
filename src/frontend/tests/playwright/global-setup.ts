@@ -1,4 +1,6 @@
 import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 
 // Iter 38 — defensive global setup that runs ONCE before any test file.
 // Resets server-side settings that test specs mutate-and-restore so a
@@ -14,7 +16,7 @@ export default async function globalSetup(): Promise<void> {
   if (!process.env.WDC_E2E_LIVE) return
 
   // Read the daemon port + token written by the dev/electron daemon.
-  const portFile = `${process.env.TEMP || 'C:\\Users\\LuRy\\AppData\\Local\\Temp'}\\nks-wdc-daemon.port`
+  const portFile = path.join(os.tmpdir(), 'nks-wdc-daemon.port')
   let port = 17280
   let token = ''
   try {

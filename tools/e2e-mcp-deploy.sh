@@ -2093,7 +2093,7 @@ step "after reset + manual confirm → 202 queued" "$ZZ_FIRE2" '"status":"queued
 # ============================================================================
 echo ""; echo "${YEL}=== AAA. /api/admin/plugin-readiness contract + setting echo ===${END}"
 # ============================================================================
-# Phase 7.4 #109-D1+ — readiness diagnostic is the source-of-truth for the
+# Readiness diagnostic is the source-of-truth for the
 # Settings.vue locked toggle + DeploySettingsPanel popover. If the daemon
 # stops echoing useLegacyHostHandlers or silently flips readyToFlip without
 # shipping phase B/C/D, the UI lock breaks. This section asserts:
@@ -2179,7 +2179,7 @@ step "readiness lists gatedEndpoints array" "$BBB_R0" '"gatedEndpoints":\['
 step "gatedEndpoints includes hooks/test" "$BBB_R0" 'POST /sites/{domain}/hooks/test'
 step "gatedEndpoints includes snapshot-now" "$BBB_R0" 'POST /sites/{domain}/snapshot-now'
 step "gatedEndpoints includes history GET" "$BBB_R0" 'GET /sites/{domain}/history'
-# Iter 65 added the snapshot restore aliases (#109-D2 follow-up) — pin one
+# Iter 65 added the snapshot restore aliases; pin one
 # so a regression that drops the snapshots/{id}/restore route gets caught.
 step "gatedEndpoints includes snapshot restore alias" "$BBB_R0" 'POST /sites/{domain}/snapshots/{snapshotId}/restore'
 # Iter 93 — recommendation field is always emitted (DeploySettingsPanel +

@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures'
 
-// Phase 7.4 #109-D1 — operator-facing readiness diagnostic.
+// Operator-facing readiness diagnostic.
 // /api/admin/plugin-readiness reports whether it's safe to flip
 // deploy.useLegacyHostHandlers=false. Today readyToFlip:false because
 // phase D (plugin-only e2e) hasn't shipped — but the structured envelope
@@ -14,7 +14,7 @@ import { test, expect } from './_fixtures'
 // boot-time value (conditional handler registration honours the boot
 // value, not the live setting).
 
-test.describe('Plugin readiness diagnostic (#109-D1)', () => {
+test.describe('Plugin readiness diagnostic', () => {
   test('returns structured envelope with mode + blockers', async ({ authedRequest }) => {
     const r = await authedRequest.get('/api/admin/plugin-readiness')
     expect(r.status()).toBe(200)

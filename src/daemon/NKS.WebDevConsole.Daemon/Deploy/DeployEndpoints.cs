@@ -10,7 +10,7 @@ namespace NKS.WebDevConsole.Daemon.Deploy;
 /// rollback, groups, snapshots and the hook/notification test probes.
 ///
 /// Lifted verbatim out of Program.cs. Several registrations sit behind
-/// <c>if (legacyHostHandlersAtBoot)</c>: that is the #109 plugin-cutover
+/// <c>if (legacyHostHandlersAtBoot)</c>: that is the plugin-cutover
 /// switch, read once at boot. When it is false the daemon leaves those routes
 /// unregistered so the deploy plugin's own handlers win the conflict guard, so
 /// the guards have to stay exactly where they are.
@@ -239,7 +239,7 @@ internal static class DeployEndpoints
         // + DeploySiteTab's hasConfig probe (returns 404→empty when zero rows
         // would be returned, so frontend keeps showing the wizard CTA).
         //
-        // Phase D (#109) — gated by legacyHostHandlersAtBoot. Plugin's history
+        // Phase D: gated by legacyHostHandlersAtBoot. Plugin's history
         // route in NksDeployRoutes.cs reads the same IDeployRunsRepository
         // (cross-ALC shared) so the projection shape matches when plugin
         // authority kicks in. Pure read, no destructive surface.
@@ -285,7 +285,7 @@ internal static class DeployEndpoints
         // Snapshots of this site that can still be restored: runs with a recorded
         // file that exists. Files removed by the retention disappear from the list.
         //
-        // Phase D (#109) — gated, pure read, plugin's ListSnapshots handler
+        // Phase D: gated, pure read, plugin's ListSnapshots handler
         // reads the same shared IDeployRunsRepository.
         if (legacyHostHandlersAtBoot)
         {
@@ -323,7 +323,7 @@ internal static class DeployEndpoints
         // it can validate against a schema before persist.
         static string DeploySettingsPath(string domain) => DeploySiteSettings.PathFor(domain);
 
-        // Phase D (#109) — gated, pure read of per-site deploy-settings.json.
+        // Phase D: gated, pure read of per-site deploy-settings.json.
         // PUT counterpart stays daemon-authoritative (intent-gated, mutates
         // state — gating it would also need plugin to honour the same intent
         // validator path; deferred to a future iter).
@@ -394,7 +394,7 @@ internal static class DeployEndpoints
         });
 
         // Single deploy status — used by the drawer's status polling fallback.
-        // Phase D (#109) — gated, pure read, plugin's GetDeploy handler in
+        // Phase D: gated, pure read, plugin's GetDeploy handler in
         // NksDeployRoutes.cs reads the same shared repository.
         if (legacyHostHandlersAtBoot)
         {
@@ -642,7 +642,7 @@ internal static class DeployEndpoints
         });
 
         // GET /sites/{domain}/groups — list multi-host deploy groups for site.
-        // Phase D (#109) — gated, pure read.
+        // Phase D: gated, pure read.
         if (legacyHostHandlersAtBoot)
         {
         app.MapGet("/api/nks.wdc.deploy/sites/{domain}/groups", async (
@@ -857,7 +857,7 @@ internal static class DeployEndpoints
         // with backend_id='manual-snapshot' so it shows up in the snapshot list. When the
         // dump cannot be made the call fails and no row is written.
         //
-        // Phase D (#109) — gated by legacyHostHandlersAtBoot. Plugin's
+        // Phase D: gated by legacyHostHandlersAtBoot. Plugin's
         // PostSnapshotNow ships an FS-ZIP-first path (commit 6cd22a5/6608838)
         // which captures the resolved host's current/ release directly without
         // shelling out to phar, so this endpoint is safe to delegate to plugin
@@ -1095,7 +1095,7 @@ internal static class DeployEndpoints
 
         // Both routes alias HandleRestoreAsync.
         //
-        // Phase D (#109) — gated by legacyHostHandlersAtBoot. The plugin ships an equivalent PostSnapshotRestore
+        // Phase D: gated by legacyHostHandlersAtBoot. The plugin ships an equivalent PostSnapshotRestore
         // (NksDeployRoutes.cs) that validates the same intent kind 'restore'
         // against the shared validator. Safe for plugin to take over in
         // plugin-mode boot. Both alias routes flip together for consistency.
