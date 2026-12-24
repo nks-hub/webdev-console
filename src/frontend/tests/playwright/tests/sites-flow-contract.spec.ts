@@ -161,7 +161,7 @@ test.describe('Sites flow contract', () => {
     expect(cloudflare).toMatch(/if \(hasCloudflareSetup\.value && enabled\.value && zones\.value\.length === 0/)
     expect(cloudflare).toMatch(/v-if="metaLoaded && !hasCloudflareSetup" class="setup-warning"/)
     expect(read('plugin-components', 'ComposerSiteTab.vue')).toMatch(/<el-tab-pane v-if="site\?\.phpVersion" :name="name" lazy>/)
-    expect(read('components', 'pages', 'SiteEdit.vue')).toMatch(/:context="\{ domain, site, redirectHttps, activeTab \}"/)
+    expect(read('components', 'pages', 'SiteEdit.vue')).toMatch(/:context="\{ domain, site, activeTab \}"/)
   })
 
   test('the Composer tab asks for outdated packages only for a project, and its empty state has a visible Init button', () => {
@@ -195,13 +195,30 @@ test.describe('Sites flow contract', () => {
     expect(tab).toMatch(/composerMissing\.value = status\.value\.composerAvailable === false/)
   })
 
+  test('the tunnel tab edits the page copy of the site and its Apply saves nothing else', () => {
+    const tab = read('plugin-components', 'CloudflareSiteTab.vue')
+    expect(tab).not.toMatch(/reactive\(/)
+    expect(tab).toMatch(/sitesStore\.update\(saved\.domain, \{ \.\.\.saved, cloudflare \}\)/)
+    const edit = read('components', 'pages', 'SiteEdit.vue')
+    expect(edit).toMatch(/const dirty = computed\(/)
+    // An edit made while a save is running must survive its answer.
+    expect(edit).toMatch(/mergeStoreChanges\(updated, sent\)/)
+  })
+
+  test('site addresses use the ports of the web server, not the unused ones in the site record', () => {
+    expect(read('utils', 'siteUrl.ts')).toMatch(/useDaemonStore\(\)\.webPorts/)
+    expect(read('components', 'pages', 'SiteEdit.vue')).not.toMatch(/v-model="site\.https?Port"/)
+    expect(read('components', 'shared', 'CommandPalette.vue')).toMatch(/openUrl\(siteUrl\(site\)\)/)
+  })
+
   test('i18n keys of the new states exist in both locales', () => {
     const get = (o: Record<string, unknown>, path: string) =>
       path.split('.').reduce<unknown>((a, k) => (a && typeof a === 'object' ? (a as Record<string, unknown>)[k] : undefined), o)
     const required = [
       'sites.banner.restarting.title', 'sites.banner.stopping.title', 'sites.banner.crashed.detail',
       'sites.new.folderUsed', 'sites.new.httpsOffNeedsCa', 'sites.new.mysqlStopped', 'sites.new.creating',
-      'sites.list.openWaiting', 'siteApply.applyHint', 'siteEdit.ov.explain.waitingBusy', 'siteEdit.folderMissing',
+      'sites.list.openWaiting', 'siteApply.applyHint', 'sites.bulk.stepFailed', 'siteEdit.openPorts',
+      'siteEdit.composeStatus', 'cloudflareSite.savedOnly', 'hosts.changedElsewhere', 'siteEdit.ov.explain.waitingBusy', 'siteEdit.folderMissing',
     ]
     for (const locale of ['cs', 'en']) {
       const json = JSON.parse(readFileSync(join(srcRoot, 'locales', `${locale}.json`), 'utf-8')) as Record<string, unknown>

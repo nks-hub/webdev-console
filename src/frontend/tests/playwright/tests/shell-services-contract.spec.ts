@@ -306,4 +306,21 @@ test.describe('Shell services contract', () => {
       expect(data.onboarding.later, `${locale} onboarding.later`).toBeTruthy()
     }
   })
+
+  test('the session is mirrored to the daemon from one place, sign-out included', () => {
+    const auth = read('stores', 'auth.ts')
+    expect(auth).toMatch(/function setToken\([\s\S]*?UNSYNCED_KEY, '1'\)\s*void syncToDaemon\(\)/)
+    expect(read('App.vue')).toMatch(/authStore\.syncToDaemon\(\)/)
+    expect(read('components', 'pages', 'Settings.vue')).not.toMatch(/'sync\.accountToken'/)
+  })
+
+  test('data is loaded again after the event stream was down', () => {
+    expect(read('stores', 'daemon.ts')).toMatch(/onEventStreamReopened\(\(\) => \{ if \(connected\.value\) notifyConnected\(\) \}\)/)
+  })
+
+  test('Ctrl+S belongs to the focused editor only', () => {
+    const editor = read('components', 'shared', 'MonacoEditor.vue')
+    expect(editor).toMatch(/editor\.addAction\(/)
+    expect(editor).not.toMatch(/editor\.addCommand\(/)
+  })
 })

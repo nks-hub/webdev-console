@@ -41,6 +41,27 @@ test.describe('Tool pages — source contract', () => {
     expect(vue).toContain(":aria-label=\"$t('hosts.removeEntryAria'")
   })
 
+  test('hosts are read again on every visit, and a file changed meanwhile is never overwritten', () => {
+    const vue = page('HostsManager.vue')
+    expect(vue).toMatch(/onActivated\(async \(\) => \{[\s\S]*?await load\(pendingCount\.value > 0\)/)
+    expect(vue).toContain('applyHosts(payload, baseline.value)')
+    expect(vue).toMatch(/has changed since'\)\) \{\s*await load\(true\)/)
+    // A bare handler would pass the click event as `keepChanges`.
+    expect(vue).not.toContain('@click="load"')
+    expect(daemon('Hosts/HostsEndpoints.cs')).toMatch(/The hosts file has changed since it was loaded\.", reason = "changed"/)
+  })
+
+  test('an empty MySQL password is sent only when it was asked for', () => {
+    const vue = page('MySqlPluginPage.vue')
+    expect(vue).toContain(':disabled="!canResetPassword"')
+    expect(vue).toContain('passwordless')
+    expect(daemon('MySqlPasswordHelper.cs')).toContain('ValidateRequested(')
+  })
+
+  test('a database name with special characters is encoded in every request path', () => {
+    expect(page('Databases.vue')).not.toMatch(/\/api\/databases[^\s`'"]*\$\{(?!encodeURIComponent|params\.)/)
+  })
+
   test('SSL status comes from the machine, not from the plugin being loaded', () => {
     const endpoint = daemon('Ssl/SslEndpoints.cs')
     expect(endpoint).not.toContain('mkcertInstalled = true')
