@@ -38,7 +38,7 @@ jobs:
           || (github.event.workflow_run.conclusion == 'success'
               && startsWith(github.event.workflow_run.head_branch, 'v')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Sanity check secret
@@ -63,16 +63,16 @@ jobs:
         if: env.skip_scan != 'true'
         run: |
           set -euo pipefail
-          shopt -s nullglob
+          shopt -s nullglob globstar
           mkdir -p ./scan-targets
-          # Daemon binary + Electron installers (.exe / .dmg / .AppImage / .zip)
-          for f in ./artifacts/**/wdc-daemon* \
-                   ./artifacts/**/*.exe \
-                   ./artifacts/**/*.dmg \
-                   ./artifacts/**/*.AppImage \
-                   ./artifacts/**/*-portable.zip; do
+          # The published files sit in the artifact root; the daemon only inside
+          # the unpacked app folders.
+          for f in ./artifacts/*.exe ./artifacts/*.dmg ./artifacts/*.zip ./artifacts/*.AppImage \
+                   ./artifacts/**/NKS.WebDevConsole.Daemon{,.exe}; do
             [ -f "$f" ] || continue
-            cp "$f" ./scan-targets/
+            # Every platform's daemon has the same file name.
+            name="${f#./artifacts/}"
+            cp "$f" "./scan-targets/${name//\//_}"
           done
           ls -la ./scan-targets/ || true
           count=$(find ./scan-targets -type f | wc -l)
@@ -89,6 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
+          declare -A ids
           for f in ./scan-targets/*; do
             name="$(basename "$f")"
             size=$(stat -c%s "$f")
@@ -107,27 +108,35 @@ jobs:
 
             analysis_id=$(echo "$resp" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["id"])')
             echo "Analysis id: $analysis_id"
-
-            # Poll up to 10 minutes for completion
-            for i in $(seq 1 60); do
-              sleep 10
-              status_json=$(curl -fsSL -H "x-apikey: $VT_API_KEY" \
-                "https://www.virustotal.com/api/v3/analyses/$analysis_id")
-              status=$(echo "$status_json" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["attributes"]["status"])')
-              if [ "$status" = "completed" ]; then
-                stats=$(echo "$status_json" | python3 -c 'import sys,json;print(json.dumps(json.load(sys.stdin)["data"]["attributes"]["stats"]))')
-                malicious=$(echo "$stats" | python3 -c 'import sys,json;print(json.load(sys.stdin)["malicious"])')
-                suspicious=$(echo "$stats" | python3 -c 'import sys,json;print(json.load(sys.stdin)["suspicious"])')
-                echo "Stats: $stats"
-                if [ "$malicious" -gt 0 ] || [ "$suspicious" -gt 0 ]; then
-                  echo "::error file=$name::VirusTotal flagged $name (malicious=$malicious suspicious=$suspicious)"
-                  fail=1
-                fi
-                break
-              fi
-              echo "Still $status — attempt $i/60"
-            done
+            ids["$name"]="$analysis_id"
             echo "::endgroup::"
+            # The free API tier allows 4 requests a minute, an upload takes up to two.
+            sleep 30
+          done
+
+          deadline=$((SECONDS + 1800))
+          for name in "${!ids[@]}"; do
+            while true; do
+              status_json=$(curl -fsSL -H "x-apikey: $VT_API_KEY" \
+                "https://www.virustotal.com/api/v3/analyses/${ids[$name]}")
+              status=$(echo "$status_json" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["attributes"]["status"])')
+              [ "$status" = "completed" ] && break
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error file=$name::VirusTotal did not finish scanning $name"
+                fail=1
+                continue 2
+              fi
+              sleep 20
+            done
+            stats=$(echo "$status_json" | python3 -c 'import sys,json;print(json.dumps(json.load(sys.stdin)["data"]["attributes"]["stats"]))')
+            malicious=$(echo "$stats" | python3 -c 'import sys,json;print(json.load(sys.stdin)["malicious"])')
+            suspicious=$(echo "$stats" | python3 -c 'import sys,json;print(json.load(sys.stdin)["suspicious"])')
+            echo "$name: $stats"
+            if [ "$malicious" -gt 0 ] || [ "$suspicious" -gt 0 ]; then
+              echo "::error file=$name::VirusTotal flagged $name (malicious=$malicious suspicious=$suspicious)"
+              fail=1
+            fi
+            sleep 20
           done
 
           if [ "$fail" -ne 0 ]; then
