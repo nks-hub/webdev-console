@@ -137,7 +137,8 @@ public sealed class SitePhpIniWriter
                 return name == requested || name.StartsWith(requested + ".");
             })
             .OrderByDescending(d => Path.GetFileName(d), NKS.WebDevConsole.Core.Services.SemverVersionComparer.Instance)
-            .Select(d => Path.Combine(d, "php.ini"))
+            // bin/ on macOS and Linux builds, next to php.exe on Windows.
+            .SelectMany(d => new[] { Path.Combine(d, "bin", "php.ini"), Path.Combine(d, "php.ini") })
             .FirstOrDefault(File.Exists);
         return candidate;
     }

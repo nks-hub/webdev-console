@@ -28,6 +28,8 @@ namespace NKS.WebDevConsole.Daemon.Services;
 /// </summary>
 internal static class PhpEndpoints
 {
+    private static readonly SemaphoreSlim ExtensionToggle = new(1, 1);
+
     /// <summary>
     /// Sets <c>extension=</c>/<c>zend_extension=</c> for one extension in php.ini
     /// lines. Matches the bare name, a php_ prefix, a .dll/.so suffix and a
@@ -148,11 +150,10 @@ internal static class PhpEndpoints
             return Results.Ok(Array.Empty<object>());
         });
 
-        // Toggle a PHP extension on/off for a given version. Writes a persistent
-        // override via PhpExtensionOverrides, patches the live php.ini files in-place
-        // (comments / uncomments `extension=name` lines so the change survives the
-        // next daemon start even before the plugin re-runs its ini generator), and
-        // restarts the PHP module so the change takes effect immediately.
+        // Toggle a PHP extension on/off for a given version: stores the switch, edits
+        // every php.ini of that version, then restarts running PHP workers and reloads the
+        // running web server. On Windows Apache spawns php-cgi itself (mod_fcgid) and keeps
+        // idle workers, so without the reload open sites would stay on the old set.
         //
         // Body: { "enabled": true|false }
         // Path: /api/php/{version}/extensions/{name}  (version is major.minor, e.g. "8.4")
@@ -161,6 +162,9 @@ internal static class PhpEndpoints
             string name,
             HttpContext ctx,
             PhpExtensionOverrides overrides,
+            SiteManager siteManager,
+            SitePhpIniWriter siteIni,
+            SiteOrchestrator orchestrator,
             IServiceProvider sp,
             ILoggerFactory lf) =>
         {
@@ -170,62 +174,67 @@ internal static class PhpEndpoints
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-z0-9_]{1,64}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 return Results.BadRequest(new { error = "invalid extension name" });
 
-            var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, object?>>();
-            var enabled = body is not null
-                && body.TryGetValue("enabled", out var v)
-                && v switch
-                {
-                    bool b => b,
-                    JsonElement j when j.ValueKind == JsonValueKind.True => true,
-                    _ => false,
-                };
+            Dictionary<string, JsonElement>? body;
+            try { body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, JsonElement>>(); }
+            catch (JsonException) { return Results.BadRequest(new { error = "Invalid JSON body" }); }
+            if (body is null || !body.TryGetValue("enabled", out var value)
+                || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return Results.BadRequest(new { error = "enabled must be true or false" });
+            var enabled = value.GetBoolean();
 
-            overrides.SetOverride(version, name, enabled);
-
-            // Patch the live php.ini files — one next to the binary (used by
-            // mod_fcgid-spawned php-cgi.exe) and one under _config.ConfigBaseDirectory
-            // (used by the daemon's own invocations). We comment/uncomment the
-            // `extension=name` directive so the change takes effect on next spawn.
-            var phpRoot = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.BinariesRoot, "php");
-            var patched = new List<string>();
-            if (Directory.Exists(phpRoot))
-            {
-                foreach (var verDir in Directory.GetDirectories(phpRoot))
-                {
-                    var dirName = Path.GetFileName(verDir);
-                    if (!dirName.StartsWith(version)) continue;
-                    var iniPath = Path.Combine(verDir, "php.ini");
-                    if (!File.Exists(iniPath)) continue;
-                    try
-                    {
-                        File.WriteAllLines(iniPath, PatchExtensionLines(File.ReadAllLines(iniPath), name, enabled));
-                        patched.Add(iniPath);
-                    }
-                    catch (Exception ex)
-                    {
-                        lf.CreateLogger("PhpExt").LogWarning(ex, "Failed to patch {Path}", iniPath);
-                    }
-                }
-            }
-
-            // Restart the PHP module so the new ini is picked up. Non-fatal if it
-            // fails — the override is already persisted for the next startup.
+            var log = lf.CreateLogger("PhpExt");
+            // Quick clicks through several switches would otherwise restart PHP and Apache over each other.
+            await ExtensionToggle.WaitAsync(ctx.RequestAborted);
             try
             {
-                var modules = sp.GetServices<IServiceModule>();
-                var phpModule = modules.FirstOrDefault(m => m.ServiceId.Equals("php", StringComparison.OrdinalIgnoreCase));
-                if (phpModule is not null)
+                var iniFiles = PhpExtensionIni.Files(version);
+                if (iniFiles.Count == 0)
+                    return Results.NotFound(new { error = $"No php.ini found for PHP {version}; is that version installed?" });
+                try
                 {
-                    await phpModule.StopAsync(CancellationToken.None);
-                    await phpModule.StartAsync(CancellationToken.None);
+                    foreach (var ini in iniFiles) PhpExtensionIni.Set(ini, name, enabled);
                 }
-            }
-            catch (Exception ex)
-            {
-                lf.CreateLogger("PhpExt").LogWarning(ex, "Failed to restart PHP module after extension toggle");
-            }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    log.LogWarning(ex, "Failed to switch {Extension} for PHP {Version}", name, version);
+                    return Results.Problem($"php.ini of PHP {version} could not be written: {ex.Message}");
+                }
+                overrides.SetOverride(version, name, enabled);
 
-            return Results.Ok(new { version, name, enabled, patchedFiles = patched });
+                // A site with its own PHP settings runs on a copy of the global php.ini.
+                foreach (var site in siteManager.Sites.Values.Where(s => s.PhpSettings is not null
+                             && (s.PhpVersion == version || s.PhpVersion?.StartsWith(version + ".", StringComparison.Ordinal) == true)))
+                {
+                    try { siteIni.Write(site); }
+                    catch (Exception ex) { log.LogWarning(ex, "Failed to refresh the php.ini of {Domain}", site.Domain); }
+                }
+
+                string? warning = null;
+                try
+                {
+                    var phpModule = sp.GetServices<IServiceModule>()
+                        .FirstOrDefault(m => m.ServiceId.Equals("php", StringComparison.OrdinalIgnoreCase));
+                    if (phpModule is not null
+                        && (await phpModule.GetStatusAsync(CancellationToken.None)).State == ServiceState.Running)
+                    {
+                        await phpModule.StopAsync(CancellationToken.None);
+                        await phpModule.StartAsync(CancellationToken.None);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "Failed to restart PHP after an extension switch");
+                    warning = $"PHP did not restart: {ex.Message}";
+                }
+                if (!await orchestrator.ReloadWebServerAsync())
+                    warning = "The web server did not reload; restart it for the change to reach open sites.";
+
+                return Results.Ok(new { version, name, enabled, patchedFiles = iniFiles, warning });
+            }
+            finally
+            {
+                ExtensionToggle.Release();
+            }
         });
     }
 }

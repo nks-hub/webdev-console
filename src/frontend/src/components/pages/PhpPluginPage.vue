@@ -88,6 +88,7 @@ import { daemonBaseUrl, daemonAuthHeaders as authHeaders, fetchPhpVersions } fro
 import type { PhpVersion } from '../../api/types'
 import { useDaemonStore } from '../../stores/daemon'
 import { errorMessage } from '../../utils/errors'
+import { findPhpIni, parsePhpExtensions, type ServiceConfigFile } from '../../utils/phpIni'
 import { stateOf } from '../../utils/services'
 import LogViewer from '../shared/LogViewer.vue'
 import ServicePageHead from '../shared/ServicePageHead.vue'
@@ -155,27 +156,19 @@ async function loadConfig(version: string) {
   try {
     const r = await fetch(`${daemonBaseUrl()}/api/services/php/config`, { headers: authHeaders() })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const data: { files?: Array<{ name?: string; path?: string; content: string }> } = await r.json()
-    const file = data.files?.find(f => f.name?.includes(version) || f.path?.includes(version))
+    const data: { files?: ServiceConfigFile[] } = await r.json()
+    if (selectedVersion.value !== version) return
+    const file = findPhpIni(data.files, version)
     selectedConfig.value = file?.content ?? ''
-    extensions.value = file ? parseExtensions(file.content) : []
+    extensions.value = file
+      ? parsePhpExtensions(file.content).map(e => ({ name: e.zend ? `[zend] ${e.name}` : e.name, enabled: e.enabled }))
+      : []
   } catch (e) {
+    if (selectedVersion.value !== version) return
     selectedConfig.value = ''
     extensions.value = []
     loadError.value = t('phpPlugin.configFailed', { err: errorMessage(e) })
   }
-}
-
-function parseExtensions(iniContent: string): ExtInfo[] {
-  const exts: ExtInfo[] = []
-  for (const line of iniContent.split('\n')) {
-    const trimmed = line.trim()
-    const match = trimmed.match(/^(;?)extension=(.+)$/)
-    if (match) exts.push({ name: match[2].replace(/\.dll$|\.so$/, '').trim(), enabled: match[1] !== ';' })
-    const zend = trimmed.match(/^(;?)zend_extension=(.+)$/)
-    if (zend) exts.push({ name: `[zend] ${zend[2].replace(/\.dll$|\.so$/, '').trim()}`, enabled: zend[1] !== ';' })
-  }
-  return exts
 }
 
 async function toggleExtension(name: string, enabled: boolean) {
@@ -189,10 +182,15 @@ async function toggleExtension(name: string, enabled: boolean) {
       `${daemonBaseUrl()}/api/php/${encodeURIComponent(majorMinor)}/extensions/${encodeURIComponent(cleanName)}`,
       { method: 'POST', headers: authHeaders(), body: JSON.stringify({ enabled }) },
     )
-    if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
+    if (!r.ok) {
+      const body = await r.json().catch(() => ({})) as { error?: string; detail?: string }
+      throw new Error(body.error || body.detail || `HTTP ${r.status}`)
+    }
+    const { warning } = await r.json() as { warning?: string | null }
     const ext = extensions.value.find(e => e.name === name)
     if (ext) ext.enabled = enabled
-    ElMessage.success(t(enabled ? 'toast.extEnabledRestarted' : 'toast.extDisabledRestarted', { name: cleanName }))
+    if (warning) ElMessage.warning(t('toast.extToggledWarning', { name: cleanName, err: warning }))
+    else ElMessage.success(t(enabled ? 'toast.extEnabledRestarted' : 'toast.extDisabledRestarted', { name: cleanName }))
     void loadConfig(selectedVersion.value)
   } catch (e) {
     ElMessage.error(t('toast.extToggleFailed', { name: cleanName, err: errorMessage(e) }))

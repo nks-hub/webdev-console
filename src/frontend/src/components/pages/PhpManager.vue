@@ -118,17 +118,11 @@ import { Plus, Refresh } from '@element-plus/icons-vue'
 import { daemonBaseUrl, daemonAuthHeaders as authHeaders, fetchPhpVersions } from '../../api/daemon'
 import type { PhpVersion } from '../../api/types'
 import { errorMessage } from '../../utils/errors'
+import { findPhpIni, parsePhpExtensions, type PhpIniExtension as ExtInfo, type ServiceConfigFile } from '../../utils/phpIni'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
 const router = useRouter()
-
-interface ExtInfo {
-  name: string
-  enabled: boolean
-  /** Loaded with zend_extension= (Xdebug, OPcache). */
-  zend: boolean
-}
 
 const versions = ref<PhpVersion[]>([])
 const loading = ref(false)
@@ -196,20 +190,21 @@ async function loadConfig(version: string) {
       configError.value = t('php.configLoadFailed', { err: `HTTP ${r.status}` })
       return
     }
-    const data: { files?: Array<{ name?: string; path?: string; content: string }> } = await r.json()
-    // Each version keeps its php.ini in its own install folder, named by the full version.
-    const file = data.files?.find(f => (f.path ?? '').split(/[\\/]/).includes(version))
-      ?? data.files?.find(f => f.name?.includes(version) || f.path?.includes(version))
+    const data: { files?: ServiceConfigFile[] } = await r.json()
+    if (selectedVersion.value !== version) return
+    const file = findPhpIni(data.files, version)
     if (!file) {
       configError.value = t('php.configNotFound', { version })
       return
     }
     selectedConfig.value = file.content
-    extensions.value = [...parseExtensions(file.content), ...await availableNotInIni(version, file.content)]
+    const all = [...parsePhpExtensions(file.content), ...await availableNotInIni(version, file.content)]
+    if (selectedVersion.value === version) extensions.value = all
   } catch (e) {
+    if (selectedVersion.value !== version) return
     configError.value = t('php.configLoadFailed', { err: errorMessage(e) })
   } finally {
-    configLoading.value = false
+    if (selectedVersion.value === version) configLoading.value = false
   }
 }
 
@@ -222,7 +217,7 @@ async function loadConfig(version: string) {
 const PHP_TEST_EXTENSIONS = new Set(['dl_test', 'zend_test'])
 
 async function availableNotInIni(version: string, iniContent: string): Promise<ExtInfo[]> {
-  const inIni = new Set(parseExtensions(iniContent).map(e => e.name.toLowerCase()))
+  const inIni = new Set(parsePhpExtensions(iniContent).map(e => e.name.toLowerCase()))
   const majorMinor = version.split('.').slice(0, 2).join('.')
   try {
     const r = await fetch(`${daemonBaseUrl()}/api/php/${encodeURIComponent(majorMinor)}/extensions`, { headers: authHeaders() })
@@ -235,22 +230,6 @@ async function availableNotInIni(version: string, iniContent: string): Promise<E
   } catch {
     return []
   }
-}
-
-/** extension= / zend_extension= lines of php.ini, by bare name (no path, php_ prefix or suffix). */
-function parseExtensions(iniContent: string): ExtInfo[] {
-  const exts: ExtInfo[] = []
-  for (const line of iniContent.split('\n')) {
-    const match = line.trim().match(/^(;?)\s*(zend_extension|extension)\s*=\s*"?([^"]+?)"?\s*$/)
-    if (!match) continue
-    const name = (match[3].split(/[\\/]/).pop() ?? '')
-      .replace(/^php_/i, '')
-      .replace(/\.(dll|so)$/i, '')
-      .trim()
-    if (!/^[a-z0-9_]{1,64}$/i.test(name) || exts.some(e => e.name === name)) continue
-    exts.push({ name, enabled: match[1] !== ';', zend: match[2] === 'zend_extension' })
-  }
-  return exts
 }
 
 async function toggleExtension(name: string, enabled: boolean) {
@@ -274,11 +253,12 @@ async function toggleExtension(name: string, enabled: boolean) {
       ElMessage.error(t('toast.extToggleFailed', { name, err: body.error || `HTTP ${r.status}` }))
       return
     }
-    // Optimistically update local state; daemon also restarted PHP so a
-    // follow-up config reload picks up the real result.
+    const { warning } = await r.json() as { warning?: string | null }
+    // Optimistically update local state; the config reload below picks up the real result.
     const ext = extensions.value.find((e) => e.name === name)
     if (ext) ext.enabled = enabled
-    ElMessage.success(t(enabled ? 'toast.extEnabledRestarted' : 'toast.extDisabledRestarted', { name }))
+    if (warning) ElMessage.warning(t('toast.extToggledWarning', { name, err: warning }))
+    else ElMessage.success(t(enabled ? 'toast.extEnabledRestarted' : 'toast.extDisabledRestarted', { name }))
     // Reload config after a brief pause so the ini content matches the new state.
     setTimeout(() => { void loadConfig(selectedVersion.value) }, 400)
   } catch (e) {

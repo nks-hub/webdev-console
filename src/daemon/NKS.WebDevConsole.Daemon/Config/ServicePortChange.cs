@@ -27,6 +27,7 @@ internal static class ServicePortChange
         if (IsPhp(module))
         {
             await module.ReloadAsync(CancellationToken.None);
+            PhpExtensionIni.Reapply(new PhpExtensionOverrides(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
             return;
         }
         var initialize = module.GetType().GetMethod("InitializeAsync", [typeof(CancellationToken)]);

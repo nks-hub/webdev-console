@@ -15,9 +15,8 @@ namespace NKS.WebDevConsole.Daemon.Services;
 ///
 /// Empty file / missing entries mean "use the default" — so users who never
 /// touch the UI get the same behaviour as before the override layer existed.
-/// Used by the PHP plugin's module initialisation to build the final
-/// extensions list the ini template renders, and by the REST endpoint that
-/// the PhpManager.vue el-switch posts to.
+/// Written by the REST endpoint that the PHP page's switches post to; put into
+/// the php.ini files by <see cref="PhpExtensionIni"/>.
 /// </summary>
 public sealed class PhpExtensionOverrides
 {
@@ -68,6 +67,9 @@ public sealed class PhpExtensionOverrides
             }
         }
     }
+
+    /// <summary>The PHP lines with stored switches.</summary>
+    public IReadOnlyCollection<string> Versions => _state.Keys.ToList();
 
     /// <summary>
     /// Returns the override map for a given version (<c>majorMinor</c> like "8.4").
