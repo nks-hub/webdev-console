@@ -1179,7 +1179,13 @@ export interface OnboardingState {
 export const fetchOnboardingState = (): Promise<OnboardingState> =>
   json('/api/onboarding/state')
 
-export const completeOnboarding = (): Promise<{ completed: boolean }> =>
+export interface OnboardingCompletion {
+  completed: boolean
+  /** What happened to the sample localhost site; `error` also covers a site that was created but not fully applied. */
+  site?: { state: 'created' | 'exists' | 'failed'; error: string | null }
+}
+
+export const completeOnboarding = (): Promise<OnboardingCompletion> =>
   json('/api/onboarding/complete', { method: 'POST' })
 
 export const enablePlugin = (id: string) =>
@@ -1482,8 +1488,12 @@ export interface HostApplyEntry {
 export const fetchHosts = (): Promise<HostEntry[]> =>
   json('/api/hosts')
 
-export const applyHosts = (entries: HostApplyEntry[]): Promise<{ applied: boolean; entryCount: number; added?: number; notApplied?: number }> =>
-  json('/api/hosts/apply', { method: 'POST', body: JSON.stringify({ entries }) })
+/** `baseline` is the list as it was loaded; the daemon answers 409 when the file's WDC block has changed since. */
+export const applyHosts = (
+  entries: HostApplyEntry[],
+  baseline: HostEntry[],
+): Promise<{ applied: boolean; entryCount: number; added?: number; notApplied?: number }> =>
+  json('/api/hosts/apply', { method: 'POST', body: JSON.stringify({ entries, baseline }) })
 
 export const backupHosts = (): Promise<{ path: string; timestamp: string }> =>
   json('/api/hosts/backup', { method: 'POST' })
@@ -1503,6 +1513,14 @@ let sseSource: EventSource | null = null
 let sseBackoffMs = 1000
 let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null
 const SSE_MAX_BACKOFF = 15000
+const sseReopenedListeners = new Set<() => void>()
+let sseDropped = false
+
+/** Calls back when the event stream is open again after a drop; whatever was sent in between is lost. */
+export function onEventStreamReopened(listener: () => void): () => void {
+  sseReopenedListeners.add(listener)
+  return () => { sseReopenedListeners.delete(listener) }
+}
 
 function sseUrl(): string {
   // daemonToken() handles the preload-first / query-string fallback order.
@@ -1546,12 +1564,18 @@ function sseConnect(): void {
     sseScheduleReconnect()
     return
   }
-  sseSource.addEventListener('open', () => { sseBackoffMs = 1000 })
+  sseSource.addEventListener('open', () => {
+    sseBackoffMs = 1000
+    if (!sseDropped) return
+    sseDropped = false
+    for (const listener of [...sseReopenedListeners]) listener()
+  })
   for (const eventName of sseHandlers.keys()) sseAttach(eventName)
   sseSource.onerror = () => {
     // EventSource would auto-reconnect with a stale URL; rebuild it so the
     // next attempt picks up a fresh port/token after a daemon restart.
     sseClose()
+    sseDropped = true
     sseScheduleReconnect()
   }
 }

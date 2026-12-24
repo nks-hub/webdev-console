@@ -223,6 +223,19 @@ internal static class HostsEndpoints
         return (sb.ToString(), addedLines.Count, notApplied);
     }
 
+    /// <summary>
+    /// True when the WDC block in <paramref name="content"/> still has the rows the client started from.
+    /// Applying rebuilds the whole block, so rows a site added since would silently disappear.
+    /// </summary>
+    internal static bool BlockMatches(string content, IReadOnlyList<HostsApplyEntry> baseline)
+    {
+        static string Row(bool enabled, string ip, string host, string? comment) =>
+            $"{enabled}\0{ip.Trim()}\0{host.Trim()}\0{comment?.Trim()}".ToLowerInvariant();
+        return ParseHostsEntries(content).Where(e => e.Source == "wdc")
+            .Select(e => Row(e.Enabled, e.Ip, e.Hostname, e.Comment)).ToHashSet()
+            .SetEquals(baseline.Where(e => e.Source == "wdc").Select(e => Row(e.Enabled, e.Ip, e.Hostname, e.Comment)));
+    }
+
     public static void MapHostsEndpoints(this WebApplication app)
     {
         static string GetHostsPath() =>
@@ -305,6 +318,9 @@ internal static class HostsEndpoints
             try
             {
                 var content = await File.ReadAllTextAsync(hostsPath);
+                if (req.Baseline is not null && !BlockMatches(content, req.Baseline))
+                    return Results.Json(
+                        new { error = "The hosts file has changed since it was loaded.", reason = "changed" }, statusCode: 409);
                 var (newContent, added, notApplied) = BuildAppliedContent(content, req.Entries);
 
                 // Safety check

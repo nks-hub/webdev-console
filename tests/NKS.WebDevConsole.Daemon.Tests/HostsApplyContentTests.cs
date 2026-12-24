@@ -87,4 +87,24 @@ public sealed class HostsApplyContentTests
         Assert.Contains("# 127.0.0.1\tshop.loc", content);
         Assert.Single(content.Split('\n'), l => l.Contains("# BEGIN NKS WebDev Console"));
     }
+
+    [Fact]
+    public void BlockMatches_OnlyWhileTheWdcRowsAreTheOnesTheClientLoaded()
+    {
+        const string content = """
+            192.0.2.1	nas.example.com
+            # BEGIN NKS WebDev Console
+            127.0.0.1	shop.loc
+            # 127.0.0.1	old.loc # paused
+            # END NKS WebDev Console
+            """;
+        var loaded = HostsEndpoints.ParseHostsEntries(content)
+            .Select(e => new HostsApplyEntry(e.Enabled, e.Ip, e.Hostname, e.Source, e.Comment, e.LineNumber)).ToList();
+
+        Assert.True(HostsEndpoints.BlockMatches(content, loaded));
+        // A line outside the block is never rewritten, so its change does not matter.
+        Assert.True(HostsEndpoints.BlockMatches(content.Replace("nas.example.com", "nas2.example.com"), loaded));
+        Assert.False(HostsEndpoints.BlockMatches(content.Replace("127.0.0.1	shop.loc", "127.0.0.1	shop.loc\n127.0.0.1	new.loc"), loaded));
+        Assert.False(HostsEndpoints.BlockMatches(content.Replace("# 127.0.0.1	old.loc", "127.0.0.1	old.loc"), loaded));
+    }
 }

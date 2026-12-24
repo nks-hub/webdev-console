@@ -8,7 +8,7 @@
       </div>
       <div class="header-actions">
         <el-button size="small" @click="openHostsFile">{{ $t('hosts.openFile') }}</el-button>
-        <el-button size="small" :loading="loading" @click="load">{{ $t('hosts.reload') }}</el-button>
+        <el-button size="small" :loading="loading" @click="load()">{{ $t('hosts.reload') }}</el-button>
         <el-button size="small" @click="doBackup" :loading="backing">{{ $t('hosts.backup') }}</el-button>
         <el-button size="small" @click="triggerRestore">{{ $t('hosts.restore') }}</el-button>
         <el-button size="small" :loading="reapplying" @click="reapply">{{ $t('hosts.reapplyFromSites') }}</el-button>
@@ -187,7 +187,7 @@
         >
           <div>{{ $t('hosts.loadFailedBody') }}</div>
           <div style="margin-top: var(--wdc-space-2); display: flex; gap: var(--wdc-space-2)">
-            <el-button size="small" :loading="loading" @click="load">
+            <el-button size="small" :loading="loading" @click="load()">
               {{ $t('hosts.retry') }}
             </el-button>
           </div>
@@ -249,7 +249,7 @@
 
 <script setup lang="ts">
 import { openHostsFile } from '../../utils/hostsFile'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated } from 'vue'
 import LoadingState from '../shared/LoadingState.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Close, Lock, Plus } from '@element-plus/icons-vue'
@@ -276,6 +276,8 @@ interface Row extends HostEntry {
   _dirty: boolean
   _removed: boolean
   _added: boolean
+  /** The entry as read from the file; missing on rows added here. */
+  _original?: HostEntry
 }
 
 let _idCounter = 0
@@ -340,24 +342,34 @@ function siteExists(hostname: string): boolean {
 
 // ── Load ───────────────────────────────────────────────────────────────
 
-async function load() {
+// The file as it was last read; the daemon checks it before it rebuilds the WDC block.
+const baseline = ref<HostEntry[]>([])
+const originalKey = ({ _original: o }: Row) => `${o?.source} ${o?.ip} ${o?.hostname}`.toLowerCase()
+
+/** Reads the file again; `keepChanges` puts the unsaved edits back on top of it. */
+async function load(keepChanges = false) {
   loading.value = true
   loadError.value = false
   try {
     const entries = await fetchHosts()
-    rows.value = entries.map(e => ({
-      ...e,
-      _id: makeId(),
-      _dirty: false,
-      _removed: false,
-      _added: false,
-    }))
+    const pending = keepChanges ? rows.value.filter(r => r._dirty || r._removed || r._added) : []
+    const edits = new Map(pending.filter(r => !r._added).map(r => [originalKey(r), r]))
+    baseline.value = entries
+    rows.value = entries.map(e => {
+      const row: Row = { ...e, _id: makeId(), _dirty: false, _removed: false, _added: false, _original: e }
+      const edit = edits.get(originalKey(row))
+      if (!edit) return row
+      const { enabled, ip, hostname, comment, _dirty, _removed } = edit
+      return { ...row, enabled, ip, hostname, comment, _dirty, _removed }
+    })
+    rows.value.push(...pending.filter(r => r._added))
+    editingId.value = null
     loaded.value = true
   } catch (e) {
     // Mark the failure so the template shows a "could not load / retry"
     // state instead of misreading empty rows as a corrupted hosts file.
     loadError.value = true
-    rows.value = []
+    if (!keepChanges) rows.value = []
     ElMessage.error(errorMessage(e))
   } finally {
     loading.value = false
@@ -457,7 +469,7 @@ async function confirmApply() {
       comment: r.comment ?? null,
       lineNumber: r._added ? null : r.lineNumber,
     }))
-    const res = await applyHosts(payload)
+    const res = await applyHosts(payload, baseline.value)
     // The daemon never rewrites lines outside the WDC block; anything it
     // could not write is reported instead of a success.
     if (res?.notApplied) {
@@ -468,7 +480,10 @@ async function confirmApply() {
     await load()
   } catch (e) {
     const msg: string = errorMessage(e)
-    if (msg.includes('administrator') || msg.includes('403')) {
+    if (msg.includes('has changed since')) {
+      await load(true)
+      ElMessage.warning({ message: t('hosts.changedElsewhere'), duration: 8000, showClose: true })
+    } else if (msg.includes('administrator') || msg.includes('403')) {
       // Surface the admin-required failure with an inline "Restart as
       // admin" CTA — clicking it raises a UAC prompt and re-spawns the
       // daemon elevated, after which the renderer reconnects to the new
@@ -598,10 +613,11 @@ function rowClass({ row }: { row: Row }) {
 
 // ── Mount ──────────────────────────────────────────────────────────────
 
-onMounted(async () => {
-  // Always refresh: a stale site list marks entries of new sites as orphans.
-  await sitesStore.load()
-  await load()
+// Runs on the first visit too. The page is kept alive, and sites created or deleted
+// elsewhere change both the file and the list of sites it is compared with.
+onActivated(async () => {
+  try { await sitesStore.load() } catch { /* the rows still load */ }
+  await load(pendingCount.value > 0)
 })
 </script>
 
