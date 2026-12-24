@@ -332,9 +332,9 @@ describe('backup tools match the daemon', () => {
 
   it('both restore tools name every field the restore routes return', () => {
     const src = readFileSync(join(here, '..', '..', '..', '..', 'src', 'daemon', 'NKS.WebDevConsole.Daemon', 'Backup', 'BackupEndpoints.cs'), 'utf8')
-    const body = /object RestoreResponse\([\s\S]*?=> new\s*\{([\s\S]*?)\};/.exec(src)![1]!
+    const body = /return new\s*\{(\s*restored = [\s\S]*?)\};/.exec(src)![1]!
     const fields = body.split('\n').map(l => l.trim().split(/[\s=,]/)[0]).filter(Boolean)
-    expect(fields).toEqual(['restored', 'safetyBackup', 'archive', 'items', 'skipped'])
+    expect(fields).toEqual(['restored', 'safetyBackup', 'archive', 'items', 'skipped', 'removedSites', 'warnings', 'restartRequired'])
     for (const tool of ['wdc_restore_backup', 'wdc_restore_backup_by_id']) {
       const description = allTools().tools.get(tool)!.config.description!
       const returns = description.slice(description.indexOf('Returns:'))
