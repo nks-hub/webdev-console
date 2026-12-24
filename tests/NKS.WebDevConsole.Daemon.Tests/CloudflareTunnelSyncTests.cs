@@ -1,0 +1,131 @@
+using System.Text.Json;
+using NKS.WebDevConsole.Core.Models;
+using NKS.WebDevConsole.Daemon.Cloudflare;
+using NKS.WebDevConsole.Plugin.Cloudflare;
+
+namespace NKS.WebDevConsole.Plugin.Cloudflare
+{
+    /// <summary>Same name and shape as the plugin's record, which the sync builds by reflection.</summary>
+    public sealed record TunnelIngressRule(string Hostname, string Service, string? HttpHostHeader, string? OriginServerName, bool NoTLSVerify);
+}
+
+namespace NKS.WebDevConsole.Daemon.Tests
+{
+    public sealed class CloudflareTunnelSyncTests
+    {
+        private const string Ours = "tunnel-1.cfargotunnel.com";
+
+        /// <summary>The plugin API's methods on an in-memory zone.</summary>
+        public sealed class FakeApi
+        {
+            public List<(string Id, string Type, string Name, string Content)> Records { get; } = [];
+            public List<TunnelIngressRule> Rules { get; private set; } = [];
+            public string? RefuseUpsertOf { get; init; }
+
+            public async Task UpsertCnameToTunnelAsync(string zoneId, string fullName, string tunnelId, CancellationToken ct)
+            {
+                await Task.Yield();
+                if (fullName == RefuseUpsertOf) throw new InvalidOperationException("zone is read-only");
+                Records.RemoveAll(r => r.Name == fullName);
+                Records.Add(($"new-{fullName}", "CNAME", fullName, $"{tunnelId}.cfargotunnel.com"));
+            }
+
+            public Task<JsonElement> ListDnsRecordsAsync(string zoneId, CancellationToken ct) =>
+                Task.FromResult(JsonSerializer.SerializeToElement(new
+                {
+                    result = Records.Select(r => new { id = r.Id, type = r.Type, name = r.Name, content = r.Content }),
+                }));
+
+            public Task<JsonElement> DeleteDnsRecordAsync(string zoneId, string recordId, CancellationToken ct)
+            {
+                Records.RemoveAll(r => r.Id == recordId);
+                return Task.FromResult(default(JsonElement));
+            }
+
+            public Task<JsonElement> UpdateTunnelIngressAsync(string tunnelId, IReadOnlyList<TunnelIngressRule> rules, CancellationToken ct)
+            {
+                Rules = [.. rules];
+                return Task.FromResult(default(JsonElement));
+            }
+        }
+
+        private static SiteConfig Site(string domain, string subdomain, bool tunnel = true, bool enabled = true, bool ssl = false) => new()
+        {
+            Domain = domain,
+            DocumentRoot = "C:/sites/" + domain,
+            Enabled = enabled,
+            SslEnabled = ssl,
+            Cloudflare = new SiteCloudflareConfig { Enabled = tunnel, Subdomain = subdomain, ZoneId = "zone-1", ZoneName = "example.com" },
+        };
+
+        private static Task<CloudflareTunnelSync.Outcome> Sync(FakeApi api, params SiteConfig[] sites) =>
+            CloudflareTunnelSync.RunAsync(api, "tunnel-1", sites, (80, 443), CancellationToken.None);
+
+        [Fact]
+        public async Task TunnelTurnedOff_DeletesOurRecordButNotOnePointedElsewhere()
+        {
+            var api = new FakeApi();
+            api.Records.Add(("1", "CNAME", "blog.example.com", Ours));
+            api.Records.Add(("2", "CNAME", "shop.example.com", "hosting.example.net"));
+            api.Records.Add(("3", "TXT", "blog.example.com", Ours));
+
+            var outcome = await Sync(api, Site("blog.loc", "blog", tunnel: false), Site("shop.loc", "shop", tunnel: false));
+
+            Assert.Equal(["2", "3"], api.Records.Select(r => r.Id));
+            Assert.Equal("blog.example.com", Assert.Single(outcome.Deleted).Name);
+        }
+
+        [Fact]
+        public async Task HostnameMovedToAnotherSite_StaysPublished()
+        {
+            var api = new FakeApi();
+            var outcome = await Sync(api, Site("new.loc", "shop"), Site("old.loc", "SHOP", tunnel: false));
+
+            Assert.Equal(Ours, Assert.Single(api.Records).Content);
+            Assert.Empty(outcome.Deleted);
+            Assert.Equal("new.loc", Assert.Single(api.Rules).HttpHostHeader);
+        }
+
+        [Fact]
+        public async Task DisabledSite_IsTakenOffTheTunnel()
+        {
+            var api = new FakeApi();
+            api.Records.Add(("1", "CNAME", "blog.example.com", Ours));
+
+            await Sync(api, Site("blog.loc", "blog", enabled: false, ssl: true), Site("shop.loc", "shop", ssl: true));
+
+            Assert.Equal("shop.example.com", Assert.Single(api.Records).Name);
+            Assert.Equal(new TunnelIngressRule("shop.example.com", "https://localhost:443", "shop.loc", "shop.loc", true), Assert.Single(api.Rules));
+        }
+
+        [Theory]
+        [InlineData(false, "", "http", "http://localhost:8080", null)]
+        [InlineData(true, null, "http", "https://localhost:8443", "shop.loc")]
+        // Written by default into every tunnel config, so neither is a choice of the user.
+        [InlineData(true, "localhost:80", "http", "https://localhost:8443", "shop.loc")]
+        [InlineData(false, "127.0.0.1:8080", "https", "http://localhost:8080", null)]
+        [InlineData(true, "localhost:5173", "http", "http://localhost:5173", null)]
+        [InlineData(false, "192.0.2.10:443", "https", "https://192.0.2.10:443", "shop.loc")]
+        public void Rule_FollowsTheWebServerPorts_UnlessTheUserTypedAnotherService(
+            bool ssl, string? localService, string protocol, string service, string? serverName)
+        {
+            var site = Site("shop.loc", "shop", ssl: ssl);
+            site.Cloudflare!.LocalService = localService!;
+            site.Cloudflare.Protocol = protocol;
+
+            Assert.Equal(["shop.example.com", service, "shop.loc", serverName, serverName is not null],
+                CloudflareTunnelSync.RuleArguments(site, (8080, 8443)));
+        }
+
+        [Fact]
+        public async Task OneRefusedRecord_DoesNotStopTheOtherSites()
+        {
+            var api = new FakeApi { RefuseUpsertOf = "a.example.com" };
+            var outcome = await Sync(api, Site("a.loc", "a"), Site("b.loc", "b"));
+
+            Assert.Equal("zone is read-only", Assert.Single(outcome.Failures).Error);
+            Assert.Equal("b.loc", Assert.Single(outcome.Published).Domain);
+            Assert.Equal(2, api.Rules.Count);
+        }
+    }
+}

@@ -260,7 +260,7 @@ internal static class CloudflareEndpoints
             }
         });
 
-        // Sync all sites that have Cloudflare.Enabled=true:
+        // Sync all enabled sites that have Cloudflare.Enabled=true:
         //   - Upserts a proxied CNAME per site → tunnelId.cfargotunnel.com
         //   - Rebuilds the tunnel ingress config with one rule per site + 404
         //   - Each ingress rule carries httpHostHeader = site.Domain so Apache
@@ -277,100 +277,22 @@ internal static class CloudflareEndpoints
             if (string.IsNullOrWhiteSpace(tunnelId))
                 return Results.BadRequest(new { error = "Tunnel not configured. Run auto-setup first." });
 
-            var sitesWithCf = sm.Sites.Values
-                .Where(s => s.Cloudflare is { Enabled: true }
-                         && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneId)
-                         && !string.IsNullOrWhiteSpace(s.Cloudflare.Subdomain))
-                .ToList();
-            var dormantCf = sm.Sites.Values
-                .Where(s => s.Cloudflare is { Enabled: false }
-                         && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneId)
-                         && !string.IsNullOrWhiteSpace(s.Cloudflare.Subdomain)
-                         && !string.IsNullOrWhiteSpace(s.Cloudflare.ZoneName))
-                .ToList();
-
-            var upserted = new List<object>();
-            var deleted = new List<object>();
             try
             {
-                // DNS: one CNAME per enabled site
-                var upsertMethod = api.GetType().GetMethod("UpsertCnameToTunnelAsync");
-                foreach (var s in sitesWithCf)
-                {
-                    var cf = s.Cloudflare!;
-                    var fullName = $"{cf.Subdomain}.{cf.ZoneName}";
-                    var task = (Task)upsertMethod!.Invoke(api,
-                        new object[] { cf.ZoneId, fullName, tunnelId, CancellationToken.None })!;
-                    await task;
-                    upserted.Add(new { domain = s.Domain, cname = fullName });
-                }
-
-                // DNS: delete CNAME for dormant (disabled-but-configured) sites so
-                // toggling off in SiteEdit actually takes the public hostname down.
-                var deleteMethod = api.GetType().GetMethod("DeleteCnameByNameAsync");
-                foreach (var s in dormantCf)
-                {
-                    var cf = s.Cloudflare!;
-                    var fullName = $"{cf.Subdomain}.{cf.ZoneName}";
-                    try
+                var outcome = await CloudflareTunnelSync.RunAsync(
+                    api, tunnelId, sm.Sites.Values, CloudflareTunnelSync.WebServerPorts(sp.GetServices<NKS.WebDevConsole.Core.Interfaces.IServiceModule>()), CancellationToken.None);
+                if (outcome.Failures.Count > 0)
+                    return Results.BadRequest(new
                     {
-                        var task = (Task)deleteMethod!.Invoke(api,
-                            new object[] { cf.ZoneId, fullName, CancellationToken.None })!;
-                        await task;
-                        deleted.Add(new { domain = s.Domain, cname = fullName });
-                    }
-                    catch { /* best-effort per-site */ }
-                }
-
-                // Ingress: one rule per site with httpHostHeader override
-                var ruleType = api.GetType().Assembly.GetType(
-                    "NKS.WebDevConsole.Plugin.Cloudflare.TunnelIngressRule")!;
-                var ruleListType = typeof(List<>).MakeGenericType(ruleType);
-                var rules = (System.Collections.IList)Activator.CreateInstance(ruleListType)!;
-                var ruleCtor = ruleType.GetConstructors().First();
-
-                foreach (var s in sitesWithCf)
-                {
-                    var cf = s.Cloudflare!;
-                    var hostname = $"{cf.Subdomain}.{cf.ZoneName}";
-
-                    // Mirror SiteOrchestrator.SyncCloudflareIfConfiguredAsync — pick HTTPS
-                    // when the local vhost has SSL so cloudflared bypasses the Apache
-                    // HTTP→HTTPS redirect. See that method for the full rationale.
-                    string service;
-                    string? originServerName = null;
-                    bool noTLSVerify = false;
-                    if (s.SslEnabled)
-                    {
-                        var httpsPort = s.HttpsPort > 0 ? s.HttpsPort : 443;
-                        service = $"https://localhost:{httpsPort}";
-                        originServerName = s.Domain;
-                        noTLSVerify = true;
-                    }
-                    else
-                    {
-                        var httpPort = s.HttpPort > 0 ? s.HttpPort : 80;
-                        service = $"http://localhost:{httpPort}";
-                    }
-
-                    rules.Add(ruleCtor.Invoke(new object?[]
-                    {
-                        hostname, service, s.Domain, originServerName, noTLSVerify,
-                    }));
-                }
-
-                var ingressMethod = api.GetType().GetMethod("UpdateTunnelIngressAsync");
-                var ingressTask = (Task)ingressMethod!.Invoke(api,
-                    new object[] { tunnelId, rules, CancellationToken.None })!;
-                await ingressTask;
-
+                        error = string.Join("; ", outcome.Failures.Select(x => $"{x.Name}: {x.Error}")),
+                    });
                 return Results.Ok(new
                 {
                     ok = true,
-                    synced = upserted.Count,
-                    sites = upserted,
-                    deleted = deleted.Count,
-                    dormant = deleted,
+                    synced = outcome.Published.Count,
+                    sites = outcome.Published.Select(h => new { domain = h.Domain, cname = h.Name }),
+                    deleted = outcome.Deleted.Count,
+                    dormant = outcome.Deleted.Select(h => new { domain = h.Domain, cname = h.Name }),
                 });
             }
             catch (System.Reflection.TargetInvocationException tie) when (tie.InnerException is not null)
