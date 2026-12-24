@@ -1,4 +1,4 @@
-# MCP Module — Phase 8 Redesign
+# MCP Module: Phase 8 Redesign
 
 Operator reference for the redesigned Model Context Protocol module in
 NKS WebDev Console (v0.3.0+). Consolidates the four pre-Phase-8 surfaces
@@ -29,15 +29,15 @@ session-grouped feed. A "session" = one MCP client connection (UUID
 generated at MCP server boot). Sessions break on a 5 min gap or a
 sessionId change.
 
-- **Stats banner** — total / reads / mutates / destructives / errors / sessions for the last 24 h.
-- **Perf KPIs** — calls/min throughput, p50 / p95 / p99 latency, error rate. Yellow above 1 % errors or > 1 s p95; red above 5 % errors or > 5 s p99.
-- **24 h timeline** — stacked-bar SVG, one bar per hour. Read = blue, mutate = yellow, destructive = red. Hover for hour totals.
-- **Top tools 24 h** — top 10 most-called tools with horizontal bar, avg duration, error pill. Click → instant filter on the feed.
-- **Session cards** — first expanded, rest collapsed. Click header to toggle. Header shows caller pill, session id, age, total + per-danger counts.
-- **Read-collapse** — runs of ≥ 3 consecutive read calls within a session collapse to "N× read collapsed" (click to expand).
-- **Per-call detail** — click any call row → expand inline with full id, calledAt, argsHash, intentId link, error, full args (copyable).
-- **Filters** — danger level, tool name, session id (auto-set from pill click), sessions/flat view toggle.
-- **Real-time** — `mcp:tool-call` SSE event refreshes feed within ~600 ms (throttled).
+- **Stats banner**: total / reads / mutates / destructives / errors / sessions for the last 24 h.
+- **Perf KPIs**: calls/min throughput, p50 / p95 / p99 latency, error rate. Yellow above 1 % errors or > 1 s p95; red above 5 % errors or > 5 s p99.
+- **24 h timeline**: stacked-bar SVG, one bar per hour. Read = blue, mutate = yellow, destructive = red. Hover for hour totals.
+- **Top tools 24 h**: top 10 most-called tools with horizontal bar, avg duration, error pill. Click → instant filter on the feed.
+- **Session cards**: first expanded, rest collapsed. Click header to toggle. Header shows caller pill, session id, age, total + per-danger counts.
+- **Read-collapse**: runs of ≥ 3 consecutive read calls within a session collapse to "N× read collapsed" (click to expand).
+- **Per-call detail**: click any call row → expand inline with full id, calledAt, argsHash, intentId link, error, full args (copyable).
+- **Filters**: danger level, tool name, session id (auto-set from pill click), sessions/flat view toggle.
+- **Real-time**: `mcp:tool-call` SSE event refreshes feed within ~600 ms (throttled).
 
 ### 2. 🔒 Requests (formerly Intents)
 Live queue of signed AI requests waiting for confirmation. Same as
@@ -90,8 +90,8 @@ auto-approved until the operator picks another profile.
 | 🛡️ Minimal (default) | none                                                                  | Every destructive op asks             |
 | ⚖️ Balanced          | `deploy/*`, `rollback/*`                                              | Reversible auto, destructive asks     |
 | 🧪 Local development | `service_restart/*`, `database_drop`/`database_query`/`database_import` on `*_dev` | Local services and dev databases only |
-| 🚀 Full Trust        | `*/*`                                                                 | Test envs only — pair with Always-ask |
-| 🎯 Manual            | none — opens Rules tab                                                | Build your own                        |
+| 🚀 Full Trust        | `*/*`                                                                 | Test envs only, pair with Always-ask |
+| 🎯 Manual            | none, opens Rules tab                                                | Build your own                        |
 
 Grant target patterns accept `*` as a wildcard (`*_dev`), matched
 case-insensitively. `hostPattern` limits a grant to one deploy host; `*` (the
@@ -114,7 +114,7 @@ both disappear when the intent is settled through any surface.
 `confirm-request` records `confirm_requested_at` and the agent's prompt on the
 intent. On start and on every daemon reconnect the GUI loads
 `GET /api/mcp/intents?pendingOnly=true` into the banner queue, so a request
-that arrived while WDC was closed can still be approved — from the banner or
+that arrived while WDC was closed can still be approved, from the banner or
 with **Approve** / **Reject** on the Requests tab.
 
 ## Daemon REST endpoints
@@ -137,7 +137,7 @@ Settings → MCP section (gated on `mcp.enabled`):
 
 | Key                                  | Default | Range  | Effect                                                        |
 |--------------------------------------|---------|--------|---------------------------------------------------------------|
-| `mcp.enabled`                        | false   | bool   | Master switch — off: the MCP token gets 403 `mcp_disabled` on every route, `/api/mcp/*` lists answer 404 |
+| `mcp.enabled`                        | false   | bool   | Master switch. Off: the MCP token gets 403 `mcp_disabled` on every route, `/api/mcp/*` lists answer 404 |
 | `mcp.strict_kinds`                   | false   | bool   | Validator rejects intents for un-registered kinds             |
 | `mcp.always_confirm_kinds`           | (empty) | csv    | Kinds that ALWAYS prompt the GUI banner regardless of grants  |
 | `mcp.grant_expired_retention_days`   | 1       | 0–365  | Janitor delay before deleting expired grants                  |
@@ -174,7 +174,7 @@ per-tool history (`tool_name, called_at DESC`).
 `src/auditLog.ts` exports `wrapHandler(toolName, originalHandler)` which:
 
 1. Generates a per-process session UUID at module load time.
-2. Classifies tools by static map (`DANGER_OVERRIDES`) — anything not
+2. Classifies tools by static map (`DANGER_OVERRIDES`); anything not
    listed defaults to `read`.
 3. After each call, fires-and-forgets `POST /api/mcp/tool-calls` with
    `{ toolName, sessionId, caller='mcp-server', dangerLevel,
@@ -209,7 +209,7 @@ Three-layer pyramid (27 tests):
 
 Daemon tests cover insert round-trip, default fallbacks, filters,
 paging, ordering, count, stats with percentiles, prune, by-tool
-aggregation, search LIKE, search trim, timeline buckets. All hermetic —
+aggregation, search LIKE, search trim, timeline buckets. All hermetic,
 per-test SQLite file in `%TEMP%`, `File.Delete` wrapped in `try/catch`
 (SQLite connection pool can hold the handle past the using-block on Windows).
 
@@ -224,7 +224,7 @@ suggested-grants envelope shape and CSV header line.
 
 ## Operations
 
-`tools/dev-daemon-rebuild.sh` is the local restart helper — `POST
+`tools/dev-daemon-rebuild.sh` is the local restart helper: `POST
 /api/admin/restart` then `dotnet build` then respawn. When a previously
 elevated daemon (or orphan crashed instance) holds bin DLL locks, the
 script falls back to `tools/remote-cmd.sh` to issue an elevated
@@ -239,13 +239,13 @@ relay restarts with a different secret.
 
 ## What's deferred
 
-- **Trust tiers (Sandbox / Standard / Privileged)** — would simplify
+- **Trust tiers (Sandbox / Standard / Privileged)**: would simplify
   configuration drastically but requires auth-token scope refactor.
   Marked for a separate session.
-- **Per-session detail dialog** — nice-to-have modal showing full call
+- **Per-session detail dialog**: nice-to-have modal showing full call
   list per session with copy buttons; current click-to-expand on rows
   covers 90 % of the use case.
-- **Error-state heatmap** — chart highlighting error spikes; today
+- **Error-state heatmap**: chart highlighting error spikes; today
   errors are surfaced through the KPI strip and per-row red tags.
 
 ## Migration / rollback

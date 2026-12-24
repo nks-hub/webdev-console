@@ -9,7 +9,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3-42b883)](https://vuejs.org/)
 [![Cross-platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/nks-hub/webdev-console/releases)
 
-> Local development environment for **Windows, macOS, and Linux** that manages Apache, PHP, MySQL/MariaDB, SSL, mail catching, Redis, Node, Cloudflare tunnels and DNS for `.local` / `.test` domains. An alternative to MAMP PRO, XAMPP, WampServer and Laragon.
+> Local development environment for **Windows, macOS, and Linux** that manages Apache, PHP, MySQL/MariaDB, SSL, mail catching, Redis, Node, Cloudflare tunnels and DNS for `.local` / `.test` domains, as an alternative to MAMP PRO, XAMPP, WampServer and Laragon.
 
 ![Overview page of NKS WebDev Console 0.5.6 with the Czech interface: running services with their ports and versions, and a stopped PostgreSQL service with its error](assets/screenshots/overview.webp)
 

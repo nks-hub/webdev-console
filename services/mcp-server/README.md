@@ -2,7 +2,7 @@
 
 MCP (Model Context Protocol) server exposing the **NKS WebDev Console** daemon as AI-callable tools and resources. Lets Claude Desktop, Claude Code, Cursor, and other MCP clients fully manage your local development environment.
 
-> **108 tools across 17 modules** — built on the `McpServer.registerTool()` API with Zod input schemas, tool annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`), shared response formatting with truncation at 25 KB, split read/write SQL tools (`wdc_query` vs `wdc_execute`), and human approval in the WDC app for destructive operations.
+> **108 tools across 17 modules**, built on the `McpServer.registerTool()` API with Zod input schemas, tool annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`), shared response formatting with truncation at 25 KB, split read/write SQL tools (`wdc_query` vs `wdc_execute`), and human approval in the WDC app for destructive operations.
 
 ## Connect an AI client
 
@@ -21,7 +21,7 @@ Default locations of the bundled server:
 |---|---|
 | Windows (per-user install) | `%LOCALAPPDATA%\Programs\NKS WebDev Console\resources\mcp-server\index.js` |
 | macOS | `/Applications/NKS WebDev Console.app/Contents/Resources/mcp-server/index.js` |
-| Linux (AppImage) | `~/.wdc/mcp-server/index.js` — copied there on demand, because the AppImage mount path changes on every launch |
+| Linux (AppImage) | `~/.wdc/mcp-server/index.js`, copied there on demand, because the AppImage mount path changes on every launch |
 
 ### Claude Code
 
@@ -265,7 +265,7 @@ If the daemon isn't running, every tool call returns:
 NKS WDC daemon is not running. Start the WDC GUI or run `wdc daemon start`.
 ```
 
-The token rotates per daemon restart — the MCP server re-reads the port file automatically on the first 401.
+The token rotates per daemon restart; the MCP server re-reads the port file automatically on the first 401.
 
 ## Security
 
@@ -275,7 +275,7 @@ The token rotates per daemon restart — the MCP server re-reads the port file a
 - **Capabilities the operator enables:** with the MCP token, everyday routes (the ones most tools use, including every read) are always allowed. Riskier areas are capability groups the user enables in WDC → Settings → AI clients (MCP) (`mcp.capabilities.<id>`, all off by default): `settings_operator`, `service_config`, `hosts_file`, `node_process`, `site_advanced_fields`, `cloudflare_credentials`, `cloudflare_dns`, `plugin_install`, `composer`, `database_admin`, `backup_restore`, `deploy_config`, `daemon_admin`, `unlisted_routes`. A disabled group answers 403 `mcp_capability_disabled` with a `hint` naming the setting; tools pass that text on, so tell the user what to enable. An enabled group still needs an approved intent for destructive calls (`wdc_request_confirmation`). `GET /api/mcp/capabilities` lists the groups and their state. `mcp.*` settings, approving intents and managing grants are never available to the MCP token. `daemon-routes.json` lists the daemon routes the server calls; `src/daemonRoutes.test.ts` and the daemon's `McpTokenPolicyTests` keep it, the sources and the daemon's tiers in sync.
 - **Destructive tools:** also require explicit `confirm: "YES"` in the input
 - **Read-only mode:** `--readonly` flag skips registering mutation tools (they don't appear in `tools/list`)
-- **Daemon validation:** all input flows through the daemon's existing validators (`ValidateDomain`, `IsValidDatabaseName`, etc.) — MCP is a thin transport, not the security boundary
+- **Daemon validation:** all input flows through the daemon's existing validators (`ValidateDomain`, `IsValidDatabaseName`, etc.); MCP is a thin transport, not the security boundary
 
 ## Approvals and errors
 
