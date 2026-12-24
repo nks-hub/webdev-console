@@ -53,9 +53,10 @@
         :hint="sitesWithComposer.length > 0 ? String(sitesWithComposer.length) : ''"
         flush-body
       >
-        <div v-if="loading" class="cm-loading">
+        <div v-if="loading && siteRows.length === 0" class="cm-loading">
           <el-skeleton :rows="4" animated />
         </div>
+        <el-alert v-else-if="sitesError" type="error" :closable="false" show-icon :title="sitesError" />
 
         <el-table
           v-else
@@ -109,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Check, Refresh, WarningFilled } from '@element-plus/icons-vue'
@@ -120,6 +121,7 @@ import { composerStatus, daemonAuthHeaders as authHeaders, daemonBaseUrl } from 
 import type { ComposerStatus } from '../../api/types'
 import EditCard from '../shared/EditCard.vue'
 import PluginMissingState from '../shared/PluginMissingState.vue'
+import { errorMessage } from '../../utils/errors'
 
 const { t } = useI18n()
 
@@ -145,6 +147,7 @@ const installError = ref<string | null>(null)
 const siteRows = ref<SiteComposerRow[]>([])
 const scannedCount = ref(0)
 const allSitesScanned = ref(false)
+const sitesError = ref('')
 
 const sites = computed(() => sitesStore.sites)
 
@@ -210,10 +213,10 @@ async function scanSites(): Promise<void> {
   loading.value = true
   scannedCount.value = 0
   allSitesScanned.value = false
-  siteRows.value = []
 
   const siteList = sites.value.slice()
   if (siteList.length === 0) {
+    siteRows.value = []
     loading.value = false
     allSitesScanned.value = true
     return
@@ -243,18 +246,30 @@ async function scanSites(): Promise<void> {
 }
 
 async function loadAll(): Promise<void> {
-  if (sites.value.length === 0) {
-    await sitesStore.load()
-  }
+  if (loading.value) return
   if (pluginsStore.manifests.length === 0) void pluginsStore.loadAll()
-  await Promise.all([loadComposerVersion(), scanSites()])
+  await Promise.all([loadComposerVersion(), loadSites()])
+}
+
+async function loadSites(): Promise<void> {
+  sitesError.value = ''
+  loading.value = true
+  try {
+    await sitesStore.load()
+  } catch (e) {
+    sitesError.value = t('composer.sitesFailed', { err: errorMessage(e) })
+    loading.value = false
+    return
+  }
+  await scanSites()
 }
 
 function goToSitePackages(domain: string): void {
   void router.push(`/sites/${encodeURIComponent(domain)}/edit?tab=composer`)
 }
 
-onMounted(() => {
+// The page is kept alive; a site may have been added since the last visit.
+onActivated(() => {
   void loadAll()
 })
 </script>

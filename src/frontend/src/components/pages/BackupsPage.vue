@@ -452,6 +452,12 @@ async function runBackupNow() {
   backingUp.value = true
   backupResult.value = null
   errorMsg.value = ''
+  // Without the saved choice the switches show defaults, which may include the SSL keys.
+  if (!settingsLoaded.value) await loadSettings()
+  if (!settingsLoaded.value) {
+    backingUp.value = false
+    return
+  }
   try {
     // Send every flag, switched-off ones included: the daemon fills a
     // missing vhosts/pluginConfigs/ssl key with `true`, so dropping the

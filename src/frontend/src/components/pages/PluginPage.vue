@@ -131,7 +131,7 @@ const props = defineProps<{ id: string }>()
 const router = useRouter()
 const pluginsStore = usePluginsStore()
 const loading = ref(false)
-const loadError = ref('')
+const loadError = computed(() => pluginsStore.loadError)
 
 // Lazy-loaded plugin page bundle (UMD/ESM). Non-null when the
 // plugin's manifest declares pageBundleUrl AND the bundle resolved
@@ -223,14 +223,8 @@ watch(() => props.id, async (id) => {
 
   if (!manifest.value || !uiDef.value) {
     loading.value = true
-    loadError.value = ''
-    try {
-      await pluginsStore.loadAll()
-    } catch (e) {
-      loadError.value = e instanceof Error ? e.message : String(e || 'Failed to load plugins')
-    } finally {
-      loading.value = false
-    }
+    await pluginsStore.loadAll()
+    loading.value = false
   }
 }, { immediate: true })
 </script>

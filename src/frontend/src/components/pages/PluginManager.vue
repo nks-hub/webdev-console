@@ -42,6 +42,17 @@
       </el-tab-pane>
     </el-tabs>
 
+    <el-alert
+      v-if="activeTab === 'installed' && pluginsStore.loadError && !pluginsStore.loading"
+      type="error"
+      :closable="false"
+      show-icon
+      :title="$t('plugins.loadFailed', { err: pluginsStore.loadError })"
+      style="margin-bottom: var(--wdc-space-4)"
+    >
+      <el-button size="small" @click="pluginsStore.loadAll()">{{ $t('plugins.reload') }}</el-button>
+    </el-alert>
+
     <!-- Loading skeleton -->
     <div v-if="activeTab === 'installed' && pluginsStore.loading" class="page-body-pad">
       <el-skeleton :rows="5" animated />
@@ -246,7 +257,7 @@
       </div>
 
       <!-- Empty state -->
-      <div v-if="filteredPlugins.length === 0 && !pluginsStore.loading" class="pm-empty">
+      <div v-if="filteredPlugins.length === 0 && !pluginsStore.loading && !pluginsStore.loadError" class="pm-empty">
         <el-empty :description="search ? $t('plugins.noMatching', { q: search }) : $t('plugins.noneLoaded')" :image-size="60" />
       </div>
     </div>

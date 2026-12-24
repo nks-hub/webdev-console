@@ -5,11 +5,11 @@
     <dl class="simple-figures" :aria-busy="aggregatesLoading">
       <div class="simple-figure">
         <dt>{{ t('dashboard.simple.tiles.hits') }}</dt>
-        <dd class="mono">{{ aggregatesLoading ? '…' : totalHits }}</dd>
+        <dd class="mono">{{ aggregatesLoading ? '…' : totalHits ?? '—' }}</dd>
       </div>
-      <div class="simple-figure" :class="{ 'has-errors': totalErrors > 0 }">
+      <div class="simple-figure" :class="{ 'has-errors': !!totalErrors }">
         <dt>{{ t('dashboard.simple.tiles.errors') }}</dt>
-        <dd class="mono">{{ aggregatesLoading ? '…' : totalErrors }}</dd>
+        <dd class="mono">{{ aggregatesLoading ? '…' : totalErrors ?? '—' }}</dd>
       </div>
     </dl>
 
@@ -114,8 +114,9 @@ const mailpitUsable = computed(() => !!mailpit.value && isRunning(mailpit.value)
 
 const sitesCount = computed(() => sitesStore.sites.length)
 
-const totalHits = ref(0)
-const totalErrors = ref(0)
+// Null when a site's logs could not be read: a sum without them is not the total.
+const totalHits = ref<number | null>(0)
+const totalErrors = ref<number | null>(0)
 const aggregatesLoading = ref(false)
 
 const recentSimpleSites = computed(() => sitesStore.sites.slice(0, 5))
@@ -134,15 +135,15 @@ async function loadAggregates() {
     do {
       aggregatesAgain = false
       const domains = sitesStore.sites.map(s => s.domain)
-      let hits = 0
-      let errs = 0
+      let hits: number | null = 0
+      let errs: number | null = 0
       // Same access and error logs as the site's Metrics tab, so the totals agree with it.
       const queue = [...domains]
       await Promise.all(Array.from({ length: Math.min(AGGREGATE_CONCURRENCY, queue.length) }, async () => {
         for (let domain = queue.shift(); domain !== undefined; domain = queue.shift()) {
           const [hourly, errors] = await Promise.allSettled([fetchHourlyRequests(domain), fetchRecentErrors(domain)])
-          if (hourly.status === 'fulfilled') hits += hourly.value.reduce((sum, n) => sum + n, 0)
-          if (errors.status === 'fulfilled') errs += errors.value.length
+          hits = hourly.status === 'fulfilled' && hits !== null ? hits + hourly.value.reduce((sum, n) => sum + n, 0) : null
+          errs = errors.status === 'fulfilled' && errs !== null ? errs + errors.value.length : null
         }
       }))
       totalHits.value = hits
@@ -162,6 +163,7 @@ async function loadAggregates() {
 onMounted(() => { void loadAggregates() })
 onActivated(() => { void loadAggregates() })
 watch(() => sitesStore.sites.length, () => { void loadAggregates() })
+watch(() => daemonStore.connected, (on) => { if (on) void loadAggregates() })
 
 defineExpose({ reload: loadAggregates })
 </script>

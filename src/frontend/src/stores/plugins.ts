@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { fetchPlugins, fetchPluginUi, fetchPluginNavEntries, enablePlugin, disablePlugin, type PluginNavEntry } from '../api/daemon'
 import type { PluginManifest, PluginUiDefinition, PluginContribution } from '../api/types'
 import { i18n } from '../i18n'
+import { errorMessage } from '../utils/errors'
 
 /**
  * What the host shows for a plugin that declares nothing for a slot itself. The released plugins no
@@ -29,6 +30,8 @@ export const usePluginsStore = defineStore('plugins', () => {
   const uiDefinitions = ref<Map<string, PluginUiDefinition>>(new Map())
   const navEntries = ref<PluginNavEntry[]>([])
   const loading = ref(false)
+  /** Why the last loadAll() failed; empty after a successful one. */
+  const loadError = ref('')
   // F91: tracks whether /api/plugins/ui has returned at least once. Used by
   // isRouteVisible to "fail open" until we actually know which plugins are
   // enabled — otherwise the header /ssl tab flashes off on first mount.
@@ -57,6 +60,7 @@ export const usePluginsStore = defineStore('plugins', () => {
 
   async function loadAll() {
     loading.value = true
+    loadError.value = ''
     try {
       const raw = await fetchPlugins()
       manifests.value = raw
@@ -78,7 +82,7 @@ export const usePluginsStore = defineStore('plugins', () => {
       // sidebar can render without any hardcoded plugin names.
       await refreshNavEntries()
     } catch (err) {
-      console.error('[plugins] loadAll failed:', err)
+      loadError.value = errorMessage(err)
     } finally {
       loading.value = false
     }
@@ -261,7 +265,7 @@ export const usePluginsStore = defineStore('plugins', () => {
 
   return {
     manifests, uiDefinitions, navEntries, toolsNavEntries,
-    loading, navEntriesLoaded, enabledPlugins,
+    loading, loadError, navEntriesLoaded, enabledPlugins,
     ownedSurfaces, activeSurfaces, activeServiceIds,
     loadAll, toggleEnable, getUi, getPanelUi,
     isUiVisible, isRouteVisible, isPluginOwnedRoute,
