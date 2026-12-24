@@ -18,13 +18,13 @@
 - 🖥️ **Cross-platform** - Windows (NSIS + portable), macOS (DMG + ZIP, Apple Silicon), Linux (AppImage)
 - 🧩 **Plugin daemon** - Apache, PHP, MySQL, MariaDB, SSL (mkcert), Mailpit, Redis, Node, Caddy, Cloudflare and Hosts editor loaded as isolated `.NET 9` plugin DLLs
 - 🐘 **Per-site PHP** - each site can pin its own PHP version, INI overrides (memory, timeouts, upload limits, Xdebug, OPcache, extensions) and Apache Fcgid timeouts
-- 🚚 **MAMP PRO migration** - importer reads MAMP PRO's SQLite database, recreates vhosts, copies SSL certs and migrates databases (verified on 17 sites + 66 databases)
+- 🚚 **MAMP PRO migration** - `wdc migrate --from mamp` reads MAMP PRO's SQLite database (or classic MAMP vhost files) and creates the sites with their document root, PHP version, aliases and SSL switch. Databases and certificates are not copied
 - 🎛️ **Three interfaces** - Electron GUI, `wdc` CLI and REST API with Bearer-token auth
-- 🤖 **MCP server** - 72 tools for Claude Code or any MCP client, shipped with the app: sites, databases, services, SSL, plugins, backups, Cloudflare tunnels, deployments. Every tool call is logged and shown in the GUI's MCP → Activity tab (24h timeline, top tools, p50/p95/p99 latency, CSV export). See `src/daemon/NKS.WebDevConsole.Daemon/Mcp/README.md` for the operator guide.
+- 🤖 **MCP server** - 108 tools for Claude Code or any MCP client, shipped with the app: sites, databases, services, SSL, plugins, backups, Cloudflare tunnels, deployments. Every tool call is logged and shown in the GUI's MCP → Activity tab (24h timeline, top tools, p50/p95/p99 latency, CSV export). See `src/daemon/NKS.WebDevConsole.Daemon/Mcp/README.md` for the operator guide.
 - ☁️ **Cloudflare** - tunnels, DNS records and routes via `cloudflared`
 - 🔐 **Elevated on Windows** - one UAC prompt at launch, no per-operation prompts for hosts-file edits
 - 📦 **Self-contained daemon** - .NET 9 published with `--self-contained`, no separate runtime install needed
-- 🧪 **Type checking** - strict TypeScript on the frontend, `nullable enable` on the backend, 595+ xUnit tests
+- 🧪 **Type checking** - strict TypeScript on the frontend, `nullable enable` on the backend, over 1,300 xUnit tests
 
 ## Requirements
 
@@ -40,7 +40,6 @@
 | -------- | ------- | ---------------------------------------------------- |
 | .NET SDK | 9.0+    | macOS: `brew install dotnet@9`                       |
 | Node.js  | 20 LTS+ | Tested with 22 (CI) and 23.x                         |
-| Python   | 3.11+   | Optional, only for running the catalog-api locally   |
 | Git      | any     |                                                      |
 
 ## Installation
@@ -49,9 +48,9 @@
 
 Download the latest installer from [GitHub Releases](https://github.com/nks-hub/webdev-console/releases):
 
-- Windows: `NKS.WebDev.Console-<version>-setup-x64.exe` (NSIS) or `*-portable-x64.exe` (keeps its data in a `data` folder next to the .exe and does not update itself)
-- macOS: `NKS.WebDev.Console-<version>-mac-arm64.dmg` or `*.zip`
-- Linux: `NKS.WebDev.Console-<version>-linux-x86_64.AppImage`
+- Windows: `NKS-WebDev-Console-<version>-setup-x64.exe` (NSIS) or `*-portable-x64.exe` (keeps its data in a `data` folder next to the .exe and does not update itself)
+- macOS: `NKS-WebDev-Console-<version>-mac-arm64.dmg` or `*.zip`
+- Linux: `NKS-WebDev-Console-<version>-linux-x86_64.AppImage`
 
 ### From source
 
@@ -133,6 +132,8 @@ The daemon writes its listening port + fresh Bearer token at startup:
 
 Format: line 1 = port (e.g. `5000`), line 2 = base64 token. The token rotates on every restart.
 
+The Windows portable build, and any instance started with `WDC_INSTANCE=<id>`, uses `nks-wdc-daemon-<id>.port` instead, so it runs next to an installed copy.
+
 ```bash
 PORT=$(sed -n 1p $TMPDIR/nks-wdc-daemon.port)
 TOKEN=$(sed -n 2p $TMPDIR/nks-wdc-daemon.port)
@@ -176,36 +177,39 @@ MCP must be enabled (the switch on the AI clients (MCP) page or in
 Settings → AI clients (MCP)); while it is off the daemon refuses every
 request made with the MCP token (`mcp_disabled`).
 
-| Module       | Tools | Examples                                                      |
-| ------------ | ----- | ------------------------------------------------------------- |
-| sites        | 6     | list, get, create, delete, get_metrics, get_access_log        |
-| services     | 3     | list, start, stop                                             |
-| system       | 3     | status, system_info, recent_activity                          |
-| databases    | 6     | list, create, drop, tables, query, execute                    |
-| mysql users  | 7     | list, create, set_password, grant, drop, root password        |
-| ssl          | 4     | list_certs, install_ca, generate_cert, revoke_cert            |
-| php          | 2     | list_versions, toggle_extension                               |
-| binaries     | 5     | list_catalog, list_installed, install, uninstall, refresh     |
-| plugins      | 5     | list, marketplace, enable, disable, install                   |
-| backup       | 3     | create, list, restore                                         |
-| settings     | 2     | get, update                                                   |
-| cloudflare   | 9     | tunnels, dns, routes, …                                       |
-| deploy       | 16    | targets, releases, intents, deploy, rollback, groups, …       |
-| confirmation | 1     | request_confirmation                                          |
+| Module       | Tools | Examples                                                         |
+| ------------ | ----- | ---------------------------------------------------------------- |
+| sites        | 14    | list, create, update, duplicate, delete, metrics, logs, rollback |
+| services     | 8     | list, start, stop, restart, logs, config                         |
+| system       | 3     | status, system_info, recent_activity                             |
+| databases    | 12    | list, create, drop, browse, query, execute, export, import       |
+| mysql        | 7     | list, create, set_password, grant, drop, root password           |
+| ssl          | 4     | list_certs, install_ca, generate_cert, revoke_cert               |
+| php          | 3     | list_versions, list_extensions, toggle_extension                 |
+| composer     | 5     | status, outdated, install, require, remove                       |
+| node         | 4     | list, start, restart, stop                                       |
+| hosts        | 2     | list, flush_dns                                                  |
+| binaries     | 5     | list_catalog, list_installed, install, uninstall, refresh        |
+| plugins      | 6     | list, marketplace, enable, disable, install, uninstall           |
+| backup       | 6     | create, list, stats, restore, delete                             |
+| settings     | 2     | get, update                                                      |
+| cloudflare   | 9     | config, zones, DNS records, tunnels                              |
+| deploy       | 16    | targets, releases, intents, deploy, rollback, groups, snapshots  |
+| confirmation | 2     | request_confirmation, get_confirmation_status                    |
 
 Destructive operations need the operator's approval in WDC: the agent calls
 `wdc_request_confirmation`, the user approves the banner (or a trust rule on
 the MCP → Rules tab approves it), then the agent repeats the operation with
-the returned intent token. With `--readonly` the server leaves out every mutating tool (33 tools remain).
+the returned intent token. With `--readonly` the server leaves out every mutating tool (49 tools remain).
 
 ### MAMP PRO migration
 
 ```bash
-wdc migrate mamp --port 3308              # dry-run
-wdc migrate mamp --port 3308 --apply      # migrate
+wdc migrate --from mamp --dry-run    # list the sites it finds
+wdc migrate --from mamp              # create them in WDC
 ```
 
-Reads `%APPDATA%\Appsolute\MAMPPRO\userdb\mamp.db` and rebuilds sites + databases in WDC.
+Reads MAMP PRO's `%APPDATA%\Appsolute\MAMPPRO\userdb\mamp.db` and the vhost files of classic MAMP, and never writes to them. Sites that already exist in WDC are skipped. Move databases with `mysqldump` or the import on the Databases page; SSL sites get a new certificate from WDC.
 
 ## Architecture
 
@@ -219,8 +223,7 @@ webdev-console/
 │   │   └── NKS.WebDevConsole.Plugin.SDK     # plugin contract
 │   └── frontend/                            # Electron 44 + Vue 3 + Element Plus + Tailwind v4
 ├── services/
-│   ├── catalog-api/                         # FastAPI sidecar (binary + version catalog)
-│   └── mcp-server/                          # TypeScript stdio MCP server (72 tools, Phase 8 audit log)
+│   └── mcp-server/                          # TypeScript stdio MCP server (108 tools)
 ├── tests/                                   # xUnit tests (Daemon + Core)
 ├── scripts/                                 # build helpers
 └── .github/workflows/                       # CI matrix — Windows, macOS, Linux
@@ -258,8 +261,7 @@ On Windows, `run.cmd` from the repo root does both (supports `--no-build`, `--da
 ### Tests
 
 ```bash
-dotnet test WebDevConsole.sln                  # 595+ tests (daemon + core)
-cd services/catalog-api && pytest              # FastAPI sidecar tests
+dotnet test WebDevConsole.sln                  # daemon + core
 cd services/mcp-server && node e2e-test.mjs    # MCP smoke tests (27 assertions)
 ```
 
@@ -270,14 +272,14 @@ git tag v0.2.3
 git push --tags
 ```
 
-GitHub Actions builds all three platforms and uploads to Releases. macOS code-signing uses `CSC_LINK` + `CSC_KEY_PASSWORD` secrets when present; notarization requires `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`.
+GitHub Actions builds all three platforms and uploads to Releases. macOS code-signing uses `CSC_LINK` + `CSC_KEY_PASSWORD` secrets when present; notarization uses an App Store Connect API key (`APPLE_API_KEY_B64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) and `APPLE_TEAM_ID`. The release stays a draft until all three platforms are built and uploaded.
 
 ### CI matrix
 
 | OS             | Daemon RID  | Output                                            |
 | -------------- | ----------- | ------------------------------------------------- |
 | `windows-2022` | `win-x64`   | `*-setup-x64.exe` (NSIS) + `*-portable-x64.exe`   |
-| `macos-14`     | `osx-arm64` | `*-mac-arm64.dmg` + `*-mac-arm64.zip`             |
+| `macos-15`     | `osx-arm64` | `*-mac-arm64.dmg` + `*-mac-arm64.zip`             |
 | `ubuntu-24.04` | `linux-x64` | `*.AppImage`                                      |
 
 ## Contributing

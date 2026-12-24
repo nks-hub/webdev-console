@@ -262,7 +262,7 @@ On Unix the port file is only used when it belongs to the current user and has n
 If the daemon isn't running, every tool call returns:
 
 ```
-NKS WDC daemon is not running. Start the WDC GUI or run `wdc daemon start`.
+NKS WDC daemon is not running. Ask the user to start the WebDev Console app.
 ```
 
 The token rotates per daemon restart; the MCP server re-reads the port file automatically on the first 401.
