@@ -120,8 +120,9 @@ internal static class PluginEndpoints
             .FirstOrDefault(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && e.DownloadUrl is not null);
     }
 
-    public static void MapPluginEndpoints(this WebApplication app, PluginLoader pluginLoader, string pluginDir)
+    public static void MapPluginEndpoints(this WebApplication app, PluginLoader pluginLoader, string pluginDir, string? installedRoot = null)
     {
+        var copiesRoot = Path.GetFullPath(installedRoot ?? PluginCopies.InstalledRoot);
         app.MapGet("/api/plugins", (IServiceProvider sp, PluginState pluginState) =>
         {
             var modules = sp.GetServices<IServiceModule>();
@@ -708,9 +709,8 @@ internal static class PluginEndpoints
             if (expectedSha256.Length == 0 && !isLoopbackUrl)
                 return Results.BadRequest(new { error = "sha256 is required for plugin downloads" });
 
-            var pluginsRoot = Path.GetFullPath(pluginDir);
-            var targetDir = Path.GetFullPath(Path.Combine(pluginsRoot, pluginId));
-            if (!NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(pluginsRoot, targetDir))
+            var targetDir = PluginFolders.InstalledDir(copiesRoot, pluginId);
+            if (!NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(copiesRoot, targetDir))
                 return Results.BadRequest(new { error = "Resolved path escapes plugins root" });
 
             var cacheDir = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.CacheRoot, "plugin-installs");
@@ -761,7 +761,11 @@ internal static class PluginEndpoints
                     }
                 }
 
-                if (PluginFolders.PrepareInstalled(stagingDir, pluginId) is { } problem)
+                // The archive does not say which version it is; the catalog entry it came from does.
+                var version = pluginCatalog.Cached
+                    .FirstOrDefault(p => pluginId.Equals(p.Id, StringComparison.OrdinalIgnoreCase))?.Releases?
+                    .FirstOrDefault(r => r.Downloads?.Any(d => d.Url == downloadUrl) == true)?.Version;
+                if (PluginFolders.PrepareInstalled(stagingDir, pluginId, version) is { } problem)
                 {
                     Directory.Delete(stagingDir, recursive: true);
                     return Results.BadRequest(new { error = problem });
@@ -859,9 +863,12 @@ internal static class PluginEndpoints
             // Only a marketplace copy is deleted. Files that came with the app stay,
             // so the plugin can be restored; the list keeps it from loading.
             int deleted = 0, locked = 0;
-            var installedDir = PluginFolders.InstalledDir(pluginDir, id);
-            if (PathContainment.IsUnder(Path.GetFullPath(pluginDir), installedDir) && Directory.Exists(installedDir))
+            // Older versions of WDC installed into the app folder.
+            foreach (var root in new[] { copiesRoot, Path.GetFullPath(pluginDir) })
             {
+                var installedDir = PluginFolders.InstalledDir(root, id);
+                if (!PathContainment.IsUnder(root, installedDir) || !Directory.Exists(installedDir)) continue;
+                var held = locked;
                 foreach (var file in Directory.EnumerateFiles(installedDir, "*", SearchOption.AllDirectories).ToList())
                 {
                     // plugin.json goes last: without it the loader would not see the
@@ -870,7 +877,7 @@ internal static class PluginEndpoints
                     try { File.Delete(file); deleted++; }
                     catch { locked++; }
                 }
-                if (locked == 0)
+                if (locked == held)
                 {
                     try { Directory.Delete(installedDir, recursive: true); } catch { /* deleted on the next start */ }
                 }
@@ -897,7 +904,7 @@ internal static class PluginEndpoints
             if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"^[a-zA-Z0-9._\-]{1,128}$"))
                 return Results.BadRequest(new { error = "Invalid plugin id" });
 
-            if (!PluginFolders.Exists(pluginDir, id))
+            if (!PluginFolders.Exists(copiesRoot, id) && !PluginFolders.Exists(pluginDir, id))
             {
                 return Results.Ok(new
                 {

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
+using NKS.WebDevConsole.Core.Services;
 
 namespace NKS.WebDevConsole.Daemon.Plugin;
 
@@ -29,11 +30,7 @@ public sealed class PluginDownloader
     /// Resolves <c>~/.wdc/plugins/</c> — the root of the on-disk plugin cache.
     /// Matches the convention used by the binaries cache at <c>~/.wdc/binaries/</c>.
     /// </summary>
-    public static string CacheRoot()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(home, ".wdc", "plugins");
-    }
+    public static string CacheRoot() => Path.Combine(WdcPaths.Root, "plugins");
 
     /// <summary>
     /// Downloads all plugins advertised in the catalog (latest release of each)
@@ -96,8 +93,6 @@ public sealed class PluginDownloader
 
     private async Task InstallAsync(string url, string targetDir, string? expectedSha256, CancellationToken ct)
     {
-        Directory.CreateDirectory(targetDir);
-
         var tempFile = Path.Combine(Path.GetTempPath(), $"wdc-plugin-{Guid.NewGuid():N}.zip");
         try
         {
@@ -127,9 +122,13 @@ public sealed class PluginDownloader
                 throw new InvalidOperationException(
                     $"SHA256 mismatch: expected {expectedSha256}, got {actual}");
 
-            // Extract into the version directory. ExtractToDirectory with
-            // overwriteFiles: true so a partial re-install completes cleanly.
-            ZipFile.ExtractToDirectory(tempFile, targetDir, overwriteFiles: true);
+            // The version folder appears complete: the next start loads what is in it.
+            var staging = targetDir + ".staging";
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(staging);
+            ZipFile.ExtractToDirectory(tempFile, staging);
+            if (Directory.Exists(targetDir)) Directory.Delete(targetDir, recursive: true);
+            Directory.Move(staging, targetDir);
         }
         finally
         {
@@ -211,13 +210,11 @@ public sealed class PluginDownloader
 
         foreach (var pluginDir in Directory.GetDirectories(root))
         {
-            var versions = Directory.GetDirectories(pluginDir);
-            if (versions.Length == 0) continue;
-            // Lexical max is close enough for SemVer when pad comparison would
-            // over-engineer a greenfield path. PluginLoader emits a warning
-            // anyway for non-SemVer versions.
-            var latest = versions.OrderByDescending(v => Path.GetFileName(v), StringComparer.OrdinalIgnoreCase).First();
-            if (HasPluginContent(latest)) yield return latest;
+            var latest = Directory.GetDirectories(pluginDir)
+                .Where(v => !v.EndsWith(".staging", StringComparison.OrdinalIgnoreCase) && HasPluginContent(v))
+                .OrderByDescending(v => Path.GetFileName(v), SemverVersionComparer.Instance)
+                .FirstOrDefault();
+            if (latest is not null) yield return latest;
         }
     }
 }

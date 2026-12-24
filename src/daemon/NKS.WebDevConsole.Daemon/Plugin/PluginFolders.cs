@@ -9,7 +9,7 @@ namespace NKS.WebDevConsole.Daemon.Plugin;
 /// </summary>
 internal static class PluginFolders
 {
-    private const string ManifestName = "plugin.json";
+    internal const string ManifestName = "plugin.json";
 
     /// <summary>Folder of the marketplace copy of a plugin, whether or not it exists.</summary>
     public static string InstalledDir(string pluginsRoot, string id) =>
@@ -40,7 +40,7 @@ internal static class PluginFolders
     /// plugin.json side by side in the folder. Release archives carry no
     /// manifest, so a missing one is written. Returns what is wrong, or null.
     /// </summary>
-    public static string? PrepareInstalled(string dir, string id)
+    public static string? PrepareInstalled(string dir, string id, string? version = null)
     {
         if (!Directory.EnumerateFiles(dir, "NKS.WebDevConsole.Plugin.*.dll")
                 .Any(f => !f.EndsWith("Plugin.SDK.dll", StringComparison.OrdinalIgnoreCase)))
@@ -49,7 +49,7 @@ internal static class PluginFolders
         var manifest = Path.Combine(dir, ManifestName);
         if (!File.Exists(manifest))
         {
-            File.WriteAllText(manifest, JsonSerializer.Serialize(new { id }));
+            File.WriteAllText(manifest, JsonSerializer.Serialize(new { id, version }));
             return null;
         }
         var actual = ReadManifestId(dir);
@@ -58,12 +58,27 @@ internal static class PluginFolders
             : $"Archive contains plugin '{actual ?? "unknown"}', not '{id}'";
     }
 
-    private static string? ReadManifestId(string dir)
+    /// <summary>Plugins under the root that have a folder of their own with a manifest, by id.</summary>
+    public static IReadOnlyDictionary<string, (string Dir, PluginManifestData Manifest)> WithManifest(string pluginsRoot)
+    {
+        var found = new Dictionary<string, (string, PluginManifestData)>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(pluginsRoot)) return found;
+        foreach (var dir in Directory.GetDirectories(pluginsRoot))
+        {
+            if (!dir.EndsWith(".staging", StringComparison.OrdinalIgnoreCase) && ReadManifest(dir) is { Id: { Length: > 0 } id } manifest)
+                found.TryAdd(id, (dir, manifest));
+        }
+        return found;
+    }
+
+    private static string? ReadManifestId(string dir) => ReadManifest(dir)?.Id;
+
+    internal static PluginManifestData? ReadManifest(string dir)
     {
         try
         {
             var path = Path.Combine(dir, ManifestName);
-            return File.Exists(path) ? PluginLoader.ParseManifest(File.ReadAllText(path))?.Id : null;
+            return File.Exists(path) ? PluginLoader.ParseManifest(File.ReadAllText(path)) : null;
         }
         catch (JsonException)
         {

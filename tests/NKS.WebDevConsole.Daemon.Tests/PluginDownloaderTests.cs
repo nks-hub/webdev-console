@@ -169,11 +169,28 @@ public sealed class PluginDownloaderTests
     }
 
     [Fact]
-    public void CacheRoot_ResolvesInsideUserProfile()
+    public void CacheRoot_FollowsTheDataFolder() =>
+        Assert.Equal(Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.Root, "plugins"), PluginDownloader.CacheRoot());
+
+    [Fact]
+    public void EnumerateLatestVersionDirs_ComparesVersionsAsNumbers_AndSkipsUnfinishedDownloads()
     {
-        var root = PluginDownloader.CacheRoot();
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Assert.StartsWith(home, root);
-        Assert.EndsWith(Path.Combine(".wdc", "plugins"), root);
+        var plugin = Path.Combine(PluginDownloader.CacheRoot(), $"nks.wdc.dl{Guid.NewGuid():N}");
+        try
+        {
+            foreach (var version in new[] { "1.0.9", "1.0.10", "1.0.11.staging" })
+            {
+                Directory.CreateDirectory(Path.Combine(plugin, version));
+                File.WriteAllText(Path.Combine(plugin, version, "NKS.WebDevConsole.Plugin.Dl.dll"), "x");
+            }
+            Directory.CreateDirectory(Path.Combine(plugin, "2.0.0"));
+
+            Assert.Equal(Path.Combine(plugin, "1.0.10"),
+                Assert.Single(PluginDownloader.EnumerateLatestVersionDirs(), d => d.StartsWith(plugin)));
+        }
+        finally
+        {
+            Directory.Delete(plugin, recursive: true);
+        }
     }
 }

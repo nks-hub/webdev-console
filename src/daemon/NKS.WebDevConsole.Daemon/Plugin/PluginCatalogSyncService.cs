@@ -57,6 +57,7 @@ public sealed class PluginCatalogSyncService : BackgroundService
             try
             {
                 var catalogCount = await _catalog.RefreshAsync(stoppingToken);
+                if (_catalog.LastError is { } unreachable) throw new InvalidOperationException(unreachable);
                 if (catalogCount > 0)
                 {
                     var installed = await _downloader.SyncLatestAsync(_catalog.Cached, stoppingToken);

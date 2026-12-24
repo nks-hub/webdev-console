@@ -237,4 +237,17 @@ public sealed class PluginCatalogClientTests
         Assert.Single(client.Cached);
         Assert.Equal("nks.wdc.apache", client.Cached[0].Id);
     }
+
+    [Fact]
+    public async Task LastError_TellsAnUnreachableCatalogFromAnEmptyOne()
+    {
+        var down = MakeClient(HttpStatusCode.BadGateway, null, () => "http://127.0.0.1:9999", out _);
+        var empty = MakeClient(HttpStatusCode.OK, """{"plugins":[]}""", () => "http://127.0.0.1:9999", out _);
+
+        await down.RefreshAsync();
+        await empty.RefreshAsync();
+
+        Assert.NotNull(down.LastError);
+        Assert.Null(empty.LastError);
+    }
 }

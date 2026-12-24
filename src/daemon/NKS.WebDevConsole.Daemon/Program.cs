@@ -353,25 +353,7 @@ if (!Directory.Exists(pluginDir))
 // ensures the uninstalled-plugins.json is consulted BEFORE any DLL lock
 // would prevent the purge step.
 var pluginStateForLoad = new NKS.WebDevConsole.Daemon.Services.PluginState();
-pluginLoader.LoadPlugins(pluginDir, pluginStateForLoad);
-
-// F95 phase 1: when no local plugin build is found, fall back to the
-// on-disk cache populated from the catalog-api release artifacts at
-// ~/.wdc/plugins/<id>/<version>/. This is the production path now that
-// src/plugins/ is gone — end-users get plugins via the catalog download
-// flow, and developers stage DLLs from the sibling
-// webdev-console-plugins checkout via scripts/stage-plugins.mjs.
-// Remote fetch itself is deferred to a background service post-Build so
-// pre-build phase stays fast + offline-tolerant; here we only load what
-// is already on disk.
-var hasLocalPlugins = pluginLoader.Plugins.Count > 0;
-if (!hasLocalPlugins)
-{
-    foreach (var cacheDir in PluginDownloader.EnumerateLatestVersionDirs())
-    {
-        pluginLoader.LoadPlugins(cacheDir, pluginStateForLoad);
-    }
-}
+PluginCopies.LoadAll(pluginLoader, pluginDir, PluginCopies.All(), pluginStateForLoad, earlyLoggerFactory.CreateLogger("PluginCopies"));
 
 builder.Services.AddSingleton(pluginLoader);
 
@@ -782,7 +764,9 @@ app.Lifetime.ApplicationStarted.Register(() =>
             var apacheRoot = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.BinariesRoot, "apache");
             if (!Directory.Exists(apacheRoot)) return;
             string? sitesEnabled = null;
-            foreach (var versionDir in Directory.EnumerateDirectories(apacheRoot))
+            foreach (var versionDir in Directory.EnumerateDirectories(apacheRoot)
+                         .Where(d => !Path.GetFileName(d).StartsWith('.') && !d.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                         .OrderByDescending(d => Path.GetFileName(d), NKS.WebDevConsole.Core.Services.SemverVersionComparer.Instance))
             {
                 var candidate = Path.Combine(versionDir, "conf", "sites-enabled");
                 if (Directory.Exists(candidate)) { sitesEnabled = candidate; break; }
@@ -1146,6 +1130,15 @@ try
 catch (Exception tmpEx)
 {
     Console.WriteLine($"[startup] orphan tmp cleanup failed: {tmpEx.Message}");
+}
+
+try
+{
+    app.Services.GetRequiredService<ServiceConfigManager>().MoveHistoryOutOfDatabases();
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    Console.WriteLine($"[startup] config history stays in the database folder: {ex.Message}");
 }
 
 // Pre-register Windows Defender Firewall rules for managed service ports

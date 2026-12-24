@@ -98,7 +98,7 @@ internal static class BinaryEndpoints
         app.MapPost("/api/plugins/catalog/refresh", async (PluginCatalogClient pc, CancellationToken ct) =>
         {
             var count = await pc.RefreshAsync(ct);
-            return Results.Ok(new { count, lastFetch = pc.LastFetch });
+            return Results.Ok(new { count, lastFetch = pc.LastFetch, reached = pc.LastError is null });
         });
 
         app.MapPost("/api/plugins/catalog/sync", async (
@@ -108,6 +108,8 @@ internal static class BinaryEndpoints
         {
             // Ensure cache is warm — sync against a stale list would miss new releases.
             await pc.RefreshAsync(ct);
+            if (pc.LastError is { } unreachable)
+                return Results.Json(new { error = unreachable, code = "catalog_unreachable" }, statusCode: StatusCodes.Status502BadGateway);
             var installed = await pd.SyncLatestAsync(pc.Cached, ct);
             return Results.Ok(new
             {
@@ -194,6 +196,9 @@ internal static class BinaryEndpoints
                 try { await sse.BroadcastAsync("binary:installed", new { app = installed.App, version = installed.Version }); }
                 catch { /* SSE fan-out is best-effort */ }
                 await RefreshSitesOnPhpAsync(req.App, installed.Version, sites, orchestrator);
+                // The plugins of these four look for their binary themselves after an install.
+                if (req.App.ToLowerInvariant() is not ("apache" or "mysql" or "mariadb" or "php"))
+                    await ModuleBinary.RefreshAppAsync(req.App, ctx.RequestServices);
                 return Results.Ok(installed);
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -219,6 +224,7 @@ internal static class BinaryEndpoints
                     return denied;
                 bm.Uninstall(app, version);
                 await RefreshSitesOnPhpAsync(app, version, sites, orchestrator);
+                await ModuleBinary.RefreshAppAsync(app, ctx.RequestServices);
                 return Results.NoContent();
             }
             catch (BinaryInUseException ex)
@@ -244,7 +250,7 @@ internal static class BinaryEndpoints
     {
         if (currentPlatform != true) return releases;
         var (os, arch) = BinaryManager.InstallPlatform();
-        return releases.Where(r => r.Os == os && r.Arch == arch);
+        return BinaryManager.ForPlatform(releases, os, arch);
     }
 
     /// <summary>

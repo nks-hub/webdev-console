@@ -57,8 +57,12 @@ public sealed class PluginCatalogClient
         return url.TrimEnd('/');
     }
 
+    /// <summary>Why the last <see cref="RefreshAsync"/> did not reach the catalog; null when it did.</summary>
+    public string? LastError { get; private set; }
+
     public async Task<int> RefreshAsync(CancellationToken ct = default)
     {
+        LastError = null;
         var baseUrl = "";
         List<PluginCatalogEntry>? list = null;
         try
@@ -77,6 +81,7 @@ public sealed class PluginCatalogClient
         catch (Exception ex)
         {
             _logger.LogWarning("Plugin catalog fetch failed from {Url}: {Error}", baseUrl, ex.Message);
+            LastError = ex.Message;
         }
 
         // Only mutate the cache on a successful fetch. The previous code

@@ -27,6 +27,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
     private const string PluginId = "nks.wdc.sample";
 
     private readonly string _plugins = Path.Combine(Path.GetTempPath(), $"wdc-plugins-ep-{Guid.NewGuid():N}");
+    private readonly string _installed = Path.Combine(Path.GetTempPath(), $"wdc-plugins-in-{Guid.NewGuid():N}");
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"wdc-plugins-ep-{Guid.NewGuid():N}.db");
     private readonly Mock<IDeployIntentValidator> _validator = new();
     private readonly PluginState _state = new();
@@ -35,11 +36,12 @@ public sealed class PluginEndpointTests : IAsyncLifetime
     private byte[] _archive = [];
 
     private string BaseUrl => _app.Urls.First();
-    private string InstalledDir => Path.Combine(_plugins, PluginId);
+    private string InstalledDir => Path.Combine(_installed, PluginId);
 
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_plugins);
+        Directory.CreateDirectory(_installed);
         _validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(IntentValidationResult.Allow());
@@ -59,7 +61,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
         _app.MapGet("/sample.zip", () => Results.Bytes(_archive));
         _app.MapGet("/other.zip", () => Results.Bytes(_archive));
         _app.MapGet("/catalog/api/v1/plugins/catalog", () => Results.Json(Catalog()));
-        _app.MapPluginEndpoints(new PluginLoader(NullLogger<PluginLoader>.Instance), _plugins);
+        _app.MapPluginEndpoints(new PluginLoader(NullLogger<PluginLoader>.Instance), _plugins, _installed);
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(BaseUrl) };
     }
@@ -70,6 +72,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
         _client.Dispose();
         await _app.DisposeAsync();
         Directory.Delete(_plugins, recursive: true);
+        Directory.Delete(_installed, recursive: true);
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         File.Delete(_dbPath);
     }
@@ -128,8 +131,10 @@ public sealed class PluginEndpointTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.True(body.GetProperty("installed").GetBoolean());
-        Assert.Single(PluginLoader.EnumeratePluginCandidates(_plugins));
-        Assert.True(PluginFolders.Exists(_plugins, PluginId));
+        // The app folder is replaced by an update, so nothing goes there.
+        Assert.Empty(Directory.GetDirectories(_plugins));
+        Assert.Single(PluginLoader.EnumeratePluginCandidates(_installed));
+        Assert.True(PluginFolders.Exists(_installed, PluginId));
         Assert.False(_state.IsUninstalled(PluginId));
     }
 
@@ -144,7 +149,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, noDll);
         Assert.Equal(HttpStatusCode.BadRequest, wrongId);
         Assert.Contains("nks.wdc.else", body.GetProperty("error").GetString());
-        Assert.Empty(Directory.GetDirectories(_plugins));
+        Assert.Empty(Directory.GetDirectories(_installed));
     }
 
     [Fact]
@@ -165,6 +170,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
         var (listed, _) = await PostAsync("/api/plugins/install", McpToken, new { id = PluginId });
         Assert.Equal(HttpStatusCode.OK, listed);
         Assert.True(File.Exists(Path.Combine(InstalledDir, "NKS.WebDevConsole.Plugin.Sample.dll")));
+        Assert.Equal("1.0.0", PluginFolders.ReadManifest(InstalledDir)!.Version);
     }
 
     [Fact]
@@ -183,7 +189,8 @@ public sealed class PluginEndpointTests : IAsyncLifetime
     {
         _state.MarkUninstalled(PluginId);
         var bundled = Path.Combine(_plugins, "NKS.WebDevConsole.Plugin.Sample");
-        foreach (var dir in new[] { bundled, InstalledDir })
+        var marketplace = Path.Combine(_plugins, PluginId);
+        foreach (var dir in new[] { bundled, marketplace })
         {
             Directory.CreateDirectory(dir);
             File.WriteAllText(Path.Combine(dir, "NKS.WebDevConsole.Plugin.Sample.dll"), "x");
@@ -194,7 +201,7 @@ public sealed class PluginEndpointTests : IAsyncLifetime
         loader.LoadPlugins(_plugins, _state);
 
         Assert.Empty(loader.Plugins);
-        Assert.False(Directory.Exists(InstalledDir));
+        Assert.False(Directory.Exists(marketplace));
         Assert.True(PluginFolders.Exists(_plugins, PluginId));
         Assert.True(_state.IsUninstalled(PluginId));
     }
