@@ -49,6 +49,16 @@ public sealed class CliCommandTests : IAsyncLifetime
             }
             return Results.Ok(new { restored = 3, safetyBackup = "before.zip" });
         });
+        _app.MapGet("/api/sites/{d}/docker-compose", () => Results.Ok(new { hasCompose = false }));
+        _app.MapGet("/healthz", () => Results.Ok(new { service = _service }));
+        _app.MapGet("/api/php/versions", () => Results.Ok(new[]
+        {
+            new { version = "8.4.2", isActive = false, path = LongPath },
+            new { version = "8.3.9", isActive = true, path = LongPath },
+        }));
+        _app.MapGet("/api/settings", () => Results.Text("{\"sync.deviceId\":\"device-1\"}", "application/json"));
+        _app.MapPost("/api/sync/pull", () => Results.Text("{\"payload\":{\"sites\":[]}}", "application/json"));
+        _app.MapPost("/api/databases", () => Results.Json(new { error = "Database name is reserved" }, statusCode: 400));
         _app.MapGet("/api/binaries/installed", () => Results.Text(
             """[{"app":"php","version":"8.3.9"},{"app":"php","version":"8.4.2"},{"app":"redis","version":"7.2.0"}]""", "application/json"));
         _app.MapGet("/api/binaries/catalog", (bool? currentPlatform) => currentPlatform == true ? Results.Text(
@@ -98,6 +108,64 @@ public sealed class CliCommandTests : IAsyncLifetime
         try { await process.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw; }
         return (process.ExitCode, await output + await error);
+    }
+
+    private const string LongPath = "C:/Program Files/A folder with spaces/and a long name/so that the line is wider than eighty columns/php.exe";
+    private string _service = "nks-wdc-daemon";
+
+    [Fact]
+    public async Task Json_IsNotWrappedAndNotEncodedTwice()
+    {
+        var (exit, versions) = await Wdc("php", "versions", "--json");
+        var (_, snapshot) = await Wdc("sync", "pull", "--json");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(LongPath, JsonDocument.Parse(versions).RootElement[0].GetProperty("path").GetString());
+        Assert.Equal(JsonValueKind.Object, JsonDocument.Parse(snapshot).RootElement.GetProperty("payload").ValueKind);
+    }
+
+    [Fact]
+    public async Task NewSites_UseTheDefaultPhp_AndAnUnknownTemplateIsRefused()
+    {
+        await Wdc("new", "a.loc", "--docroot", _dir);
+        await Wdc("sites", "create", "--domain", "b.loc", "--docroot", _dir, "--template", "Laravel");
+        await Wdc("sites", "create", "--domain", "c.loc", "--docroot", _dir, "--template", "Node");
+        var (exit, output) = await Wdc("sites", "create", "--domain", "d.loc", "--docroot", _dir, "--template", "rails");
+
+        Assert.Equal(["8.3", "8.3", "none"], _requests.Select(r => r.Body.GetProperty("phpVersion").GetString()));
+        Assert.Equal(3000, _requests[2].Body.GetProperty("nodeUpstreamPort").GetInt32());
+        Assert.Equal(1, exit);
+        Assert.Contains("rails", output);
+    }
+
+    [Fact]
+    public async Task StatusQuiet_AsksTheDaemonBehindThePortFile()
+    {
+        Assert.Equal(0, (await Wdc("status", "-q")).Exit);
+        _service = "something-else";
+        Assert.Equal(1, (await Wdc("status", "-q")).Exit);
+    }
+
+    [Fact]
+    public async Task ARefusal_ShowsTheReasonOfTheDaemon()
+    {
+        var (exit, output) = await Wdc("databases", "create", "mysql");
+
+        Assert.Equal(1, exit);
+        Assert.Contains("Database name is reserved", output);
+        Assert.Equal(2, (await Wdc("compose", "check", "shop.loc")).Exit);
+    }
+
+    [Theory]
+    [InlineData("powershell")]
+    [InlineData("zsh")]
+    public async Task Completion_PrintsWholeLines(string shell)
+    {
+        var (exit, output) = shell == "powershell" ? await Wdc("completion") : await Wdc("completion", shell);
+
+        Assert.True(exit == 0, output);
+        Assert.Contains(shell == "powershell" ? "Register-ArgumentCompleter" : "bashcompinit", output);
+        if (shell == "zsh") Assert.Contains(output.Split('\n'), l => l.Contains("new open") && l.Contains("activity"));
     }
 
     [Fact]

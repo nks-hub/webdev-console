@@ -37,7 +37,7 @@ statusCommand.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (quiet)
     {
-        Environment.Exit(client.Connect() ? 0 : 1);
+        Environment.ExitCode = client.Connect() && await client.IsAliveAsync() ? 0 : 1;
         return;
     }
     if (!EnsureConnected(client)) return;
@@ -244,7 +244,7 @@ logsCommand.SetAction(async (parseResult, ct) =>
         catch (Exception ex)
         {
             AnsiConsole.MarkupLine($"[red]WebSocket error:[/] {Markup.Escape(ex.Message)}");
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
         }
         return;
     }
@@ -270,7 +270,7 @@ logsCommand.SetAction(async (parseResult, ct) =>
         }
         else
         {
-            AnsiConsole.WriteLine(text);
+            Console.WriteLine(text);
         }
     }
 });
@@ -392,7 +392,7 @@ deleteSiteCmd.SetAction(async (parseResult, ct) =>
     if (!json && !AnsiConsole.Confirm($"Delete [red]{Markup.Escape(domain)}[/]?", false)) return;
 
     var (status, body) = await client.DeleteRawAsync($"/api/sites/{domain}");
-    if (status is < 200 or >= 300) { Fail($"Failed to delete {domain}", DaemonErrorText(status, body)); return; }
+    if (status is < 200 or >= 300) { Fail($"Failed to delete {domain}", DaemonClient.ErrorText(status, body)); return; }
 
     // 200 instead of 204: the site is gone, but something could not be cleaned up.
     string[] warnings = [];
@@ -411,19 +411,19 @@ sitesCommand.Add(deleteSiteCmd);
 // --- wdc sites create ---
 var domainOpt = new Option<string?>("--domain") { Description = "Domain name (e.g. myapp.loc)" };
 var docrootOpt = new Option<string?>("--docroot") { Description = "Document root path" };
-var phpOpt = new Option<string?>("--php") { Description = "PHP version (default: 8.4)" };
+var phpOpt = new Option<string?>("--php") { Description = "PHP version (default: the default version of WDC)" };
 var sslOpt = new Option<bool>("--ssl") { Description = "Enable SSL" };
 var aliasesOpt = new Option<string?>("--aliases") { Description = "Comma-separated aliases" };
 // Site creation templates — pre-configured blueprints that set sensible
 // defaults for common stacks. The --template flag applies the blueprint
 // BEFORE any explicit flags, so `--template laravel --php 8.2` starts
 // from the Laravel defaults but overrides PHP to 8.2.
-var siteTemplates = new Dictionary<string, (string php, bool ssl, string? framework)>(StringComparer.OrdinalIgnoreCase)
+var siteTemplates = new Dictionary<string, (string? php, bool ssl, string? framework)>(StringComparer.OrdinalIgnoreCase)
 {
-    ["wordpress"] = ("8.4", true, "wordpress"),
-    ["laravel"]   = ("8.4", true, "laravel"),
-    ["nette"]     = ("8.4", true, "nette"),
-    ["symfony"]   = ("8.4", true, "symfony"),
+    ["wordpress"] = (null, true, "wordpress"),
+    ["laravel"]   = (null, true, "laravel"),
+    ["nette"]     = (null, true, "nette"),
+    ["symfony"]   = (null, true, "symfony"),
     ["nextjs"]    = ("none", true, null),  // Node proxy, phpVersion=none
     ["static"]    = ("none", false, null),
     ["node"]      = ("none", false, null),
@@ -438,20 +438,26 @@ createSiteCmd.SetAction(async (parseResult, ct) =>
     if (!EnsureConnected(client)) return;
 
     // Apply template defaults first, then override with explicit flags
-    var tplName = parseResult.GetValue(templateOpt);
+    var tplName = parseResult.GetValue(templateOpt)?.ToLowerInvariant();
     var tpl = tplName is not null && siteTemplates.TryGetValue(tplName, out var t) ? t : default;
     var tplApplied = tplName is not null && siteTemplates.ContainsKey(tplName);
+    if (tplName is not null && !tplApplied)
+    {
+        Fail($"Unknown template '{tplName}'", $"use one of {string.Join(", ", siteTemplates.Keys)}");
+        return;
+    }
 
+    var asked = parseResult.GetValue(domainOpt) is null;
     string domain = parseResult.GetValue(domainOpt) ?? AnsiConsole.Ask<string>("Domain (e.g. [green]myapp.loc[/]):") ?? "";
     // Absolute here: the daemon resolves a relative path against its own working directory and creates nothing for it.
     string docRoot = Path.GetFullPath(parseResult.GetValue(docrootOpt) ?? AnsiConsole.Ask<string>("Document root:") ?? "");
-    var php = parseResult.GetValue(phpOpt) ?? (tplApplied ? tpl.php : "8.4");
+    var php = parseResult.GetValue(phpOpt) ?? tpl.php ?? await DefaultPhpAsync(client);
     var ssl = parseResult.GetValue(sslOpt) || (tplApplied && tpl.ssl)
-              || (!json && !tplApplied && domain == null && AnsiConsole.Confirm("Enable SSL?", false));
+              || (!json && !tplApplied && asked && AnsiConsole.Confirm("Enable SSL?", false));
     var aliasStr = parseResult.GetValue(aliasesOpt);
 
     var nodePort = parseResult.GetValue(createNodePortOpt) ?? 0;
-    if (nodePort == 0 && tplApplied && tplName is "nextjs" or "node")
+    if (nodePort == 0 && tplName is "nextjs" or "node")
     {
         nodePort = 3000;
         if (!json) AnsiConsole.MarkupLine($"[dim]Template '{tplName}': Node.js reverse-proxy mode, upstream port 3000[/]");
@@ -797,6 +803,7 @@ createDbCmd.SetAction(async (parseResult, ct) =>
     {
         var content = JsonContent.Create(new { name });
         var result = await client.PostAsync("/api/databases", content);
+        if (parseResult.GetValue(jsonOption)) { PrintJson(result); return; }
         AnsiConsole.MarkupLine(result.TryGetProperty("existed", out var existed) && existed.ValueKind == JsonValueKind.True
             ? $"[yellow]Database already exists, nothing was created:[/] {Markup.Escape(name)}"
             : $"[green]Database created:[/] {Markup.Escape(name)}");
@@ -821,6 +828,7 @@ dropDbCmd.SetAction(async (parseResult, ct) =>
     try
     {
         await client.DeleteAsync($"/api/databases/{name}");
+        if (json) { PrintJson(new { dropped = name }); return; }
         AnsiConsole.MarkupLine($"[yellow]Dropped:[/] {Markup.Escape(name)}");
     }
     catch (HttpRequestException ex)
@@ -850,7 +858,7 @@ importDbCmd.SetAction(async (parseResult, ct) =>
     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/sql");
     var (status, body) = await client.PostRawAsync($"/api/databases/{Uri.EscapeDataString(name)}/import", content);
     if (status is >= 200 and < 300) AnsiConsole.MarkupLine("[green]Import complete[/]");
-    else Fail("Import failed", DaemonErrorText(status, body));
+    else Fail("Import failed", DaemonClient.ErrorText(status, body));
 });
 dbCommand.Add(importDbCmd);
 
@@ -868,7 +876,7 @@ exportDbCmd.SetAction(async (parseResult, ct) =>
     AnsiConsole.MarkupLine($"Exporting [blue]{Markup.Escape(name)}[/] to [blue]{Markup.Escape(file)}[/]...");
     var (status, error) = await client.DownloadAsync($"/api/databases/{Uri.EscapeDataString(name)}/export", file, ct);
     if (error is null) AnsiConsole.MarkupLine($"[green]Exported[/] ({new FileInfo(file).Length} bytes)");
-    else Fail("Export failed", DaemonErrorText(status, error));
+    else Fail("Export failed", DaemonClient.ErrorText(status, error));
 });
 dbCommand.Add(exportDbCmd);
 
@@ -883,7 +891,7 @@ tablesCmd.SetAction(async (parseResult, ct) =>
     if (!EnsureConnected(client)) return;
 
     var (status, body) = await client.GetRawAsync($"/api/databases/{Uri.EscapeDataString(name)}/tables");
-    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonErrorText(status, body)); return; }
+    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonClient.ErrorText(status, body)); return; }
     using var doc = JsonDocument.Parse(body);
     var tables = doc.RootElement.GetProperty("tables").EnumerateArray()
         .Select(t => t.GetProperty("name").GetString() ?? "").ToArray();
@@ -915,7 +923,7 @@ queryCmd.SetAction(async (parseResult, ct) =>
 
     var (status, body) = await client.PostRawAsync(
         $"/api/databases/v2/{Uri.EscapeDataString(name)}/query", JsonContent.Create(new { sql }));
-    if (status is < 200 or >= 300) { Fail("Query failed", DaemonErrorText(status, body)); return; }
+    if (status is < 200 or >= 300) { Fail("Query failed", DaemonClient.ErrorText(status, body)); return; }
     using var doc = JsonDocument.Parse(body);
     if (json) { PrintJson(doc.RootElement); return; }
 
@@ -952,7 +960,7 @@ sizeCmd.SetAction(async (parseResult, ct) =>
     if (!EnsureConnected(client)) return;
 
     var (status, body) = await client.GetRawAsync("/api/databases/v2");
-    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonErrorText(status, body)); return; }
+    if (status is < 200 or >= 300) { Fail("MySQL error", DaemonClient.ErrorText(status, body)); return; }
     using var doc = JsonDocument.Parse(body);
     // This endpoint reports an unreachable server in a 200 body.
     if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
@@ -1140,7 +1148,7 @@ catalogUrlCmd.SetAction(async (parseResult, ct) =>
             // Environment.Exit terminates the process immediately with the
             // given code. Setting Environment.ExitCode and returning would
             // also work now that the entry point honours it.
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
             return;
         }
     }
@@ -1172,7 +1180,7 @@ catalogUrlCmd.SetAction(async (parseResult, ct) =>
         AnsiConsole.MarkupLine("[yellow]Warning:[/] refresh returned 0 releases — the new URL may be unreachable");
         AnsiConsole.MarkupLine("[dim]Check that catalog-api is running at the configured URL and try again.[/]");
         // Exit code 2 distinguishes "saved but unreachable" from invalid input.
-        Environment.Exit(2);
+        Environment.ExitCode = 2;
     }
     else
     {
@@ -1190,12 +1198,13 @@ installBinCmd.SetAction(async (parseResult, ct) =>
     var ver = parseResult.GetValue(installVerArg)!;
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
-    AnsiConsole.MarkupLine($"Installing [bold]{Markup.Escape(app)}[/] {Markup.Escape(ver)}...");
+    var json = parseResult.GetValue(jsonOption);
+    if (!json) AnsiConsole.MarkupLine($"Installing [bold]{Markup.Escape(app)}[/] {Markup.Escape(ver)}...");
     try
     {
         var content = JsonContent.Create(new { app, version = ver });
         var result = await client.PostAsync("/api/binaries/install", content);
-        AnsiConsole.MarkupLine($"[green]Installed![/]");
+        if (!json) AnsiConsole.MarkupLine($"[green]Installed![/]");
         PrintJson(result);
     }
     catch (HttpRequestException ex)
@@ -1218,7 +1227,7 @@ removeBinCmd.SetAction(async (parseResult, ct) =>
     if (!EnsureConnected(client)) return;
     if (!json && !AnsiConsole.Confirm($"Remove [red]{Markup.Escape(app)} {Markup.Escape(ver)}[/]?", false)) return;
     var (status, body) = await client.DeleteRawAsync($"/api/binaries/{app}/{ver}");
-    if (status is < 200 or >= 300) Fail("Remove failed", DaemonErrorText(status, body));
+    if (status is < 200 or >= 300) Fail("Remove failed", DaemonClient.ErrorText(status, body));
     else if (json) PrintJson(new { removed = $"{app}/{ver}" });
     else AnsiConsole.MarkupLine($"[yellow]Removed:[/] {Markup.Escape(app)} {Markup.Escape(ver)}");
 });
@@ -1349,7 +1358,7 @@ phpExtCmd.SetAction(async (parseResult, ct) =>
             if (ext.ValueKind == System.Text.Json.JsonValueKind.Undefined)
             {
                 AnsiConsole.MarkupLine($"[red]Extension '{Markup.Escape(toggle)}' not found for PHP {Markup.Escape(ver)}[/]");
-                Environment.Exit(1);
+                Environment.ExitCode = 1;
                 return;
             }
             var currentlyLoaded = ext.TryGetProperty("isLoaded", out var il) && il.GetBoolean();
@@ -1363,7 +1372,7 @@ phpExtCmd.SetAction(async (parseResult, ct) =>
         catch (Exception ex)
         {
             AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
         }
         return;
     }
@@ -1439,7 +1448,7 @@ phpInstCmd.SetAction(async (parseResult, ct) =>
     var ver = parseResult.GetValue(phpInstVerArg)!;
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
-    AnsiConsole.MarkupLine($"Installing PHP [bold]{Markup.Escape(ver)}[/]...");
+    if (!parseResult.GetValue(jsonOption)) AnsiConsole.MarkupLine($"Installing PHP [bold]{Markup.Escape(ver)}[/]...");
     try
     {
         var content = JsonContent.Create(new { app = "php", version = ver });
@@ -1515,9 +1524,13 @@ openCommand.SetAction(async (parseResult, ct) =>
             var site = await client.GetJsonAsync($"/api/sites/{domain}");
             var ssl = site.TryGetProperty("sslEnabled", out var s) && s.GetBoolean();
             proto = ssl ? "https" : "http";
-            var httpsP = site.TryGetProperty("httpsPort", out var hp) ? hp.GetInt32() : 0;
-            var httpP = site.TryGetProperty("httpPort", out var htp) ? htp.GetInt32() : 0;
-            port = ssl ? (httpsP > 0 ? httpsP : 443) : (httpP > 0 ? httpP : 80);
+            port = ssl ? 443 : 80;
+            // Every site is served on the web server's ports; the ones in a site record are not used.
+            var server = (await client.GetJsonAsync("/api/services")).EnumerateArray()
+                .FirstOrDefault(s => s.GetProperty("id").GetString()?.ToLowerInvariant() is "apache" or "httpd" or "nginx" or "caddy");
+            if (server.ValueKind == JsonValueKind.Object && server.TryGetProperty("ports", out var ports)
+                && ports.ValueKind == JsonValueKind.Object && ports.TryGetProperty(proto, out var p) && p.TryGetInt32(out var real))
+                port = real;
         }
         catch { /* fall through to default http */ }
     }
@@ -1628,6 +1641,7 @@ configGetCmd.SetAction(async (parseResult, ct) =>
         }
         else
         {
+            Environment.ExitCode = 1;
             if (json) { PrintJson(new { key, value = (string?)null, found = false }); return; }
             AnsiConsole.MarkupLine($"[yellow]Setting '{Markup.Escape(key)}' not found.[/]");
         }
@@ -1753,7 +1767,7 @@ doctorCommand.SetAction(async (parseResult, ct) =>
     }
 
     // 6. Hosts file writable
-    var hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
+    var hostsPath = HostsFilePath();
     var hostsOk = false;
     try { using var f = File.Open(hostsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite); hostsOk = true; } catch { }
     checks.Add(("Hosts file writable", hostsOk, hostsOk ? hostsPath : "Need admin elevation"));
@@ -1778,7 +1792,7 @@ doctorCommand.SetAction(async (parseResult, ct) =>
         var dVer = dProc?.StandardOutput.ReadToEnd().Trim() ?? "";
         dProc?.WaitForExit(3000);
         var dOk = dProc?.ExitCode == 0 && dVer.Length > 0;
-        checks.Add(("Docker", dOk == true, dOk == true ? $"v{dVer}" : "Not running or not installed"));
+        checks.Add(("Docker", true, dOk ? $"v{dVer}" : "Not running (optional)"));
     }
     catch { checks.Add(("Docker", true, "Not installed (optional)")); }
 
@@ -1829,7 +1843,12 @@ doctorCommand.SetAction(async (parseResult, ct) =>
         catch { checks.Add(("Backup freshness", true, "Check skipped")); }
     }
 
-    if (json) { PrintJson(checks.Select(c => new { c.name, c.ok, c.detail })); return; }
+    if (json)
+    {
+        PrintJson(checks.Select(c => new { c.name, c.ok, c.detail }));
+        if (checks.Any(c => !c.ok)) Environment.ExitCode = 1;
+        return;
+    }
 
     if (Console.IsOutputRedirected)
     {
@@ -1852,7 +1871,7 @@ doctorCommand.SetAction(async (parseResult, ct) =>
     AnsiConsole.MarkupLine(allOk
         ? $"[green bold]All {checks.Count} checks passed![/]"
         : $"[yellow]{passed} passed, {failed} failed. See details above.[/]");
-    if (!allOk) Environment.Exit(1);
+    if (!allOk) Environment.ExitCode = 1;
 });
 
 // --- wdc start-all / stop-all ---
@@ -1864,11 +1883,13 @@ startAllCmd.SetAction(async (parseResult, ct) =>
     var svcs = await client.GetJsonAsync("/api/services");
     foreach (var s in svcs.EnumerateArray())
     {
-        if (s.GetProperty("state").GetInt32() == 0)
+        // Stopped, crashed, or switched off after repeated crashes.
+        if (s.GetProperty("state").GetInt32() is 0 or 4 or 5
+            && !(s.TryGetProperty("installed", out var installed) && installed.ValueKind == JsonValueKind.False))
         {
             var id = s.GetProperty("id").GetString()!;
             try { await client.PostAsync($"/api/services/{id}/start"); AnsiConsole.MarkupLine($"[green]Started[/] {id}"); }
-            catch { AnsiConsole.MarkupLine($"[red]Failed[/] {id}"); Environment.ExitCode = 1; }
+            catch (HttpRequestException ex) { Fail($"Failed {id}", ex.Message); }
         }
     }
 });
@@ -1885,7 +1906,7 @@ stopAllCmd.SetAction(async (parseResult, ct) =>
         {
             var id = s.GetProperty("id").GetString()!;
             try { await client.PostAsync($"/api/services/{id}/stop"); AnsiConsole.MarkupLine($"[yellow]Stopped[/] {id}"); }
-            catch { AnsiConsole.MarkupLine($"[red]Failed[/] {id}"); Environment.ExitCode = 1; }
+            catch (HttpRequestException ex) { Fail($"Failed {id}", ex.Message); }
         }
     }
 });
@@ -1902,7 +1923,7 @@ restartAllCmd.SetAction(async (parseResult, ct) =>
         {
             var id = s.GetProperty("id").GetString()!;
             try { await client.PostAsync($"/api/services/{id}/restart"); AnsiConsole.MarkupLine($"[blue]Restarted[/] {id}"); }
-            catch { AnsiConsole.MarkupLine($"[red]Failed[/] {id}"); Environment.ExitCode = 1; }
+            catch (HttpRequestException ex) { Fail($"Failed {id}", ex.Message); }
         }
     }
 });
@@ -2064,7 +2085,7 @@ systemCmd.SetAction(async (parseResult, ct) =>
 // --- wdc new {domain} — shortcut for sites create --domain {domain} ---
 var newDomainArg = new Argument<string>("domain") { Description = "Domain (e.g. myapp.loc)" };
 var newDocrootOpt = new Option<string?>("--docroot") { Description = "Document root (default: <home>/Sites/<domain>, as in the app)" };
-var newPhpOpt = new Option<string?>("--php") { Description = "PHP version (default: 8.4)" };
+var newPhpOpt = new Option<string?>("--php") { Description = "PHP version (default: the default version of WDC)" };
 var newSslOpt = new Option<bool>("--ssl") { Description = "Enable SSL" };
 var newAliasesOpt = new Option<string?>("--aliases") { Description = "Comma-separated aliases" };
 var newCommand = new Command("new", "Create a new site (shortcut for sites create)") { newDomainArg, newDocrootOpt, newPhpOpt, newSslOpt, newAliasesOpt };
@@ -2073,13 +2094,13 @@ newCommand.SetAction(async (parseResult, ct) =>
     var domain = parseResult.GetValue(newDomainArg)!;
     var docroot = Path.GetFullPath(parseResult.GetValue(newDocrootOpt)
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sites", domain.Trim().ToLowerInvariant()));
-    var php = parseResult.GetValue(newPhpOpt) ?? "8.4";
     var ssl = parseResult.GetValue(newSslOpt);
     var aliasStr = parseResult.GetValue(newAliasesOpt);
     var json = parseResult.GetValue(jsonOption);
 
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
+    var php = parseResult.GetValue(newPhpOpt) ?? await DefaultPhpAsync(client);
 
     var payload = new
     {
@@ -2109,7 +2130,7 @@ newCommand.SetAction(async (parseResult, ct) =>
 });
 
 // --- wdc completion ---
-var completionShellArg = new Argument<string?>("shell") { Description = "Shell type: bash, zsh, powershell (default: powershell)" };
+var completionShellArg = new Argument<string?>("shell") { Arity = ArgumentArity.ZeroOrOne, Description = "Shell type: bash, zsh, powershell (default: powershell)" };
 var completionCmd = new Command("completion", "Generate shell completion script") { completionShellArg };
 completionCmd.SetAction((parseResult, ct) =>
 {
@@ -2117,21 +2138,23 @@ completionCmd.SetAction((parseResult, ct) =>
     switch (shell.ToLowerInvariant())
     {
         case "powershell":
-            AnsiConsole.WriteLine("Register-ArgumentCompleter -Native -CommandName wdc -ScriptBlock {");
-            AnsiConsole.WriteLine("  param($wordToComplete, $commandAst, $cursorPosition)");
-            AnsiConsole.WriteLine("  wdc --help | Select-String '  \\w' | ForEach-Object { $_.Line.Trim().Split()[0] } |");
-            AnsiConsole.WriteLine("    Where-Object { $_ -like \"$wordToComplete*\" } |");
-            AnsiConsole.WriteLine("    ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }");
-            AnsiConsole.WriteLine("}");
+            Console.WriteLine("Register-ArgumentCompleter -Native -CommandName wdc -ScriptBlock {");
+            Console.WriteLine("  param($wordToComplete, $commandAst, $cursorPosition)");
+            Console.WriteLine("  wdc --help | Select-String '  \\w' | ForEach-Object { $_.Line.Trim().Split()[0] } |");
+            Console.WriteLine("    Where-Object { $_ -like \"$wordToComplete*\" } |");
+            Console.WriteLine("    ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }");
+            Console.WriteLine("}");
             break;
         case "bash":
         case "zsh":
-            AnsiConsole.WriteLine("# Add to ~/.bashrc or ~/.zshrc:");
-            AnsiConsole.WriteLine("_wdc_completions() {");
-            AnsiConsole.WriteLine("  local commands=\"new open info config doctor system start-all stop-all restart-all status services logs sites php plugins databases binaries version node compose metrics ssl hosts backup restore migrate uninstall sync cloudflare completion activity\"");
-            AnsiConsole.WriteLine("  COMPREPLY=( $(compgen -W \"$commands\" -- ${COMP_WORDS[COMP_CWORD]}) )");
-            AnsiConsole.WriteLine("}");
-            AnsiConsole.WriteLine("complete -F _wdc_completions wdc");
+            Console.WriteLine("# Add to ~/.bashrc or ~/.zshrc:");
+            // compgen and complete are bash builtins; zsh emulates them on request.
+            if (shell.Equals("zsh", StringComparison.OrdinalIgnoreCase)) Console.WriteLine("autoload -Uz compinit bashcompinit && compinit && bashcompinit");
+            Console.WriteLine("_wdc_completions() {");
+            Console.WriteLine("  local commands=\"new open info config doctor system start-all stop-all restart-all status services logs sites php plugins databases binaries version node compose metrics ssl hosts backup restore migrate uninstall sync cloudflare completion activity\"");
+            Console.WriteLine("  COMPREPLY=( $(compgen -W \"$commands\" -- ${COMP_WORDS[COMP_CWORD]}) )");
+            Console.WriteLine("}");
+            Console.WriteLine("complete -F _wdc_completions wdc");
             break;
         default:
             AnsiConsole.MarkupLine($"[yellow]Shell '{Markup.Escape(shell)}' not supported. Try: powershell, bash, zsh[/]");
@@ -2145,7 +2168,7 @@ var hostsCmd = new Command("hosts", "Show managed hosts file entries");
 hostsCmd.SetAction((parseResult, ct) =>
 {
     var json = parseResult.GetValue(jsonOption);
-    var hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
+    var hostsPath = HostsFilePath();
     if (!File.Exists(hostsPath)) { AnsiConsole.MarkupLine("[red]Hosts file not found[/]"); Environment.ExitCode = 1; return Task.CompletedTask; }
 
     var content = File.ReadAllText(hostsPath);
@@ -2380,13 +2403,13 @@ nodeStartCmd.SetAction(async (parseResult, ct) =>
             // `wdc node start app.loc && echo ok` don't falsely succeed
             // when the Node process crashed or never reached Running.
             AnsiConsole.MarkupLine($"[yellow]![/] {Markup.Escape(domain ?? "")} state={state} (expected Running)");
-            Environment.Exit(2);
+            Environment.ExitCode = 2;
         }
     }
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 nodeCommand.Add(nodeStartCmd);
@@ -2406,7 +2429,7 @@ nodeStopCmd.SetAction(async (parseResult, ct) =>
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 nodeCommand.Add(nodeStopCmd);
@@ -2431,13 +2454,13 @@ nodeRestartCmd.SetAction(async (parseResult, ct) =>
         else
         {
             AnsiConsole.MarkupLine($"[yellow]![/] {Markup.Escape(domain ?? "")} state={state} (expected Running)");
-            Environment.Exit(2);
+            Environment.ExitCode = 2;
         }
     }
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 nodeCommand.Add(nodeRestartCmd);
@@ -2472,13 +2495,13 @@ composeCheckCmd.SetAction(async (parseResult, ct) =>
         else
         {
             AnsiConsole.MarkupLine($"[dim]—[/] {Markup.Escape(domain ?? "")} has no compose file");
-            Environment.Exit(2);
+            Environment.ExitCode = 2;
         }
     }
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 composeCommand.Add(composeCheckCmd);
@@ -2509,13 +2532,13 @@ foreach (var (cmdName, desc, method) in new[] {
                 AnsiConsole.MarkupLine($"[green]✓[/] compose {capturedMethod} for {Markup.Escape(domain ?? "")}");
             else
                 AnsiConsole.MarkupLine($"[red]✗[/] compose {capturedMethod} failed for {Markup.Escape(domain ?? "")}");
-            if (output.Length > 0) AnsiConsole.WriteLine(output);
-            if (!ok) Environment.Exit(1);
+            if (output.Length > 0) Console.WriteLine(output);
+            if (!ok) Environment.ExitCode = 1;
         }
         catch (Exception ex)
         {
             AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
         }
     });
     composeCommand.Add(cmd);
@@ -2533,7 +2556,7 @@ composePsCmd.SetAction(async (parseResult, ct) =>
     var result = await client.GetJsonAsync($"/api/sites/{domain}/docker-compose/ps");
     if (json) { PrintJson(result); return; }
     var output = result.TryGetProperty("output", out var o) ? o.GetString() ?? "" : "";
-    if (output.Length > 0) AnsiConsole.WriteLine(output);
+    if (output.Length > 0) Console.WriteLine(output);
     else AnsiConsole.MarkupLine("[dim]No containers running[/]");
 });
 composeCommand.Add(composePsCmd);
@@ -2550,7 +2573,7 @@ composeLogsCmd.SetAction(async (parseResult, ct) =>
     var result = await client.GetJsonAsync($"/api/sites/{domain}/docker-compose/logs");
     if (json) { PrintJson(result); return; }
     var output = result.TryGetProperty("output", out var o) ? o.GetString() ?? "" : "";
-    if (output.Length > 0) AnsiConsole.WriteLine(output);
+    if (output.Length > 0) Console.WriteLine(output);
     else AnsiConsole.MarkupLine("[dim]No log output[/]");
 });
 composeCommand.Add(composeLogsCmd);
@@ -2578,7 +2601,7 @@ metricsCommand.SetAction(async (parseResult, ct) =>
                 AnsiConsole.MarkupLine($"[dim]—[/] {Markup.Escape(domain ?? "")}: no access log found");
                 AnsiConsole.MarkupLine($"  [dim]Site hasn't been hit yet, or Apache hasn't been started with the generated vhost.[/]");
             }
-            Environment.Exit(2);
+            Environment.ExitCode = 2;
             return;
         }
 
@@ -2618,7 +2641,7 @@ metricsCommand.SetAction(async (parseResult, ct) =>
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 
@@ -2721,7 +2744,7 @@ backupCommand.SetAction(async (parseResult, ct) =>
         if (Directory.Exists(destination))
         {
             AnsiConsole.MarkupLine($"[red]Backup failed:[/] {Markup.Escape(destination)} is a folder");
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
             return;
         }
     }
@@ -2778,7 +2801,7 @@ backupCommand.SetAction(async (parseResult, ct) =>
     catch (Exception ex) when (destination is not null && ex is IOException or UnauthorizedAccessException or InvalidOperationException)
     {
         AnsiConsole.MarkupLine($"[red]Backup created but could not be saved to {Markup.Escape(destination ?? "?")}:[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 
@@ -3077,7 +3100,7 @@ cfSetupCmd.SetAction(async (parseResult, ct) =>
     var json = parseResult.GetValue(jsonOption);
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
-    AnsiConsole.MarkupLine("Running auto-setup...");
+    if (!json) AnsiConsole.MarkupLine("Running auto-setup...");
     var content = JsonContent.Create(new { apiToken = token });
     try
     {
@@ -3096,7 +3119,7 @@ cfSetupCmd.SetAction(async (parseResult, ct) =>
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]Setup failed:[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
     }
 });
 cfCommand.Add(cfSetupCmd);
@@ -3208,7 +3231,7 @@ cfDnsCmd.SetAction(async (parseResult, ct) =>
         }
         AnsiConsole.Write(table);
     }
-    catch (Exception ex) { AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}"); Environment.Exit(1); }
+    catch (Exception ex) { AnsiConsole.MarkupLine($"[red]✗[/] {Markup.Escape(ex.Message)}"); Environment.ExitCode = 1; }
 });
 cfCommand.Add(cfDnsCmd);
 
@@ -3232,7 +3255,7 @@ syncPushCmd.SetAction(async (parseResult, ct) =>
     if (string.IsNullOrEmpty(deviceId))
     {
         AnsiConsole.MarkupLine("[red]No device ID configured.[/] Open Settings → Sync to initialize.");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
 
@@ -3244,7 +3267,7 @@ syncPushCmd.SetAction(async (parseResult, ct) =>
     {
         AnsiConsole.MarkupLine(
             $"[red]Invalid sync.deviceId:[/] {Markup.Escape(deviceId)} — must be 3-64 chars, lowercase alphanumeric + dashes.");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
 
@@ -3278,10 +3301,10 @@ syncPushCmd.SetAction(async (parseResult, ct) =>
         var detail = TryExtractErrorDetail(respBody);
         AnsiConsole.MarkupLine(
             $"[red]Sync push failed ({status}):[/] {Markup.Escape(detail)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
-    if (json) { PrintJson(respBody); return; }
+    if (json) { PrintJsonText(respBody); return; }
     AnsiConsole.MarkupLine(
         $"[green]Pushed[/] {filteredSites.Count} sites + {filteredSettings.Count} sync-classified settings to {Markup.Escape(catalogUrl)}");
 });
@@ -3300,7 +3323,7 @@ syncPullCmd.SetAction(async (parseResult, ct) =>
     if (string.IsNullOrEmpty(deviceId))
     {
         AnsiConsole.MarkupLine("[red]No device ID.[/] Open Settings → Sync first.");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
     if (!System.Text.RegularExpressions.Regex.IsMatch(
@@ -3308,7 +3331,7 @@ syncPullCmd.SetAction(async (parseResult, ct) =>
     {
         AnsiConsole.MarkupLine(
             $"[red]Invalid sync.deviceId:[/] {Markup.Escape(deviceId)} — must be 3-64 chars, lowercase alphanumeric + dashes.");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
     // Through the daemon's proxy, which adds the stored catalog login.
@@ -3323,10 +3346,10 @@ syncPullCmd.SetAction(async (parseResult, ct) =>
         var detail = TryExtractErrorDetail(data);
         AnsiConsole.MarkupLine(
             $"[red]Sync pull failed ({status}):[/] {Markup.Escape(detail)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
-    if (json) { PrintJson(data); return; }
+    if (json) { PrintJsonText(data); return; }
     AnsiConsole.MarkupLine($"[green]Pulled[/] snapshot from cloud. Apply via Settings → Sync → Pull in UI for smart merge.");
     AnsiConsole.MarkupLine("[dim]CLI pull currently shows the raw snapshot — smart merge requires the UI.[/]");
 });
@@ -3382,7 +3405,7 @@ syncImportCmd.SetAction(async (parseResult, ct) =>
     if (!File.Exists(filePath))
     {
         AnsiConsole.MarkupLine($"[red]File not found:[/] {Markup.Escape(filePath)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
 
@@ -3398,7 +3421,7 @@ syncImportCmd.SetAction(async (parseResult, ct) =>
     catch (Exception ex)
     {
         AnsiConsole.MarkupLine($"[red]Cannot parse JSON:[/] {Markup.Escape(ex.Message)}");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
     using var _ = doc;
@@ -3407,7 +3430,7 @@ syncImportCmd.SetAction(async (parseResult, ct) =>
         !doc.RootElement.TryGetProperty("sites", out var sitesElem))
     {
         AnsiConsole.MarkupLine("[red]Import file missing[/] 'settings' or 'sites' — not a wdc sync export.");
-        Environment.Exit(1);
+        Environment.ExitCode = 1;
         return;
     }
 
@@ -3434,7 +3457,7 @@ syncImportCmd.SetAction(async (parseResult, ct) =>
         {
             AnsiConsole.MarkupLine(
                 $"[red]Failed to apply settings:[/] {Markup.Escape(ex.Message)}");
-            Environment.Exit(1);
+            Environment.ExitCode = 1;
             return;
         }
     }
@@ -3485,7 +3508,8 @@ syncCommand.Add(syncImportCmd);
 rootCommand.Add(syncCommand);
 
 // Handlers report failure through Environment.ExitCode (see EnsureConnected
-// and the HttpRequestException handlers). InvokeAsync returns 0 for a handler
+// and the HttpRequestException handlers). Never Environment.Exit: System.CommandLine
+// turns it into 143 once a handler has awaited anything. InvokeAsync returns 0 for a handler
 // that completes normally, so fall back to Environment.ExitCode unless parsing
 // or the handler itself already produced a non-zero code.
 var invokeExitCode = await rootCommand.Parse(args).InvokeAsync();
@@ -3504,7 +3528,7 @@ static string CliAssemblyVersion() =>
 static bool EnsureConnected(DaemonClient client)
 {
     if (client.Connect()) return true;
-    AnsiConsole.MarkupLine("[red]Daemon is not running.[/] Start it or check %TEMP%/nks-wdc-daemon.port");
+    AnsiConsole.MarkupLine($"[red]Daemon is not running.[/] Start it or check {Markup.Escape(WdcPaths.PortFile)}");
     Environment.ExitCode = 1;
     return false;
 }
@@ -3515,24 +3539,38 @@ static void Fail(string what, string detail)
     Environment.ExitCode = 1;
 }
 
-// The daemon explains a refusal in its JSON body; detail is the longer text.
-static string DaemonErrorText(int status, string body)
+void PrintJson(object obj) =>
+    // Not through AnsiConsole: it wraps redirected output at 80 columns, inside strings too.
+    Console.Out.WriteLine(JsonSerializer.Serialize(obj, indentedJson));
+
+// An answer the daemon passed through as text; printed as JSON when it is JSON.
+void PrintJsonText(string text)
 {
     try
     {
-        using var doc = JsonDocument.Parse(body);
-        foreach (var key in new[] { "detail", "error", "title" })
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty(key, out var v)
-                && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } text)
-                return text;
+        using var doc = JsonDocument.Parse(text);
+        PrintJson(doc.RootElement);
     }
-    catch (JsonException) { /* not JSON, fall back to the status */ }
-    return $"HTTP {status}";
+    catch (JsonException) { PrintJson(text); }
 }
 
-void PrintJson(object obj) =>
-    AnsiConsole.WriteLine(JsonSerializer.Serialize(obj, indentedJson));
+// The version the app offers for a new site.
+static async Task<string> DefaultPhpAsync(DaemonClient client)
+{
+    try
+    {
+        var versions = (await client.GetJsonAsync("/api/php/versions")).EnumerateArray().ToList();
+        var active = versions.FindIndex(v => v.TryGetProperty("isActive", out var a) && a.ValueKind == JsonValueKind.True);
+        if (versions.Count > 0 && versions[Math.Max(active, 0)].GetProperty("version").GetString() is { Length: > 0 } version)
+            return string.Join('.', version.Split('.').Take(2));
+    }
+    catch (HttpRequestException) { /* no PHP plugin */ }
+    return "8.4";
+}
+
+static string HostsFilePath() => OperatingSystem.IsWindows()
+    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts")
+    : "/etc/hosts";
 
 static string StateNumToStr(int state) => state switch
 {

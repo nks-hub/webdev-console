@@ -46,7 +46,7 @@ public sealed class DaemonClient : IDisposable
         // for long-running CLI invocations like `wdc watch` that poll.
         using var timeout = new CancellationTokenSource(ReadTimeout);
         using var response = await _http.GetAsync($"{_baseUrl}{path}", timeout.Token);
-        response.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(response);
         return await response.Content.ReadFromJsonAsync<T>(timeout.Token);
     }
 
@@ -54,7 +54,7 @@ public sealed class DaemonClient : IDisposable
     {
         using var timeout = new CancellationTokenSource(ReadTimeout);
         using var response = await _http.GetAsync($"{_baseUrl}{path}", timeout.Token);
-        response.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(response);
         return await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token);
     }
 
@@ -93,7 +93,7 @@ public sealed class DaemonClient : IDisposable
     public async Task<JsonElement> PostAsync(string path, HttpContent? content = null)
     {
         using var response = await _http.PostAsync($"{_baseUrl}{path}", content);
-        response.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(response);
         return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
 
@@ -117,7 +117,7 @@ public sealed class DaemonClient : IDisposable
     public async Task<JsonElement> PutAsync(string path, HttpContent? content = null)
     {
         using var response = await _http.PutAsync($"{_baseUrl}{path}", content ?? new StringContent(""));
-        response.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(response);
         // Match the GET/POST shape: ReadFromJsonAsync<JsonElement> deep-copies
         // the element out of the parser's buffer so callers can outlive it.
         // The previous `JsonDocument.ParseAsync(...).ContinueWith(t => t.Result.RootElement)`
@@ -134,7 +134,7 @@ public sealed class DaemonClient : IDisposable
         // once we've confirmed success — if a future caller needs the
         // body, add a sibling helper rather than reintroducing the leak.
         using var response = await _http.DeleteAsync($"{_baseUrl}{path}");
-        response.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(response);
     }
 
     /// <summary>DELETE that returns status and body instead of throwing.</summary>
@@ -142,6 +142,44 @@ public sealed class DaemonClient : IDisposable
     {
         using var response = await _http.DeleteAsync($"{_baseUrl}{path}");
         return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>Whether a WDC daemon answers on the port of the port file, which outlives a killed daemon.</summary>
+    public async Task<bool> IsAliveAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            return (await _http.GetFromJsonAsync<JsonElement>($"{_baseUrl}/healthz", timeout.Token))
+                .TryGetProperty("service", out var service) && service.GetString() == "nks-wdc-daemon";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task ThrowIfFailedAsync(HttpResponseMessage response)
+    {
+        if (response.IsSuccessStatusCode) return;
+        var body = await response.Content.ReadAsStringAsync();
+        throw new HttpRequestException(ErrorText((int)response.StatusCode, body), null, response.StatusCode);
+    }
+
+    /// <summary>The daemon explains a refusal in its JSON body; <c>detail</c> is the longer text.</summary>
+    public static string ErrorText(int status, string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            foreach (var key in new[] { "detail", "error", "title" })
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty(key, out var v)
+                    && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } text)
+                    return text;
+        }
+        catch (JsonException) { /* not JSON, fall back to the status */ }
+        return $"HTTP {status}";
     }
 
     public bool IsConnected => _baseUrl != null;
