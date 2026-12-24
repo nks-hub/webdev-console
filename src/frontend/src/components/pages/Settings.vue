@@ -2060,6 +2060,8 @@ async function refreshCatalog() {
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
     const result = await r.json()
+    // The daemon keeps its previous list when the server does not answer.
+    if (result.reached === false) throw new Error(t('settingsToast.catalogUnreachable'))
     catalogStatus.value = { ok: true, message: t('settingsToast.catalogRefreshed', { count: result.count ?? 0 }) }
     ElMessage.success(t('settingsToast.catalogRefreshed', { count: result.count ?? 0 }))
   } catch (e) {

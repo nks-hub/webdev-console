@@ -288,6 +288,8 @@ async function refreshCounts(): Promise<void> {
 }
 
 watch(() => flags.mcpEnabled, (on) => { if (on) void refreshCounts() })
+// The queue drops expired requests, which send no event of their own.
+watch(() => confirmStore.count, () => { void refreshCounts() })
 
 function formatRelative(iso: string): string {
   try {

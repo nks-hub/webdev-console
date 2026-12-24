@@ -86,7 +86,7 @@ internal static class BinaryEndpoints
             if (SettingsStore.CatalogUrlProblem(settings.GetString("daemon", "catalogUrl")) is { } problem)
                 return Results.BadRequest(new { error = problem, code = "catalog_url_not_allowed" });
             var count = await cc.RefreshAsync(ct);
-            return Results.Ok(new { count, lastFetch = cc.LastFetch });
+            return Results.Ok(new { count, lastFetch = cc.LastFetch, reached = cc.LastFetchSucceeded });
         });
 
         // F95 plugin catalog surface — parallels the binaries catalog so the

@@ -309,9 +309,10 @@
           </div>
         </template>
         <template v-else>
-          <strong>✗ {{ t('mcpGrants.testMatch.resultNoMatch') }}</strong>
+          <strong>✗ {{ t(testMatchResult.blockedBy ? 'mcpGrants.testMatch.resultBlocked' : 'mcpGrants.testMatch.resultNoMatch') }}</strong>
           <div class="muted" style="margin-top: var(--wdc-space-1); font-size: 12px">
-            {{ t('mcpGrants.testMatch.resultNoMatchHint') }}
+            {{ t(`mcpGrants.testMatch.${blockedKey(testMatchResult)}`) }}
+            <div v-if="testMatchResult.grant">{{ t('mcpGrants.testMatch.resultId') }} <code class="mono">{{ testMatchResult.grant.id }}</code></div>
           </div>
         </template>
       </div>
@@ -542,6 +543,13 @@ const testMatchForm = ref({
   sessionId: '', instanceId: '', apiKeyId: '',
   kind: 'deploy', target: 'blog.loc', host: '',
 })
+
+const BLOCKED_KEYS = {
+  always_confirm: 'blockedAlwaysConfirm', catch_all: 'blockedCatchAll', cooldown: 'blockedCooldown',
+} as const
+function blockedKey(result: McpGrantTestMatchResult): string {
+  return result.blockedBy ? BLOCKED_KEYS[result.blockedBy] : 'resultNoMatchHint'
+}
 
 async function onRunTestMatch(): Promise<void> {
   if (testingMatch.value) return

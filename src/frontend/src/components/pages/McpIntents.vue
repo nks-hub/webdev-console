@@ -485,12 +485,25 @@ async function refresh(): Promise<void> {
     ])
     entries.value = result.entries
     kinds.value = kindList.entries
+    now.value = Date.now()
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     ElMessage.error(t('toast.loadIntentsFailed', { err: msg }))
   } finally {
     loading.value = false
   }
+}
+
+// Expiry has no event of its own: move the clock, and re-read the list once a
+// request that could still be approved or used has run out.
+const CLOCK_MS = 5000
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | null = null
+function onClock(): void {
+  now.value = Date.now()
+  if (loading.value || decidingId.value !== null) return
+  if (entries.value.some((e) => (e.state === 'pending_confirmation' || e.state === 'ready')
+    && new Date(e.expiresAt).getTime() < now.value)) void refresh()
 }
 
 const stateCounts = computed(() => {
@@ -537,7 +550,7 @@ function formatDate(iso: string): string {
 }
 
 function formatRelative(iso: string): string {
-  const sec = Math.round((new Date(iso).getTime() - Date.now()) / 1000)
+  const sec = Math.round((new Date(iso).getTime() - now.value) / 1000)
   if (sec < -60) return t('mcpIntents.relative.minutesAgo', { n: Math.abs(Math.round(sec / 60)) })
   if (sec < 0) return t('mcpIntents.relative.secondsAgo', { n: Math.abs(sec) })
   if (sec < 60) return t('mcpIntents.relative.inSeconds', { n: sec })
@@ -728,6 +741,7 @@ onMounted(() => {
   applyKindFromRoute()
   applyDomainFromRoute()
   refresh()
+  clock = setInterval(onClock, CLOCK_MS)
   unsubscribeIntentSse = subscribeEventsMap({
     'mcp:intent-changed': () => { void refresh() },
     'mcp:confirm-request': () => { void refresh() },
@@ -751,6 +765,7 @@ watch(stateFilter, (next) => {
 })
 
 onBeforeUnmount(() => {
+  if (clock) { clearInterval(clock); clock = null }
   if (unsubscribeIntentSse) { unsubscribeIntentSse(); unsubscribeIntentSse = null }
 })
 </script>

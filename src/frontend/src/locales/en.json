@@ -2933,7 +2933,8 @@
     "crashReportsAfterRestart": "Saved. Crash reports start being sent after the app restarts.",
     "dnsFlushFailed": "Could not flush the DNS cache: {err}",
     "signedIn": "Signed in",
-    "sitesNotApplied": "These sites could not be applied: {domains}"
+    "sitesNotApplied": "These sites could not be applied: {domains}",
+    "catalogUnreachable": "the catalog server did not answer, the previous list stays"
   },
   "settings": {
     "title": "Settings",
@@ -3425,7 +3426,11 @@
       "resultNoMatchHint": "The AI would have to ask and the request would wait for your approval. Check who the rule applies to, the action and the target.",
       "previousMatches": "The rule has approved {n}× so far.",
       "resultId": "Rule ID:",
-      "hostPlaceholder": "staging, production (deploys only)"
+      "hostPlaceholder": "staging, production (deploys only)",
+      "resultBlocked": "The request would wait for your approval",
+      "blockedAlwaysConfirm": "You set WDC to always ask for this action, so no rule applies to it.",
+      "blockedCatchAll": "Only a rule for any action fits, and that one does not cover this action. Create a rule for the action itself.",
+      "blockedCooldown": "A rule fits, but it approved something a moment ago and its cooldown is still running."
     },
     "bulk": {
       "selected": "Selected: {n}",
@@ -3667,7 +3672,8 @@
       "details": "Technical details",
       "tryAnother": "Try another version",
       "openBinaries": "Open Binaries"
-    }
+    },
+    "catalogUnreachable": "{app}: the version list could not be downloaded. Check the internet connection and try again."
   },
   "toast": {
     "noBinaryForPlatform": "{app}: no binary available for this platform",
@@ -3706,8 +3712,8 @@
     "deleted": "{name} deleted",
     "extEnabled": "{name} enabled",
     "extDisabled": "{name} disabled",
-    "extEnabledRestarted": "{name} enabled — PHP restarted",
-    "extDisabledRestarted": "{name} disabled — PHP restarted",
+    "extEnabledRestarted": "{name} is on, for open sites too",
+    "extDisabledRestarted": "{name} is off, for open sites too",
     "extToggleFailed": "Failed to toggle {name}: {err}",
     "phpDefaultSet": "New sites now get PHP {version}",
     "setDefaultFailed": "Failed to set default: {err}",
@@ -3722,7 +3728,8 @@
     "applyFailed": "Apply failed: {err}",
     "copied": "Copied: {url}",
     "clipboardUnavailable": "Clipboard unavailable — URL: {url}",
-    "groupRollbackPartial": "Some hosts were not rolled back: {err}"
+    "groupRollbackPartial": "Some hosts were not rolled back: {err}",
+    "extToggledWarning": "{name}: saved, but not in effect everywhere yet. {err}"
   },
   "siteApply": {
     "title": "Last configuration apply",

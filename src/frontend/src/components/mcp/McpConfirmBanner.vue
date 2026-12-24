@@ -131,7 +131,7 @@ import { useI18n } from 'vue-i18n'
 import { Warning, Lock } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useMcpConfirmStore, type PendingConfirm } from '../../stores/mcpConfirm'
-import { createMcpGrant, revokeIntent, type McpGrantCreateBody } from '../../api/daemon'
+import { createMcpGrant, type McpGrantCreateBody } from '../../api/daemon'
 import { canBecomeRule, confirmMcpApproval, mcpSubjectText, mcpTargetLabel, ruleHost } from '../../utils/mcpApproval'
 import { mcpKindLabel } from '../../utils/mcpKindLabel'
 import { useUiModeStore } from '../../stores/uiMode'
@@ -256,38 +256,21 @@ function dismiss(intentId: string): void {
 }
 
 /**
- * Phase 6.17a — decline + revoke. Like dismiss, but ALSO calls the
- * daemon's POST /api/mcp/intents/{id}/revoke so the AI client trying
- * to fire this token sees `already_used` immediately rather than
- * waiting for the natural expiry.
- *
- * Failure to revoke (network blip, intent already consumed by a race)
- * is non-fatal — we drop the banner regardless. The toast tells the
- * user what happened.
+ * Decline: revoke server-side so the AI client sees `already_used` at once.
+ * When that fails the request can still be approved elsewhere, so the banner stays.
  */
 async function decline(intentId: string): Promise<void> {
   if (declining.value.has(intentId)) return
-  const next = new Set(declining.value)
-  next.add(intentId)
-  declining.value = next
+  declining.value = new Set(declining.value).add(intentId)
   try {
-    await revokeIntent(intentId)
-    ElMessage.success(t('mcp.banner.toastDeclined'))
+    if (await store.reject(intentId)) ElMessage.success(t('mcp.banner.toastDeclined'))
+    else ElMessage.info(t('mcp.banner.toastAlreadyConsumed'))
   } catch (err) {
-    // 409 already_used is the most likely error here (race with the
-    // sweeper or a confirmed/consumed intent we hadn't refreshed). Log
-    // a softer message in that case so the user isn't alarmed.
-    const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes('already_used')) {
-      ElMessage.info(t('mcp.banner.toastAlreadyConsumed'))
-    } else {
-      ElMessage.warning(t('mcp.banner.toastDeclineFailed', { error: msg }))
-    }
+    ElMessage.warning(t('mcp.banner.toastDeclineFailed', { error: err instanceof Error ? err.message : String(err) }))
   } finally {
     const cleared = new Set(declining.value)
     cleared.delete(intentId)
     declining.value = cleared
-    store.dismiss(intentId)
   }
 }
 

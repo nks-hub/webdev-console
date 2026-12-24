@@ -83,6 +83,8 @@ export const SETTLED_CHANGES: ReadonlySet<string> = new Set(['confirmed', 'revok
 
 export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
   const pending = ref<Map<string, PendingConfirm>>(new Map())
+  // Requests settled while loadPending waits for a list that still has them.
+  const settledDuringLoad = new Set<string>()
 
   const list = computed<PendingConfirm[]>(() =>
     Array.from(pending.value.values()).sort((a, b) => a.receivedAt - b.receivedAt))
@@ -138,6 +140,7 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
    */
   async function loadPending(): Promise<void> {
     const startedAt = Date.now()
+    settledDuringLoad.clear()
     let entries: IntentInventoryEntry[]
     try {
       entries = (await fetchPendingIntents()).entries ?? []
@@ -146,7 +149,7 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
     }
     const next = new Map<string, PendingConfirm>()
     for (const e of entries) {
-      if (e.state !== 'pending_confirmation') continue
+      if (e.state !== 'pending_confirmation' || settledDuringLoad.has(e.intentId)) continue
       const existing = pending.value.get(e.intentId)
       const created = Date.parse(e.confirmRequestedAt ?? e.createdAt)
       next.set(e.intentId, existing ?? {
@@ -229,7 +232,13 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
     remove(intentId)
   }
 
+  /** MCP was switched off: nothing can be approved until it is back on. */
+  function clear(): void {
+    for (const id of [...pending.value.keys()]) remove(id)
+  }
+
   function remove(intentId: string): void {
+    settledDuringLoad.add(intentId)
     // Confirming a request that has ended would do nothing.
     closeMcpApproval(intentId)
     if (!pending.value.has(intentId)) return
@@ -249,5 +258,6 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
     reject,
     dismiss,
     remove,
+    clear,
   }
 })

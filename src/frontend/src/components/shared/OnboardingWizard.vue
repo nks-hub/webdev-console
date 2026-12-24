@@ -170,6 +170,7 @@ import {
   installBinary,
   fetchLatestBinary,
   fetchBinaryCatalog,
+  refreshBinaryCatalog,
   fetchSystem,
   installSslCa,
   subscribeEventsMap,
@@ -289,7 +290,7 @@ async function doInstall(app: string, label: string) {
     // Windows-only so a pinned macOS version 404'd.
     version = choice[app]?.trim() || await resolveLatest(app) || ''
     if (!version) {
-      ElMessage.warning(t('toast.noBinaryForPlatform', { app: label }))
+      ElMessage.warning(t(catalogReached ? 'toast.noBinaryForPlatform' : 'onboarding.catalogUnreachable', { app: label }))
       return
     }
     await installBinary(app, version)
@@ -331,10 +332,16 @@ function preferredVersion(app: PickableApp, versions: string[]): string {
 async function loadVersions() {
   loadingVersions.value = true
   try {
-    const [catalog, system] = await Promise.all([
+    const [first, system] = await Promise.all([
       fetchBinaryCatalog(),
       fetchSystem(),
     ])
+    let catalog = first
+    // The daemon may have started before the network: ask for the list once more.
+    if (BINARY_ROWS.some(({ app }) => !catalog[app]?.length)) {
+      await reloadCatalog()
+      catalog = await fetchBinaryCatalog()
+    }
     for (const { app } of BINARY_ROWS) {
       // Unique versions compatible with current OS/arch, newest first.
       const versions = Array.from(new Set(
@@ -352,10 +359,26 @@ async function loadVersions() {
   }
 }
 
+let catalogReached = true
+async function reloadCatalog(): Promise<void> {
+  try {
+    catalogReached = (await refreshBinaryCatalog()).reached !== false
+  } catch (e) {
+    console.warn('[onboarding] catalog refresh failed', e)
+    catalogReached = false
+  }
+}
+
 async function resolveLatest(app: string): Promise<string | null> {
   try {
-    const res = await fetchLatestBinary(app)
-    return res?.version ?? null
+    return (await fetchLatestBinary(app)).version
+  } catch {
+    await reloadCatalog()
+  }
+  try {
+    const { version } = await fetchLatestBinary(app)
+    void loadVersions()
+    return version
   } catch (e) {
     console.warn(`[onboarding] latest ${app} lookup failed`, e)
     return null
@@ -471,7 +494,7 @@ function goToSites() {
 // reason to pause there. Keeps the step clickable via the Back button.
 function goNext() {
   const next = activeStep.value + 1
-  if (next === 1 && state.value?.prerequisites.mkcertCaInstalled) {
+  if (next === 1 && state.value?.prerequisites.mkcertCaInstalled && state.value.prerequisites.mkcertBinaryInstalled) {
     activeStep.value = 2
     return
   }

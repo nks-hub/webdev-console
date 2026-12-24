@@ -489,7 +489,7 @@ app.UseErrorsWithCors();
 // Expose OpenAPI spec at /openapi/v1.json — used by CI TS type generation
 app.MapOpenApi();
 
-// F51e: Refresh binary catalog fire-and-forget with 15s hard timeout — catalog API
+// F51e: Refresh binary catalog fire-and-forget with a 15s timeout per attempt — catalog API
 // being slow/unreachable (Cloudflare outbound stall, DNS latency, upstream down) must
 // NEVER block daemon boot. Plugins gracefully fall back to cached/seed catalog.
 var catalogClient = app.Services.GetRequiredService<CatalogClient>();
@@ -497,9 +497,10 @@ _ = Task.Run(async () =>
 {
     try
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await catalogClient.RefreshAsync(cts.Token);
+        await catalogClient.RefreshUntilReachedAsync(
+            TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(5), app.Lifetime.ApplicationStopping);
     }
+    catch (OperationCanceledException) { /* daemon is stopping */ }
     catch (Exception ex)
     {
         app.Services.GetRequiredService<ILoggerFactory>()
@@ -589,6 +590,18 @@ foreach (var p in pluginLoader.Plugins)
             startLogger.LogWarning(ex, "Startup config hydration for {Service} failed (reflection)", module.ServiceId);
         }
     }
+}
+
+// The PHP plugin has just written php.ini from its default set; put the user's switches back
+// before anything starts PHP, and again after each later PHP install.
+{
+    var overrides = app.Services.GetRequiredService<PhpExtensionOverrides>();
+    var phpIniLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("PhpExt");
+    PhpExtensionIni.Reapply(overrides, phpIniLogger);
+    app.Services.GetRequiredService<NKS.WebDevConsole.Core.Interfaces.IBinaryInstalledEventBus>().Subscribe(evt =>
+        evt.App.Equals("php", StringComparison.OrdinalIgnoreCase)
+            ? PhpExtensionIni.ReapplyAfterInstallAsync(overrides, phpIniLogger, app.Lifetime.ApplicationStopping)
+            : Task.CompletedTask);
 }
 
 // Auth token generated early so middleware can reference it

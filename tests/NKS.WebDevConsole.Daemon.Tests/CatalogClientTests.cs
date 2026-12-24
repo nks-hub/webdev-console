@@ -57,6 +57,22 @@ public sealed class CatalogClientTests
     }
 
     [Fact]
+    public async Task RefreshUntilReachedAsync_KeepsTryingUntilTheServerAnswers()
+    {
+        var calls = 0;
+        var handler = new StubHttpMessageHandler(_ => ++calls < 3
+            ? throw new HttpRequestException("no network yet")
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"apps":{}}""") });
+        var client = new CatalogClient(new StubHttpClientFactory(handler), new Mock<ILogger<CatalogClient>>().Object,
+            new CatalogClientOptions { BaseUrl = "http://127.0.0.1:9999" });
+
+        await client.RefreshUntilReachedAsync(TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(5), CancellationToken.None);
+
+        Assert.Equal(3, handler.CallCount);
+        Assert.True(client.LastFetchSucceeded);
+    }
+
+    [Fact]
     public async Task RefreshAsync_ServerError_StillPopulatesBuiltInFallback()
     {
         var client = MakeClient(HttpStatusCode.InternalServerError);

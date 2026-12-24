@@ -1161,10 +1161,13 @@ catalogUrlCmd.SetAction(async (parseResult, ct) =>
     await client.PutAsync("/api/settings", body);
     var refreshed = await client.PostAsync("/api/binaries/catalog/refresh");
     var count = refreshed.TryGetProperty("count", out var c) ? c.GetInt32() : 0;
+    var unreachable = CatalogUnreachable(refreshed);
+    // Exit code 2 distinguishes "saved but unreachable" from invalid input.
+    if (unreachable) Environment.ExitCode = 2;
 
     if (json)
     {
-        PrintJson(new { catalogUrl = valueToStore, reset = isReset, refreshed = count });
+        PrintJson(new { catalogUrl = valueToStore, reset = isReset, refreshed = count, reached = !unreachable });
         return;
     }
     if (isReset)
@@ -1172,15 +1175,10 @@ catalogUrlCmd.SetAction(async (parseResult, ct) =>
     else
         AnsiConsole.MarkupLine($"[green]Saved:[/] daemon.catalogUrl = [cyan]{Markup.Escape(newUrl)}[/]");
 
-    // Zero releases after a successful save almost always means the new
-    // URL didn't respond → warn the user instead of faking success with
-    // "0 releases" (which previously looked like a happy exit).
-    if (count == 0)
+    if (unreachable)
     {
-        AnsiConsole.MarkupLine("[yellow]Warning:[/] refresh returned 0 releases — the new URL may be unreachable");
+        AnsiConsole.MarkupLine("[yellow]Warning:[/] the catalog server at the new URL did not answer");
         AnsiConsole.MarkupLine("[dim]Check that catalog-api is running at the configured URL and try again.[/]");
-        // Exit code 2 distinguishes "saved but unreachable" from invalid input.
-        Environment.ExitCode = 2;
     }
     else
     {
@@ -1233,6 +1231,10 @@ removeBinCmd.SetAction(async (parseResult, ct) =>
 });
 binariesCommand.Add(removeBinCmd);
 
+// The daemon keeps its previous list when the server does not answer, so a count alone proves nothing.
+static bool CatalogUnreachable(System.Text.Json.JsonElement refreshed) =>
+    refreshed.TryGetProperty("reached", out var reached) && reached.ValueKind == System.Text.Json.JsonValueKind.False;
+
 // --- wdc binaries refresh ---
 var refreshCmd = new Command("refresh", "Refresh the binary catalog from the catalog API");
 refreshCmd.SetAction(async (parseResult, ct) =>
@@ -1243,7 +1245,13 @@ refreshCmd.SetAction(async (parseResult, ct) =>
     try
     {
         var result = await client.PostAsync("/api/binaries/catalog/refresh");
+        if (CatalogUnreachable(result)) Environment.ExitCode = 1;
         if (json) { PrintJson(result); return; }
+        if (CatalogUnreachable(result))
+        {
+            AnsiConsole.MarkupLine("[red]Catalog refresh failed:[/] the catalog server did not answer, the previous list stays");
+            return;
+        }
         var count = result.TryGetProperty("count", out var c) ? c.GetInt32() : 0;
         AnsiConsole.MarkupLine($"[green]Catalog refreshed:[/] {count} releases");
     }
@@ -1364,10 +1372,13 @@ phpExtCmd.SetAction(async (parseResult, ct) =>
             var currentlyLoaded = ext.TryGetProperty("isLoaded", out var il) && il.GetBoolean();
             var newState = !currentlyLoaded;
             var body = JsonContent.Create(new { enabled = newState });
-            await client.PostAsync($"/api/php/{ver}/extensions/{toggle}", body);
+            var switched = await client.PostAsync($"/api/php/{ver}/extensions/{toggle}", body);
+            if (json) { PrintJson(switched); return; }
             AnsiConsole.MarkupLine(newState
                 ? $"[green]Enabled[/] {Markup.Escape(toggle)} for PHP {Markup.Escape(ver)}"
                 : $"[yellow]Disabled[/] {Markup.Escape(toggle)} for PHP {Markup.Escape(ver)}");
+            if (switched.TryGetProperty("warning", out var warning) && warning.GetString() is { Length: > 0 } text)
+                AnsiConsole.MarkupLine($"[yellow]Warning:[/] {Markup.Escape(text)}");
         }
         catch (Exception ex)
         {

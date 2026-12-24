@@ -316,21 +316,9 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
             domain,
             host,
             ct);
-        // A catch-all grant (e.g. the onboarding Full Trust preset) predates the
-        // capability groups; it must not silently approve their operator kinds.
-        if (grant is not null && grant.KindPattern == "*" && McpCapabilities.CapabilityIntentKinds.Contains(kind))
+        // A blocked grant counts as no match: the request falls back to the GUI banner.
+        if (grant is not null && GrantRules.BlockedBy(grant, kind, DateTimeOffset.UtcNow) is not null)
             grant = null;
-        // Phase 7.5+++ — cooldown check. If the grant has a positive
-        // min_cooldown_seconds AND last_matched_at + cooldown is in
-        // the future, treat the grant as a non-match → falls back to
-        // GUI banner. Real safety knob for AI rate-limiting.
-        if (grant is not null && grant.MinCooldownSeconds > 0
-            && !string.IsNullOrEmpty(grant.LastMatchedAt)
-            && DateTimeOffset.TryParse(grant.LastMatchedAt, out var lastMatched)
-            && lastMatched.AddSeconds(grant.MinCooldownSeconds) > DateTimeOffset.UtcNow)
-        {
-            grant = null; // skip — cooldown active
-        }
         // Phase 7.5+++ — bump match telemetry so operators can spot
         // dead vs heavily-used grants. Best-effort; never blocks
         // the auth path (RecordMatchAsync swallows DB errors).

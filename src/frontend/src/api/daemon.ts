@@ -560,6 +560,8 @@ export interface McpGrantTestMatchBody {
 
 export interface McpGrantTestMatchResult {
   matched: boolean
+  /** Why the request would still wait for the user although a rule fits it. */
+  blockedBy?: 'always_confirm' | 'catch_all' | 'cooldown' | null
   grant?: {
     id: string
     scopeType: string
@@ -1366,6 +1368,10 @@ export interface LatestBinary {
  */
 export const fetchLatestBinary = (app: string) =>
   json<LatestBinary>(`/api/binaries/catalog/${encodeURIComponent(app)}/latest`)
+
+/** Asks the daemon to fetch the catalog again; `reached` says whether the server answered. */
+export const refreshBinaryCatalog = () =>
+  json<{ count: number; lastFetch: string; reached?: boolean }>('/api/binaries/catalog/refresh', { method: 'POST' })
 
 export const uninstallBinary = (app: string, version: string) =>
   json<void>(`/api/binaries/${encodeURIComponent(app)}/${encodeURIComponent(version)}`, { method: 'DELETE' })

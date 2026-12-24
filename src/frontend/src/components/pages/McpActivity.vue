@@ -512,14 +512,14 @@ function groupReads(sessionEntries: McpToolCallEntry[], _sessionKey: string): Di
       while (j < sessionEntries.length && sessionEntries[j].dangerLevel === 'read') {
         j++
       }
-      const runLen = j - i
-      if (runLen >= 3 && !expandedReadGroups.value.has(cur.id)) {
-        result.push({ key: cur.id, kind: 'collapsed-reads', entry: cur, count: runLen, lastAt: cur.calledAt })
-        i = j
-        continue
+      const run = sessionEntries.slice(i, j)
+      // A new read becomes the head of the run, so any opened call keeps it open.
+      if (run.length >= 3 && !run.some((e) => expandedReadGroups.value.has(e.id))) {
+        result.push({ key: cur.id, kind: 'collapsed-reads', entry: cur, count: run.length, lastAt: cur.calledAt })
+      } else {
+        for (const e of run) result.push({ key: e.id, kind: 'call', entry: e, count: 1, lastAt: e.calledAt })
       }
-      result.push({ key: cur.id, kind: 'call', entry: cur, count: 1, lastAt: cur.calledAt })
-      i++
+      i = j
     } else {
       result.push({ key: cur.id, kind: 'call', entry: cur, count: 1, lastAt: cur.calledAt })
       i++
@@ -531,12 +531,17 @@ function groupReads(sessionEntries: McpToolCallEntry[], _sessionKey: string): Di
 // Flat-view grouping (legacy: all entries collapsed across sessions).
 const flatView = computed<DisplayRow[]>(() => groupReads(entries.value, 'flat'))
 
-// Auto-expand first session, collapse rest, on each refresh.
-watch(sessionGroups, (groups) => {
-  if (groups.length === 0) return
-  const newCollapsed = new Set<string>()
-  for (let idx = 1; idx < groups.length; idx++) newCollapsed.add(groups[idx].key)
-  collapsedSessions.value = newCollapsed
+// Only the newest session starts open. A group's key changes with every new call,
+// so what the user opened or closed is carried over by the calls it contains.
+watch(sessionGroups, (groups, before) => {
+  const wasCollapsed = new Map<string, boolean>()
+  for (const g of before) for (const e of g.entries) wasCollapsed.set(e.id, collapsedSessions.value.has(g.key))
+  collapsedSessions.value = new Set(groups
+    .filter((g, idx) => {
+      const known = g.entries.find((e) => wasCollapsed.has(e.id))
+      return known ? wasCollapsed.get(known.id) : idx > 0
+    })
+    .map((g) => g.key))
 })
 
 function formatRelative(iso: string): string {

@@ -204,7 +204,7 @@ function startDeploySse(): void {
       notifyBackupCompleted(data as BackupEvent)
     },
     'backup:failed': (data) => notifyBackupFailed(data as BackupEvent),
-    'mcp:settings-changed': () => { void featureFlagsStore.load() },
+    'mcp:settings-changed': () => { void featureFlagsStore.load().then(syncMcpQueue) },
     'deploy:settings-changed': () => { void featureFlagsStore.load() },
     'deploy:started': (data) =>
       deployStore.handleStartedEvent(data as {
@@ -431,6 +431,11 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
+function syncMcpQueue(): void {
+  if (featureFlagsStore.showMcpSurface) void mcpConfirmStore.loadPending()
+  else mcpConfirmStore.clear()
+}
+
 let unsubscribeConnect: (() => void) | null = null
 
 onMounted(() => {
@@ -454,9 +459,7 @@ onMounted(() => {
     // one that arrived while WDC was closed or the daemon was restarting
     // was never seen, and without this it could not be approved at all.
     // Skipped while MCP is off: the endpoint answers 404 then.
-    void featureFlagsStore.load().then(() => {
-      if (featureFlagsStore.showMcpSurface) void mcpConfirmStore.loadPending()
-    })
+    void featureFlagsStore.load().then(syncMcpQueue)
     void pluginsStore.loadAll()
     void sitesStore.load()
     void loadServicePorts()

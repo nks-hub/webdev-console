@@ -31,8 +31,7 @@ internal static class OnboardingEndpoints
     /// <summary>Exists once the welcome wizard was finished; without it the app opens the wizard.</summary>
     internal static string CompletedFlag => Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.DataRoot, "onboarding-complete.flag");
 
-    /// <summary>mkcert's root CA is trusted once rootCA.pem exists in its CAROOT.</summary>
-    private static bool MkcertCaInstalled() => File.Exists(Path.Combine(SslEndpoints.MkcertCaRoot(), "rootCA.pem"));
+    private static bool MkcertCaInstalled() => SslEndpoints.IsCaTrusted(SslEndpoints.MkcertCaRoot());
 
     /// <summary>
     /// major.minor of the PHP version a new site starts on: the saved choice when it is installed,

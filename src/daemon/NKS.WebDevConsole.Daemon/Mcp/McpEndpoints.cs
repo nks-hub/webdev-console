@@ -43,7 +43,7 @@ public static class McpEndpoints
         string? clientId, string kind, string target, string host, CancellationToken ct)
     {
         var grant = await grants.FindMatchingActiveAsync(null, null, clientId, kind, target, host, ct);
-        return grant is not null && !(grant.KindPattern == "*" && McpCapabilities.CapabilityIntentKinds.Contains(kind));
+        return grant is not null && !GrantRules.IsCatchAllForCapability(grant, kind);
     }
 
     /// <summary>
@@ -859,14 +859,17 @@ public static class McpEndpoints
         //
         // Body: { sessionId?: string, instanceId?: string, apiKeyId?: string,
         //         kind: string, target: string, host?: string }
-        // Returns: { matched: bool, grant?: { id, scopeType, scopeValue,
-        //            kindPattern, targetPattern, hostPattern, matchCount, lastMatchedAt } }
+        // Returns: { matched: bool, blockedBy?: "always_confirm"|"catch_all"|"cooldown",
+        //            grant?: { id, scopeType, scopeValue, kindPattern, targetPattern,
+        //            hostPattern, matchCount, lastMatchedAt } }
+        // blockedBy says why the request would wait for the user although a rule fits it.
         //
         // Use cases: debugging "why isn't my grant matching?" without firing
         // destructive ops; pre-flight checks from the MCP CLI; admin auditing.
         app.MapPost("/api/mcp/grants/test-match", async (
             HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IMcpSessionGrantsRepository grants,
+            SettingsStore settings,
             CancellationToken ct) =>
         {
             if (!IsMcpEnabled(ctx)) return McpDisabled();
@@ -883,15 +886,19 @@ public static class McpEndpoints
 
             var grant = await grants.FindMatchingActiveAsync(
                 sessionId, instanceId, apiKeyId, kind!, target!, string.IsNullOrWhiteSpace(host) ? "*" : host, ct);
+            var blockedBy = GrantRules.AlwaysAsks(settings.GetString("mcp", "always_confirm_kinds"), kind!)
+                ? GrantRules.AlwaysConfirm
+                : grant is null ? null : GrantRules.BlockedBy(grant, kind!, DateTimeOffset.UtcNow);
             if (grant is null)
             {
-                return Results.Ok(new { matched = false });
+                return Results.Ok(new { matched = false, blockedBy });
             }
             // NOTE: this is a dry-run — do NOT call RecordMatchAsync. The
             // telemetry counters reflect REAL auto-confirms, not test queries.
             return Results.Ok(new
             {
-                matched = true,
+                matched = blockedBy is null,
+                blockedBy,
                 grant = new
                 {
                     id            = grant.Id,

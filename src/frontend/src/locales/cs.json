@@ -2933,7 +2933,8 @@
     "crashReportsAfterRestart": "Uloženo. Hlášení o pádech se začnou odesílat po restartu aplikace.",
     "dnsFlushFailed": "DNS cache se nepodařilo vyprázdnit: {err}",
     "signedIn": "Přihlášení proběhlo",
-    "sitesNotApplied": "Tyto weby se nepodařilo převzít: {domains}"
+    "sitesNotApplied": "Tyto weby se nepodařilo převzít: {domains}",
+    "catalogUnreachable": "server katalogu neodpověděl, zůstává předchozí seznam"
   },
   "settings": {
     "title": "Nastavení",
@@ -3425,7 +3426,11 @@
       "resultNoMatchHint": "AI by se musela zeptat a žádost by čekala na vaše schválení. Zkontrolujte, pro koho pravidlo platí, akci a cíl.",
       "previousMatches": "Pravidlo už schválilo {n}×.",
       "resultId": "ID pravidla:",
-      "hostPlaceholder": "staging, production (jen u deploye)"
+      "hostPlaceholder": "staging, production (jen u deploye)",
+      "resultBlocked": "Žádost by čekala na vaše schválení",
+      "blockedAlwaysConfirm": "U této akce máte nastaveno, že se má WDC vždy zeptat. Pravidla se na ni nepoužijí.",
+      "blockedCatchAll": "Odpovídá jen pravidlo pro libovolnou akci a to tuto akci nepokrývá. Vytvořte pravidlo přímo pro ni.",
+      "blockedCooldown": "Pravidlo odpovídá, ale před chvílí už něco schválilo a ještě mu běží prodleva."
     },
     "bulk": {
       "selected": "Vybráno: {n}",
@@ -3667,7 +3672,8 @@
       "details": "Technické podrobnosti",
       "tryAnother": "Zkusit jinou verzi",
       "openBinaries": "Otevřít Binárky"
-    }
+    },
+    "catalogUnreachable": "{app}: seznam verzí se nepodařilo stáhnout. Zkontrolujte připojení k internetu a zkuste to znovu."
   },
   "toast": {
     "noBinaryForPlatform": "{app}: pro tuto platformu není k dispozici žádný binární balíček",
@@ -3706,8 +3712,8 @@
     "deleted": "{name} smazáno",
     "extEnabled": "{name} zapnuto",
     "extDisabled": "{name} vypnuto",
-    "extEnabledRestarted": "{name} zapnuto, PHP restartováno",
-    "extDisabledRestarted": "{name} vypnuto, PHP restartováno",
+    "extEnabledRestarted": "{name} je zapnuté a platí i pro otevřené weby",
+    "extDisabledRestarted": "{name} je vypnuté, i pro otevřené weby",
     "extToggleFailed": "Přepnutí {name} selhalo: {err}",
     "phpDefaultSet": "Nové weby teď dostanou PHP {version}",
     "setDefaultFailed": "Nastavení výchozí verze selhalo: {err}",
@@ -3722,7 +3728,8 @@
     "applyFailed": "Použití selhalo: {err}",
     "copied": "Zkopírováno: {url}",
     "clipboardUnavailable": "Schránka není dostupná. Adresa: {url}",
-    "groupRollbackPartial": "Některé hosty se nepodařilo vrátit: {err}"
+    "groupRollbackPartial": "Některé hosty se nepodařilo vrátit: {err}",
+    "extToggledWarning": "{name}: nastavení je uložené, ale zatím neplatí všude. {err}"
   },
   "siteApply": {
     "title": "Poslední použití konfigurace",

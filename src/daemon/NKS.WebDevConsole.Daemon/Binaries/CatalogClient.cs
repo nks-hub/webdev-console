@@ -197,6 +197,27 @@ public sealed class CatalogClient
     }
 
     /// <summary>
+    /// Refreshes until the catalog server answers once. The daemon often starts
+    /// before the network does; with a single attempt the version lists stayed
+    /// empty until somebody pressed "refresh" in Settings.
+    /// </summary>
+    internal async Task RefreshUntilReachedAsync(TimeSpan firstDelay, TimeSpan maxDelay, CancellationToken ct)
+    {
+        for (var delay = firstDelay; ; delay = delay * 2 < maxDelay ? delay * 2 : maxDelay)
+        {
+            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                attempt.CancelAfter(TimeSpan.FromSeconds(15));
+                await RefreshAsync(attempt.Token);
+            }
+            if (LastFetchSucceeded) return;
+            await Task.Delay(delay, ct);
+            // The Settings button or the setup wizard may have reached it meanwhile.
+            if (LastFetchSucceeded) return;
+        }
+    }
+
+    /// <summary>
     /// Hard-coded minimum catalogue used as a fallback when the external
     /// catalog service is unreachable, AND as the only source for apps that
     /// the external catalog doesn't ship (e.g. cloudflared). Keeping this

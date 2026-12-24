@@ -40,7 +40,7 @@ export class RawBody {
 class DaemonNotRunningError extends Error {
   constructor() {
     super(
-      'NKS WDC daemon is not running. Start the WDC GUI or run `wdc daemon start`. ' +
+      'NKS WDC daemon is not running. Ask the user to start the WebDev Console app. ' +
         'The MCP server reads nks-wdc-mcp.port in the temp folder, which the daemon writes on start.',
     )
   }

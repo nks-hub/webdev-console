@@ -111,6 +111,24 @@ public sealed class McpGrantAutoApprovalTests : IDisposable
         Assert.Equal(1, MatchCount(grantId));
     }
 
+    [Theory]
+    [InlineData("*", "daemon_admin", 0, GrantRules.CatchAll)]
+    [InlineData("daemon_admin", "daemon_admin", 0, null)]
+    [InlineData("deploy", "deploy", 3600, GrantRules.Cooldown)]
+    [InlineData("deploy", "deploy", 30, null)]
+    public void GrantRules_ExplainWhyAFittingGrantDoesNotApprove(string pattern, string kind, int cooldown, string? expected)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var grant = new McpSessionGrantRow(
+            Id: "g", ScopeType: "always", ScopeValue: null, KindPattern: pattern, TargetPattern: "*",
+            GrantedAt: "", ExpiresAt: null, GrantedBy: "test", RevokedAt: null, Note: null)
+            { MinCooldownSeconds = cooldown, LastMatchedAt = now.AddMinutes(-5).ToString("o") };
+
+        Assert.Equal(expected, GrantRules.BlockedBy(grant, kind, now));
+        Assert.True(GrantRules.AlwaysAsks("restore, DEPLOY", "deploy"));
+        Assert.False(GrantRules.AlwaysAsks(null, "deploy"));
+    }
+
     [Fact]
     public async Task WildcardGrant_DoesNotApprove_CapabilityKinds_ButANamedGrantDoes()
     {
