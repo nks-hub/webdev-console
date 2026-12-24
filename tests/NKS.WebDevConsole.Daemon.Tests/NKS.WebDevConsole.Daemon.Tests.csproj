@@ -24,6 +24,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\daemon\NKS.WebDevConsole.Core\NKS.WebDevConsole.Core.csproj" />
     <ProjectReference Include="..\..\src\daemon\NKS.WebDevConsole.Daemon\NKS.WebDevConsole.Daemon.csproj" />
+    <!-- Built only: CliCommandTests runs the wdc executable against a fake daemon. -->
+    <ProjectReference Include="..\..\src\daemon\NKS.WebDevConsole.Cli\NKS.WebDevConsole.Cli.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

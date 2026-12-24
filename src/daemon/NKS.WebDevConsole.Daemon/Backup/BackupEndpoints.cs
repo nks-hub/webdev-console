@@ -201,7 +201,13 @@ internal static class BackupEndpoints
                 var options = new BackupRestoreOptions();
                 if (ctx.Request.HasFormContentType)
                 {
-                    var form = await ctx.Request.ReadFormAsync();
+                    // An archive with databases or site files is far above Kestrel's 30 MB
+                    // and the form reader's 128 MB; larger parts are buffered on disk.
+                    if (!McpCallerContext.IsMcpToken
+                        && ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+                        bodyLimit.MaxRequestBodySize = null;
+                    var form = await ctx.Request.ReadFormAsync(
+                        new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = long.MaxValue }, ctx.RequestAborted);
                     upload = form.Files.FirstOrDefault();
                     if (upload is null) return Results.BadRequest(new { error = "No file uploaded" });
                     // The operator approves a backup by name; nobody has seen what is in an uploaded one.

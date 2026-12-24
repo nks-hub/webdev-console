@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using NKS.WebDevConsole.Cli;
 using NKS.WebDevConsole.Core.Services;
+using NKS.WebDevConsole.Daemon.Config;
 using Spectre.Console;
 
 // Shared options for all JSON-formatted CLI output. Reusing a single
@@ -560,24 +561,22 @@ updateSiteCmd.SetAction(async (parseResult, ct) =>
     try
     {
         var site = await client.GetJsonAsync($"/api/sites/{domain}");
-        var payload = new Dictionary<string, object?>
-        {
-            ["domain"] = domain,
-            ["documentRoot"] = docroot ?? (site.TryGetProperty("documentRoot", out var dr) ? dr.GetString() : null),
-            ["phpVersion"] = php ?? (site.TryGetProperty("phpVersion", out var pv) ? pv.GetString() : null),
-            ["sslEnabled"] = sslOpt ?? (site.TryGetProperty("sslEnabled", out var ssl) && ssl.GetBoolean()),
-            ["httpPort"] = site.TryGetProperty("httpPort", out var hp) ? hp.GetInt32() : 80,
-            ["httpsPort"] = site.TryGetProperty("httpsPort", out var hps) ? hps.GetInt32() : 443,
-            ["nodeUpstreamPort"] = nodePort ?? (site.TryGetProperty("nodeUpstreamPort", out var np) ? np.GetInt32() : 0),
-        };
-        var content = JsonContent.Create(payload);
-        var result = await client.PutAsync($"/api/sites/{domain}", content);
+        // PUT replaces the whole site, so send back everything the daemon returned.
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(site.GetRawText())!.AsObject();
+        if (docroot != null) payload["documentRoot"] = docroot;
+        if (php != null) payload["phpVersion"] = php;
+        if (sslOpt != null) payload["sslEnabled"] = sslOpt.Value;
+        if (nodePort != null) payload["nodeUpstreamPort"] = nodePort.Value;
+        var result = await client.PutAsync($"/api/sites/{domain}", JsonContent.Create(payload));
         if (json) { PrintJson(result); return; }
         AnsiConsole.MarkupLine($"[green]Updated[/] {Markup.Escape(domain)}");
         if (php != null) AnsiConsole.MarkupLine($"  PHP → {Markup.Escape(php)}");
         if (docroot != null) AnsiConsole.MarkupLine($"  DocRoot → {Markup.Escape(docroot)}");
         if (sslOpt != null) AnsiConsole.MarkupLine($"  SSL → {(sslOpt.Value ? "[green]on[/]" : "[dim]off[/]")}");
         if (nodePort != null) AnsiConsole.MarkupLine($"  Node port → {nodePort}");
+        if (result.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array)
+            foreach (var warning in warnings.EnumerateArray())
+                AnsiConsole.MarkupLine($"  [yellow]![/] {Markup.Escape(warning.ToString())}");
     }
     catch (HttpRequestException ex)
     {
@@ -2840,15 +2839,24 @@ restoreCommand.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
 
-    // The daemon endpoint accepts multipart upload OR JSON {path: ...} for in-place files.
-    // We send the path directly because the daemon already lives on the same machine.
     try
     {
-        var content = new StringContent(
-            System.Text.Json.JsonSerializer.Serialize(new { path = from }),
-            System.Text.Encoding.UTF8,
-            "application/json");
-        var result = await client.PostAsync("/api/restore", content);
+        // The daemon opens only archives in its own backup folder; any other file is uploaded.
+        var archive = Path.GetFullPath(from);
+        HttpContent content;
+        if (PathContainment.IsUnder(Path.GetFullPath(WdcPaths.BackupsRoot), archive))
+        {
+            content = JsonContent.Create(new { path = archive });
+        }
+        else
+        {
+            content = new MultipartFormDataContent
+            {
+                { new StreamContent(File.OpenRead(archive)), "file", Path.GetFileName(archive) },
+            };
+        }
+        JsonElement result;
+        using (content) result = await client.PostAsync("/api/restore", content);
         if (json) { PrintJson(result); return; }
 
         var restored = result.GetProperty("restored").GetInt32();
@@ -3411,30 +3419,46 @@ syncImportCmd.SetAction(async (parseResult, ct) =>
         }
     }
 
-    // Apply sites one by one via POST /api/sites. Failures per site are
-    // non-fatal — we report the count at the end so an import of 10 sites
-    // where 1 has a domain conflict still lands the other 9.
-    var filteredSites = FilterSyncSites(sitesElem);
-    var imported = 0; var skipped = 0;
-    foreach (var site in filteredSites)
+    // A site this PC already has keeps its own paths and ports and takes over the portable
+    // fields, as in Settings > Sync. A new site needs a document root, which an export never
+    // carries, so it starts on a placeholder. Failures per site are reported and not fatal.
+    var known = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+    foreach (var site in (await client.GetJsonAsync("/api/sites")).EnumerateArray())
+        if (site.TryGetProperty("domain", out var d) && d.GetString() is { } name) known[name] = site;
+
+    var created = new List<string>();
+    var updated = 0;
+    var failed = 0;
+    foreach (var site in FilterSyncSites(sitesElem))
     {
-        try
+        var domain = site.FirstOrDefault(f => f.Key.Equals("domain", StringComparison.OrdinalIgnoreCase)).Value as string ?? "";
+        var (status, answer) = (0, "");
+        if (domain.Length == 0)
         {
-            var body = new StringContent(
-                JsonSerializer.Serialize(site),
-                System.Text.Encoding.UTF8,
-                "application/json");
-            await client.PostAsync("/api/sites", body);
-            imported++;
+            answer = "no domain";
         }
-        catch
+        else if (known.TryGetValue(domain, out var local))
         {
-            skipped++;
+            (status, answer) = await client.PutRawAsync(
+                $"/api/sites/{Uri.EscapeDataString(domain)}", JsonContent.Create(SyncClassification.MergeSite(local, site)));
+            if (status is >= 200 and < 300) updated++;
         }
+        else
+        {
+            site["documentRoot"] = SyncClassification.PendingDocumentRoot(domain);
+            (status, answer) = await client.PostRawAsync("/api/sites", JsonContent.Create(site));
+            if (status is >= 200 and < 300) created.Add(domain);
+        }
+        if (status is >= 200 and < 300) continue;
+        failed++;
+        AnsiConsole.MarkupLine($"[red]{Markup.Escape(domain.Length > 0 ? domain : "?")}:[/] {Markup.Escape(TryExtractErrorDetail(answer))}");
     }
 
     AnsiConsole.MarkupLine(
-        $"[green]Imported[/] {settingsToApply.Count} settings, {imported} sites ({skipped} skipped — likely existing or invalid).");
+        $"[green]Imported[/] {settingsToApply.Count} settings, {created.Count} new sites, {updated} updated sites{(failed > 0 ? $", [red]{failed} failed[/]" : "")}.");
+    if (created.Count > 0)
+        AnsiConsole.MarkupLine($"Set the folder of the new sites: [dim]wdc sites update <domain> --docroot <path>[/] ({Markup.Escape(string.Join(", ", created))})");
+    if (failed > 0) Environment.ExitCode = 1;
 });
 syncCommand.Add(syncImportCmd);
 
@@ -3595,6 +3619,23 @@ internal static class SyncClassification
         return result;
     }
 
+    /// <summary>The local site with the portable fields of <paramref name="incoming"/>; paths and ports stay.</summary>
+    public static System.Text.Json.Nodes.JsonObject MergeSite(JsonElement local, Dictionary<string, object?> incoming)
+    {
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(local.GetRawText())!.AsObject();
+        foreach (var (key, value) in incoming)
+        {
+            if (key.Equals("domain", StringComparison.OrdinalIgnoreCase)) continue;
+            var name = merged.Select(p => p.Key).FirstOrDefault(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)) ?? key;
+            merged[name] = JsonSerializer.SerializeToNode(value);
+        }
+        return merged;
+    }
+
+    /// <summary>Same placeholder as Settings > Sync uses for a site whose folder is not known on this PC.</summary>
+    public static string PendingDocumentRoot(string domain) =>
+        OperatingSystem.IsWindows() ? $@"C:\pending-sync\{domain}" : $"/tmp/pending-sync/{domain}";
+
     private static object? JsonElementToObject(JsonElement e) => e.ValueKind switch
     {
         JsonValueKind.String => e.GetString(),
@@ -3616,8 +3657,9 @@ internal static class SyncClassification
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("detail", out var d) && d.ValueKind == JsonValueKind.String)
-                return d.GetString() ?? body;
+            foreach (var key in new[] { "detail", "error" })
+                if (doc.RootElement.TryGetProperty(key, out var d) && d.ValueKind == JsonValueKind.String)
+                    return d.GetString() ?? body;
         }
         catch { /* not JSON, fall through */ }
         return body.Length > 500 ? body[..500] + "…" : body;

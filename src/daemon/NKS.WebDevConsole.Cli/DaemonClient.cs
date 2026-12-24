@@ -106,6 +106,13 @@ public sealed class DaemonClient : IDisposable
         return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
     }
 
+    /// <summary>PUT that returns status and body instead of throwing.</summary>
+    public async Task<(int Status, string Body)> PutRawAsync(string path, HttpContent content)
+    {
+        using var response = await _http.PutAsync($"{_baseUrl}{path}", content);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+
     public async Task<JsonElement> PutAsync(string path, HttpContent? content = null)
     {
         using var response = await _http.PutAsync($"{_baseUrl}{path}", content ?? new StringContent(""));
