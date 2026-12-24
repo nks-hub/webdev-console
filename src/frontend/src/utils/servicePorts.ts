@@ -7,7 +7,7 @@ const PORTS: Record<string, { key?: string; fallback: number }> = {
   httpd: { key: 'ports.http', fallback: 80 },
   nginx: { key: 'ports.http', fallback: 80 },
   mysql: { key: 'ports.mysql', fallback: 3306 },
-  mariadb: { key: 'ports.mysql', fallback: 3306 },
+  mariadb: { key: 'ports.mariadb', fallback: 3306 },
   postgresql: { key: 'ports.postgresql', fallback: 5432 },
   redis: { key: 'ports.redis', fallback: 6379 },
   mailpit: { key: 'ports.mailpitHttp', fallback: 8025 },

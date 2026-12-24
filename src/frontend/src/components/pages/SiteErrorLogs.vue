@@ -117,15 +117,15 @@
         <template #default="{ row }">
           <div class="message-cell">
             <span
-              v-if="!expandedRows.has(row._idx)"
+              v-if="!expandedRows.has(row.key)"
               class="message-truncated"
               role="button"
               tabindex="0"
               :aria-expanded="false"
               :aria-label="$t('logs.errors.expandRow')"
-              @click="toggleExpand(row._idx)"
-              @keydown.enter="toggleExpand(row._idx)"
-              @keydown.space.prevent="toggleExpand(row._idx)"
+              @click="toggleExpand(row.key)"
+              @keydown.enter="toggleExpand(row.key)"
+              @keydown.space.prevent="toggleExpand(row.key)"
             >
               {{ row.message }}
             </span>
@@ -136,9 +136,9 @@
               tabindex="0"
               :aria-expanded="true"
               :aria-label="$t('logs.errors.collapseRow')"
-              @click="toggleExpand(row._idx)"
-              @keydown.enter="toggleExpand(row._idx)"
-              @keydown.space.prevent="toggleExpand(row._idx)"
+              @click="toggleExpand(row.key)"
+              @keydown.enter="toggleExpand(row.key)"
+              @keydown.space.prevent="toggleExpand(row.key)"
             >
               {{ row.message }}
             </span>
@@ -187,7 +187,7 @@ const dateFormat = computed(() => (locale.value === 'cs' ? 'D. M. YYYY HH:mm:ss'
 
 const LINE_OPTIONS = [50, 100, 200, 500, 1000] as const
 
-const entries = ref<(SiteErrorLogEntry & { _idx: number })[]>([])
+const entries = ref<(SiteErrorLogEntry & { key: string })[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const selectedLines = ref<number>(100)
@@ -198,7 +198,7 @@ function defaultSinceDate(): Date {
 }
 const sinceDate = ref<Date | null>(defaultSinceDate())
 const autoRefresh = ref(false)
-const expandedRows = ref(new Set<number>())
+const expandedRows = ref(new Set<string>())
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
@@ -217,8 +217,14 @@ async function fetchLogs(): Promise<void> {
       lines: selectedLines.value,
       since: sinceIso.value,
     })
-    entries.value = raw.map((e, i) => ({ ...e, _idx: i }))
-    expandedRows.value.clear()
+    // Keyed by content, so an open message stays open when a refresh puts new lines above it.
+    const seen = new Map<string, number>()
+    entries.value = raw.map((e) => {
+      const text = `${e.timestamp}|${e.source}|${e.message}`
+      const nth = seen.get(text) ?? 0
+      seen.set(text, nth + 1)
+      return { ...e, key: `${text}|${nth}` }
+    })
   } catch (e) {
     loadError.value = errorMessage(e)
   } finally {
@@ -236,11 +242,11 @@ function onAutoRefreshToggle(on: boolean | string | number): void {
   }
 }
 
-function toggleExpand(idx: number): void {
-  if (expandedRows.value.has(idx)) {
-    expandedRows.value.delete(idx)
+function toggleExpand(key: string): void {
+  if (expandedRows.value.has(key)) {
+    expandedRows.value.delete(key)
   } else {
-    expandedRows.value.add(idx)
+    expandedRows.value.add(key)
   }
 }
 

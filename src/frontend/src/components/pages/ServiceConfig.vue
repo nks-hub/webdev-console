@@ -329,16 +329,27 @@ function revert() {
 
 async function validateOnly() {
   if (!activeFile.value) return
+  const id = serviceId.value
+  const { path } = activeFile.value
+  const content = editingContent.value
+  let state: typeof validation.state
+  let error = ''
   validation.state = 'validating'
   validation.error = ''
   try {
-    const result = await validateServiceConfig(serviceId.value, activeFile.value.path, editingContent.value)
-    validation.state = result.isValid ? 'passed' : 'failed'
-    validation.error = result.isValid ? '' : (result.output || '')
+    const result = await validateServiceConfig(id, path, content)
+    state = result.isValid ? 'passed' : 'failed'
+    if (!result.isValid) error = result.output || ''
   } catch (err: unknown) {
-    validation.state = 'failed'
-    validation.error = cleanError(err)
+    state = 'failed'
+    error = cleanError(err)
   }
+  // Another file is open now, with its own state.
+  if (serviceId.value !== id || activeFile.value?.path !== path) return
+  // The answer is about text that has been edited since.
+  if (editingContent.value !== content) state = 'idle'
+  validation.state = state
+  validation.error = state === 'failed' ? error : ''
 }
 
 async function saveCurrent() {

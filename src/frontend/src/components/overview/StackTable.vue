@@ -81,7 +81,7 @@
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="logs">{{ t('overview.actions.logs') }}</el-dropdown-item>
-                    <el-dropdown-item command="config">{{ t('overview.actions.config') }}</el-dropdown-item>
+                    <el-dropdown-item v-if="!isConfigless(row.svc.id)" command="config">{{ t('overview.actions.config') }}</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
@@ -106,7 +106,7 @@ import type { ServiceInfo } from '../../api/types'
 import { serviceViewState, shortServiceName, type ServiceViewState } from '../../utils/serviceState'
 import { runServiceAction } from '../../utils/serviceActions'
 import { servicePort } from '../../utils/servicePorts'
-import { portsLabel, stateKeyOf } from '../../utils/services'
+import { isConfigless, portsLabel, stateKeyOf } from '../../utils/services'
 import { formatBytes, formatPercent } from '../../utils/format'
 
 const emit = defineEmits<{ logs: [id: string]; config: [id: string] }>()

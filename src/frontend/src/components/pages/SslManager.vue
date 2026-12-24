@@ -146,9 +146,9 @@
           >
             <el-option
               v-for="site in availableSites"
-              :key="site"
-              :label="site"
-              :value="site"
+              :key="site.domain"
+              :label="site.domain"
+              :value="site.domain"
             />
           </el-select>
         </el-form-item>
@@ -167,13 +167,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated, watch } from 'vue'
 import LoadingState from '../shared/LoadingState.vue'
 import PluginMissingState from '../shared/PluginMissingState.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { Lock, Plus, Refresh } from '@element-plus/icons-vue'
 import { daemonBaseUrl, daemonAuthHeaders as authHeaders, fetchLatestBinary, fetchSites, installBinary } from '../../api/daemon'
+import type { SiteInfo } from '../../api/types'
 import { errorMessage } from '../../utils/errors'
 import { installErrorMessage } from '../../utils/binaries'
 import { usePluginsStore } from '../../stores/plugins'
@@ -212,7 +213,11 @@ const revoking = ref(new Set<string>())
 const showGenerateDialog = ref(false)
 const genDomain = ref('')
 const genAliases = ref('')
-const availableSites = ref<string[]>([])
+const availableSites = ref<SiteInfo[]>([])
+// A certificate without the site's aliases would not cover them.
+watch(genDomain, (domain) => {
+  genAliases.value = availableSites.value.find(s => s.domain === domain)?.aliases?.join(', ') ?? ''
+})
 const pluginsStore = usePluginsStore()
 const pluginDisabled = computed(() => pluginsStore.manifests.some(p => p.id === 'nks.wdc.ssl' && !p.enabled))
 
@@ -252,8 +257,7 @@ async function loadCerts() {
 
 async function loadSites() {
   try {
-    const sites = await fetchSites()
-    availableSites.value = sites.map(s => s.domain)
+    availableSites.value = await fetchSites()
   } catch { /* skip */ }
 }
 
@@ -356,7 +360,8 @@ function formatDate(iso: string): string {
   try { return new Date(iso).toLocaleDateString(locale.value) } catch { return iso }
 }
 
-onMounted(() => {
+// The page is kept alive; sites and certificates change elsewhere meanwhile.
+onActivated(() => {
   void loadCerts()
   void loadSites()
 })

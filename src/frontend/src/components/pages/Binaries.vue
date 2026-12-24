@@ -129,7 +129,7 @@
               </div>
             </div>
             <p v-if="card.outdated" class="bin-card-outdated">
-              {{ $t('binaries.newerAvailable', { installed: card.newestInstalled, latest: card.latest }) }}
+              {{ $t('binaries.newerAvailable', { installed: card.newestInstalled, latest: card.upgrade }) }}
             </p>
             <div class="bin-card-actions">
               <el-button size="small" type="primary" plain class="bin-open-btn" tabindex="-1">
@@ -443,6 +443,8 @@ async function setPhpDefault(version: string) {
 type ModuleCard = {
   app: string
   latest: string | null
+  /** Newest version the installed one can move to; see MAJOR_LINE_APPS. */
+  upgrade: string | null
   available: number
   installedCount: number
   newestInstalled: string | null
@@ -508,6 +510,10 @@ function nativeVersions(app: string): string[] {
   return [...versions].sort(versionGreater)
 }
 
+// Another major version of a database cannot take over the data folder, and MySQL 8.4 LTS is
+// maintained next to 9.x, so only a newer version of the same major counts as an update.
+const MAJOR_LINE_APPS = new Set(['mysql', 'mariadb', 'postgresql'])
+
 const moduleCards = computed<ModuleCard[]>(() => {
   const apps = new Set<string>([
     ...Object.keys(catalog.value).filter(a => a.toLowerCase() !== 'composer'),
@@ -518,13 +524,18 @@ const moduleCards = computed<ModuleCard[]>(() => {
     const installedForApp = installed.value.filter(b => b.app === app)
     const newestInstalled = installedForApp.map(b => b.version).sort(versionGreater)[0] ?? null
     const latest = versions[0] ?? newestInstalled
+    const major = newestInstalled?.split('.')[0]
+    const upgrade = MAJOR_LINE_APPS.has(app.toLowerCase()) && major
+      ? versions.find(v => v.split('.')[0] === major) ?? null
+      : latest
     return {
       app,
       latest,
+      upgrade,
       available: versions.length,
       installedCount: installedForApp.length,
       newestInstalled,
-      outdated: !!newestInstalled && !!latest && versionGreater(latest, newestInstalled) < 0,
+      outdated: !!newestInstalled && !!upgrade && versionGreater(upgrade, newestInstalled) < 0,
       defaultVersion: app === 'php'
         ? installedForApp.find(b => majorMinorOf(b.version) === activePhp.value)?.version ?? null
         : installedForApp.find(b => b.isDefault)?.version ?? null,
