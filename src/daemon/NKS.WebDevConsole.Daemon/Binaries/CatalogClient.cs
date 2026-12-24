@@ -64,7 +64,7 @@ public sealed class CatalogClient
         {
             url = _baseUrlProvider?.Invoke();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not Services.CatalogUrlRejectedException)
         {
             // A broken provider (SettingsStore read fail, DB locked, …) must
             // never wedge the binary catalog — fall through to the seed URL
@@ -115,14 +115,18 @@ public sealed class CatalogClient
         get { lock (_cacheLock) return _lastFetch; }
     }
 
+    /// <summary>Whether the last <see cref="RefreshAsync"/> got its list from the catalog server.</summary>
+    public bool LastFetchSucceeded { get; private set; }
+
     /// <summary>Fetch the full catalog from the API and update the cache.</summary>
     public async Task<int> RefreshAsync(CancellationToken ct = default)
     {
         var flattened = new List<BinaryRelease>();
-        var baseUrl = CurrentBaseUrl();
+        var baseUrl = "";
         var externalOk = false;
         try
         {
+            baseUrl = CurrentBaseUrl();
             _logger.LogInformation("Fetching binary catalog from {BaseUrl}/api/v1/catalog", baseUrl);
             using var resp = await _http.GetAsync($"{baseUrl}/api/v1/catalog", ct);
             resp.EnsureSuccessStatusCode();
@@ -145,7 +149,8 @@ public sealed class CatalogClient
                             Arch: dl.Arch ?? "x64",
                             ArchiveType: dl.ArchiveType ?? "zip",
                             Source: dl.Source ?? "unknown",
-                            UserAgent: dl.Headers?.GetValueOrDefault("User-Agent")
+                            UserAgent: dl.Headers?.GetValueOrDefault("User-Agent"),
+                            Sha256: dl.Sha256
                         ));
                     }
                 }
@@ -180,6 +185,7 @@ public sealed class CatalogClient
         // preserve yet (first-run bootstrap must show the fallback).
         lock (_cacheLock)
         {
+            LastFetchSucceeded = externalOk;
             if (externalOk || _cache.Count == 0)
             {
                 _cache = flattened;
@@ -299,5 +305,6 @@ public sealed class CatalogClient
         [JsonPropertyName("archive_type")] public string? ArchiveType { get; set; }
         public string? Source { get; set; }
         public Dictionary<string, string>? Headers { get; set; }
+        [JsonPropertyName("sha_256")] public string? Sha256 { get; set; }
     }
 }

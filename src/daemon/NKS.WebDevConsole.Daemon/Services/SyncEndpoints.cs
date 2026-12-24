@@ -36,9 +36,14 @@ internal static class SyncEndpoints
             ? header
             : settings.GetString("sync", "accountToken");
 
+    private static IResult? CatalogRefused(SettingsStore settings) =>
+        SettingsStore.CatalogUrlProblem(settings.GetString("daemon", "catalogUrl")) is { } problem
+            ? Results.BadRequest(new { error = problem, code = "catalog_url_not_allowed" })
+            : null;
+
     public static void MapSyncEndpoints(this WebApplication app)
     {
-        // Task 36: catalog sync status — exposes persisted lastSyncAt / ok /
+        // Catalog sync status — exposes persisted lastSyncAt / ok /
         // error so Settings > About can display "Last synced 2 min ago" instead
         // of "nesynchronizováno". Values populated by PluginCatalogSyncService
         // after every refresh tick; future catalogs (binary, config) slot into
@@ -76,6 +81,7 @@ internal static class SyncEndpoints
             if (string.IsNullOrWhiteSpace(deviceId))
                 return Results.BadRequest(new { error = "device_id required" });
 
+            if (CatalogRefused(settings) is { } refused) return refused;
             var catalogToken = CatalogToken(ctx, settings);
             var baseUrl = settings.CatalogUrl.TrimEnd('/');
 
@@ -110,6 +116,7 @@ internal static class SyncEndpoints
 
         app.MapPost("/api/sync/push", async (HttpContext ctx, IHttpClientFactory httpFactory, SettingsStore settings, ILogger<Program> logger) =>
         {
+            if (CatalogRefused(settings) is { } refused) return refused;
             var catalogToken = CatalogToken(ctx, settings);
             var baseUrl = settings.CatalogUrl.TrimEnd('/');
 
@@ -156,6 +163,7 @@ internal static class SyncEndpoints
             if (string.IsNullOrWhiteSpace(deviceId))
                 return Results.BadRequest(new { error = "device_id required" });
 
+            if (CatalogRefused(settings) is { } refused) return refused;
             var catalogToken = CatalogToken(ctx, settings);
             var baseUrl = settings.CatalogUrl.TrimEnd('/');
 

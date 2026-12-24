@@ -45,6 +45,17 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void Default_php_is_the_active_version_and_the_old_settings_copy_only_without_it()
+    {
+        var store = new SettingsStore(_database);
+        Assert.Null(PhpEndpoints.PreferredVersion(store));
+        store.Set("general", "defaultPhp", "8.3");
+        Assert.Equal("8.3", PhpEndpoints.PreferredVersion(store));
+        store.Set("php", "activeVersion", "8.4");
+        Assert.Equal("8.4", PhpEndpoints.PreferredVersion(store));
+    }
+
+    [Fact]
     public void AutoStartEnabled_defaults_to_true_when_unset()
     {
         var store = new SettingsStore(_database);
@@ -144,12 +155,12 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public void CatalogUrl_ignores_plain_http_remote_catalog()
+    public void CatalogUrl_never_switches_to_another_server_when_the_stored_one_is_refused()
     {
         Environment.SetEnvironmentVariable("NKS_WDC_CATALOG_URL", null);
         var store = new SettingsStore(_database);
         store.Set("daemon", "catalogUrl", "http://catalog.example.com");
-        Assert.Equal("https://wdc.nks-hub.cz", store.CatalogUrl);
+        Assert.Contains("http://catalog.example.com", Assert.Throws<CatalogUrlRejectedException>(() => store.CatalogUrl).Message);
     }
 
     [Theory]

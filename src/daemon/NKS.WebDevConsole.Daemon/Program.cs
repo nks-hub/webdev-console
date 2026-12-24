@@ -203,25 +203,15 @@ builder.Services.AddSingleton<BackupScheduler>();
 // Binary catalog / downloader / manager — own binaries under ~/.wdc/binaries/
 builder.Services.AddHttpClient("binary-downloader");
 builder.Services.AddHttpClient("catalog-client");
-builder.Services.AddSingleton<CatalogClientOptions>(sp =>
-{
-    // Seed value used only when the SettingsStore value is empty at
-    // construction time. The real URL is re-read on every RefreshAsync
-    // via the Func<string> injected below, so editing the URL in the
-    // Settings page takes effect immediately without a daemon restart.
-    var settings = sp.GetRequiredService<SettingsStore>();
-    return new CatalogClientOptions { BaseUrl = settings.CatalogUrl };
-});
 builder.Services.AddSingleton<CatalogClient>(sp =>
 {
     var httpFactory = sp.GetRequiredService<IHttpClientFactory>();
     var logger = sp.GetRequiredService<ILogger<CatalogClient>>();
-    var options = sp.GetRequiredService<CatalogClientOptions>();
     var settings = sp.GetRequiredService<SettingsStore>();
     // Provider closure re-reads SettingsStore.CatalogUrl on every invocation
     // — makes the Settings page "Refresh" button point at the new URL without
     // any DI rebuild gymnastics.
-    return new CatalogClient(httpFactory, logger, options, () => settings.CatalogUrl);
+    return new CatalogClient(httpFactory, logger, baseUrlProvider: () => settings.CatalogUrl);
 });
 builder.Services.AddSingleton<BinaryDownloader>();
 // In-process pub/sub for BinaryInstalled events. BinaryManager publishes

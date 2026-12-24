@@ -49,7 +49,7 @@ public sealed class PluginCatalogClient
     {
         string? url = null;
         try { url = _baseUrlProvider?.Invoke(); }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not Services.CatalogUrlRejectedException)
         {
             _logger.LogWarning("Plugin catalog URL provider threw: {Error}", ex.Message);
         }
@@ -59,10 +59,11 @@ public sealed class PluginCatalogClient
 
     public async Task<int> RefreshAsync(CancellationToken ct = default)
     {
-        var baseUrl = CurrentBaseUrl();
+        var baseUrl = "";
         List<PluginCatalogEntry>? list = null;
         try
         {
+            baseUrl = CurrentBaseUrl();
             _logger.LogInformation("Fetching plugin catalog from {Url}/api/v1/plugins/catalog", baseUrl);
             using var resp = await _http.GetAsync($"{baseUrl}/api/v1/plugins/catalog", ct);
             resp.EnsureSuccessStatusCode();

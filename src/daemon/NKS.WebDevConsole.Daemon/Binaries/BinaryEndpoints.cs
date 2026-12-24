@@ -81,8 +81,10 @@ internal static class BinaryEndpoints
             return Results.Ok(new { app = latest.App, version = latest.Version, os = latest.Os, arch = latest.Arch, url = latest.Url });
         });
 
-        app.MapPost("/api/binaries/catalog/refresh", async (CatalogClient cc, CancellationToken ct) =>
+        app.MapPost("/api/binaries/catalog/refresh", async (CatalogClient cc, SettingsStore settings, CancellationToken ct) =>
         {
+            if (SettingsStore.CatalogUrlProblem(settings.GetString("daemon", "catalogUrl")) is { } problem)
+                return Results.BadRequest(new { error = problem, code = "catalog_url_not_allowed" });
             var count = await cc.RefreshAsync(ct);
             return Results.Ok(new { count, lastFetch = cc.LastFetch });
         });

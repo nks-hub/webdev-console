@@ -69,6 +69,32 @@ public sealed class CatalogClientTests
     }
 
     [Fact]
+    public async Task RefreshAsync_KeepsTheCatalogHash_SoTheDownloadIsVerified()
+    {
+        var client = MakeClient(HttpStatusCode.OK, """
+            {"apps":{"php":{"releases":[{"version":"8.4.1","major_minor":"8.4","downloads":[
+              {"url":"https://example.com/php.zip","os":"windows","arch":"x64","archive_type":"zip","source":"x","sha_256":"abc123"}]}]}}}
+            """);
+
+        await client.RefreshAsync();
+
+        Assert.Equal("abc123", client.ForApp("php").Single().Sha256);
+        Assert.True(client.LastFetchSucceeded);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_AsksNoServer_WhenTheStoredAddressIsRefused()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var client = new CatalogClient(new StubHttpClientFactory(handler), new Mock<ILogger<CatalogClient>>().Object,
+            baseUrlProvider: () => throw new NKS.WebDevConsole.Daemon.Services.CatalogUrlRejectedException("not allowed"));
+
+        Assert.True(await client.RefreshAsync() > 0);
+        Assert.Equal(0, handler.CallCount);
+        Assert.False(client.LastFetchSucceeded);
+    }
+
+    [Fact]
     public async Task RefreshAsync_BuiltInFallback_IncludesCloudflaredForAllPlatforms()
     {
         var client = MakeClient(HttpStatusCode.InternalServerError);

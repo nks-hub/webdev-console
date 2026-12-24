@@ -104,6 +104,14 @@ internal static class SettingsEndpoints
                     stored[$"{row.category}.{row.key}"] = (string)row.value;
                 changed = SettingsKeys.Changed(stored, settings);
 
+                // An address stored by an older version may come back unchanged with the rest of the form.
+                if (changed.Contains("daemon.catalogUrl")
+                    && SettingsStore.CatalogUrlProblem(settings["daemon.catalogUrl"]) is { } problem)
+                {
+                    tx.Rollback();
+                    return Results.BadRequest(new { error = problem, code = "catalog_url_not_allowed" });
+                }
+
                 foreach (var (compositeKey, value) in settings)
                 {
                     SettingsKeys.TrySplit(compositeKey, out var category, out var key);
@@ -131,7 +139,7 @@ internal static class SettingsEndpoints
                 catch { /* best-effort SSE — never block the save path */ }
             }
 
-            // Phase 7.4 #109-D1+ iter 28 — deploy.* settings changes broadcast
+            // Deploy.* settings changes broadcast
             // their own SSE event so DeploySettingsPanel + Settings.vue popovers
             // refresh readiness without polling. Today only useLegacyHostHandlers
             // matters for popovers; future deploy.* keys (timeouts, default

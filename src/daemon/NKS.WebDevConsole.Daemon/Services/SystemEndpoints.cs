@@ -68,6 +68,8 @@ internal static class SystemEndpoints
                 _ => "unknown",
             };
 
+            var storedCatalogUrl = settings.GetString("daemon", "catalogUrl");
+            var catalogProblem = SettingsStore.CatalogUrlProblem(storedCatalogUrl);
             return Results.Ok(new
             {
                 daemon = new { version = daemonVersion, uptime = DaemonUptimeSeconds(), pid = Environment.ProcessId },
@@ -95,13 +97,15 @@ internal static class SystemEndpoints
                 // round-trip. `lastFetch` is DateTime.MinValue when the catalog
                 // has never been refreshed, `cachedCount` is the number of
                 // flattened BinaryRelease rows across all apps after the last
-                // RefreshAsync (zero means fetch failed or catalog is empty).
+                // RefreshAsync.
                 catalog = new
                 {
-                    url = settings.CatalogUrl,
+                    url = catalogProblem is null ? settings.CatalogUrl : storedCatalogUrl,
+                    error = catalogProblem,
                     cachedCount = cc.CachedReleases.Count,
                     lastFetch = cc.LastFetch == DateTime.MinValue ? (DateTime?)null : cc.LastFetch,
-                    reachable = cc.CachedReleases.Count > 0,
+                    // The cache is never empty (built-in fallback list), so its size says nothing.
+                    reachable = catalogProblem is null && cc.LastFetchSucceeded,
                 },
             });
         });

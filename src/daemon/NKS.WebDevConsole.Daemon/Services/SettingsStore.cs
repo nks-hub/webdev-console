@@ -71,19 +71,23 @@ public sealed class SettingsStore : IWdcSettings
     /// without restarting. Fallback order:
     /// <c>settings.daemon.catalogUrl</c> → env <c>NKS_WDC_CATALOG_URL</c>
     /// → built-in default (the public NKS catalog at https://wdc.nks-hub.cz).
+    /// Throws <see cref="CatalogUrlRejectedException"/> when the stored address
+    /// is not allowed: switching to another server would send it the account
+    /// token and site list meant for the user's own catalog.
     /// </summary>
     public string CatalogUrl
     {
         get
         {
             var stored = GetString("daemon", "catalogUrl");
+            if (CatalogUrlProblem(stored) is { } problem) throw new CatalogUrlRejectedException(problem);
             // Migration: pre-v0.2.3 installs auto-pointed at the local
             // catalog-api sidecar (127.0.0.1:8765) because Electron spawned
             // it and wrote the URL via env. The sidecar was removed in
             // v0.2.3 — treat any loopback entry as stale and fall through
             // to the public default so Binaries pages stop showing an
             // empty 3-release fixture to end users.
-            if (!string.IsNullOrWhiteSpace(stored) && !IsLoopbackCatalogUrl(stored) && IsAcceptableCatalogUrl(stored))
+            if (!string.IsNullOrWhiteSpace(stored) && !IsLoopbackCatalogUrl(stored))
                 return stored;
             var env = Environment.GetEnvironmentVariable("NKS_WDC_CATALOG_URL");
             if (!string.IsNullOrWhiteSpace(env) && !IsLoopbackCatalogUrl(env) && IsAcceptableCatalogUrl(env))
@@ -91,6 +95,12 @@ public sealed class SettingsStore : IWdcSettings
             return "https://wdc.nks-hub.cz";
         }
     }
+
+    /// <summary>Why <paramref name="url"/> cannot be the catalog address; null when it can (empty means the default).</summary>
+    internal static string? CatalogUrlProblem(string? url) =>
+        string.IsNullOrWhiteSpace(url) || IsAcceptableCatalogUrl(url)
+            ? null
+            : $"Catalog address {url.Trim()} is not allowed: it must start with https:// (plain http:// only for this computer).";
 
     /// <summary>
     /// The catalog decides which archives get downloaded and, through their
@@ -115,27 +125,8 @@ public sealed class SettingsStore : IWdcSettings
     }
 
     /// <summary>
-    /// TCP port on which the WDC-managed mysqld listens. Stored as
-    /// <c>ports.mysql</c> in the settings table (same key the Porty UI tab
-    /// writes). Falls back to 3306 when unset so existing installs are
-    /// unaffected.
-    /// </summary>
-    public int MysqlPort
-    {
-        get
-        {
-            var raw = GetString("ports", "mysql");
-            if (raw is not null && int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var port) && port > 0)
-                return port;
-            return 3306;
-        }
-    }
-
-    /// <summary>
-    /// Like <see cref="MysqlPort"/> but returns false when no explicit <c>ports.mysql</c>
-    /// row exists, so callers can fall back to plugin-DI port discovery (F49b) rather
-    /// than blindly defaulting to 3306.
+    /// The saved <c>ports.mysql</c>; false when the user never set it, so callers
+    /// can look for the running server (see MysqlPortResolver) instead of assuming 3306.
     /// </summary>
     public bool TryReadMysqlPort(out int port)
     {
@@ -206,3 +197,6 @@ public sealed class SettingsStore : IWdcSettings
             new { Category = category, Key = key, Value = value });
     }
 }
+
+/// <summary>The stored catalog address is not allowed, so nothing may be fetched from or sent to a catalog.</summary>
+public sealed class CatalogUrlRejectedException(string message) : InvalidOperationException(message);
