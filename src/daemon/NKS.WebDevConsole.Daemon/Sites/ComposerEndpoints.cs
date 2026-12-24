@@ -175,15 +175,12 @@ internal static class ComposerEndpoints
         /// to ComposerConfig.PhpPath (the plugin's global scan-first winner).
         ///
         /// Layout: ~/.wdc/binaries/php/&lt;version&gt;/php.exe (matches F33
-        /// discovery path in ComposerConfig.ApplyOwnBinaryDefaults).
+        /// discovery path in ComposerConfig.ApplyOwnBinaryDefaults); the site
+        /// stores major.minor, the folder the full version.
         /// </summary>
         static string? ResolveSitePhpBinary(NKS.WebDevConsole.Core.Models.SiteConfig site)
         {
-            if (string.IsNullOrWhiteSpace(site.PhpVersion)) return null;
-            var binariesRoot = NKS.WebDevConsole.Core.Services.WdcPaths.BinariesRoot;
-            var candidate = Path.Combine(binariesRoot, "php", site.PhpVersion,
-                OperatingSystem.IsWindows() ? "php.exe" : "php");
-            return File.Exists(candidate) ? candidate : null;
+            return InstalledPhp.Find(site.PhpVersion, OperatingSystem.IsWindows() ? ["php.exe"] : ["php"]);
         }
 
         // An empty or relative root would resolve against the daemon's working
@@ -343,7 +340,7 @@ internal static class ComposerEndpoints
             {
                 var phpOverride = ResolveSitePhpBinary(site);
                 var (_, exitCode, stdout, stderr) = await InvokeComposerAsync(invoker, "RequireAsync",
-                    [site.DocumentRoot, package, phpOverride, ct]);
+                    [ResolveComposerRoot(site.DocumentRoot), package, phpOverride, ct]);
                 logger.LogInformation("composer require {Package} exit={Code} for {Domain}", package, exitCode, domain);
                 return Results.Ok(new { exitCode, stdout, stderr });
             }
@@ -572,51 +569,7 @@ internal static class ComposerEndpoints
 
                 var http = httpFactory.CreateClient();
                 http.Timeout = TimeSpan.FromSeconds(60);
-                using var resp = await http.GetAsync("https://getcomposer.org/composer.phar", ct);
-                if (!resp.IsSuccessStatusCode)
-                    return Results.Problem(title: "Download failed", detail: $"HTTP {(int)resp.StatusCode} from getcomposer.org", statusCode: 502);
-                await using (var fs = File.Create(pharPath))
-                    await resp.Content.CopyToAsync(fs, ct);
-
-                // F27: defense-in-depth SHA-256 verification. getcomposer.org publishes
-                // composer.phar.sha256sum alongside the phar; cross-check so a MITM or
-                // compromised mirror can't substitute a trojaned installer even if TLS
-                // is downgraded by a hostile cert. Missing sidecar is logged but NOT
-                // fatal — upstream occasionally lags.
-                try
-                {
-                    using var sumResp = await http.GetAsync("https://getcomposer.org/composer.phar.sha256sum", ct);
-                    if (sumResp.IsSuccessStatusCode)
-                    {
-                        var raw = (await sumResp.Content.ReadAsStringAsync(ct)).Trim();
-                        // Format: "<hex>  composer.phar" — take the first whitespace-separated token.
-                        var expected = raw.Split([' ', '\t', '\n'], 2, StringSplitOptions.RemoveEmptyEntries)
-                            .FirstOrDefault() ?? "";
-                        if (expected.Length == 64)
-                        {
-                            await using var vs = File.OpenRead(pharPath);
-                            var hash = await System.Security.Cryptography.SHA256.HashDataAsync(vs, ct);
-                            var actual = Convert.ToHexString(hash).ToLowerInvariant();
-                            if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
-                            {
-                                try { File.Delete(pharPath); } catch { /* ignore */ }
-                                return Results.Problem(
-                                    title: "Integrity check failed",
-                                    detail: $"composer.phar SHA-256 mismatch: upstream {expected}, downloaded {actual}. Aborted and removed the bad artifact.",
-                                    statusCode: 502);
-                            }
-                            logger.LogInformation("composer.phar sha-256 verified against upstream sum");
-                        }
-                    }
-                    else
-                    {
-                        logger.LogWarning("composer.phar.sha256sum returned {Status} — TLS is the only remaining integrity guarantee", (int)sumResp.StatusCode);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "composer.phar sha-256 verification skipped");
-                }
+                await ComposerPhar.InstallAsync(http, pharPath, ct);
 
                 // Re-scan binaries so ComposerInvoker picks up the new phar without a daemon restart.
                 var composerPlugin = pluginLoader.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.composer");
@@ -638,6 +591,11 @@ internal static class ComposerEndpoints
                 }
                 logger.LogInformation("composer self-install ok -> {Path}", pharPath);
                 return Results.Ok(new { path = pharPath, version = "latest" });
+            }
+            catch (ComposerPhar.DownloadException ex)
+            {
+                logger.LogWarning("composer self-install refused: {Reason}", ex.Message);
+                return Results.Problem(title: "Download failed", detail: ex.Message, statusCode: 502);
             }
             catch (Exception ex)
             {
