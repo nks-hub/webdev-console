@@ -509,6 +509,9 @@ h1, h2, h3, h4,
 .el-button--danger  { --el-button-text-color: var(--wdc-status-error); --el-button-hover-text-color: var(--wdc-status-error); }
 .el-button--info    { --el-button-text-color: var(--wdc-text-2); --el-button-hover-text-color: var(--wdc-text); }
 
+/* A confirm dialog adds the danger class to its primary button; red on cobalt cannot be read. */
+.el-button--primary.el-button--danger { --el-button-bg-color: var(--wdc-key-face); --el-button-border-color: var(--wdc-border-strong); box-shadow: var(--wdc-shadow-key) !important; }
+
 /* Plain variants read the same as the semantic keys. */
 .el-button.is-plain.el-button--primary { --el-button-bg-color: var(--wdc-key-face); --el-button-border-color: var(--wdc-border-strong); --el-button-text-color: var(--wdc-accent-ink); --el-button-hover-text-color: var(--wdc-accent-ink); box-shadow: var(--wdc-shadow-key) !important; }
 
@@ -1352,7 +1355,8 @@ html:not(.dark) ::-webkit-scrollbar-thumb:hover {
 .el-message {
   /* Center horizontally — Element Plus positions via `left: 50%` + its own
      transform, so we only override sizing/colours here to avoid fighting the
-     library's slide-in animation. */
+     library's slide-in animation. The distance from the top is the message offset
+     in App.vue; a fixed `top` would put every toast over the previous one. */
   min-width: 360px !important;
   max-width: 560px !important;
   padding: 14px 20px !important;
@@ -1362,7 +1366,6 @@ html:not(.dark) ::-webkit-scrollbar-thumb:hover {
   box-shadow:
     0 10px 30px rgba(0, 0, 0, 0.45),
     0 0 0 1px var(--wdc-border-strong) !important;
-  top: 72px !important;
   font-size: 0.92rem !important;
   font-weight: 600;
 }

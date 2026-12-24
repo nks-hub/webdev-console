@@ -1,5 +1,5 @@
 <template>
-  <el-config-provider :locale="elementLocale">
+  <el-config-provider :locale="elementLocale" :message="{ offset: 72 }">
   <div class="app-root">
     <a class="skip-link" href="#main" @click.prevent="focusMain">{{ t('app.skipToContent') }}</a>
     <div class="app-body">
