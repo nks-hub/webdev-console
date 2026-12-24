@@ -94,7 +94,10 @@ internal static class BackupEndpoints
             var backups = bm.ListBackups();
             var totalSize = backups.Sum(b => b.Size);
             var lastCreated = backups.Count > 0 ? backups[0].Created : (DateTime?)null;
-            return Results.Ok(new { count = backups.Count, totalSize, lastCreatedUtc = lastCreated });
+            // The schedule counts from its own backups only.
+            var lastScheduled = backups.Where(b => b.Readable && BackupManager.IsScheduledBackup(b.Path))
+                .Select(b => (DateTime?)b.Created).FirstOrDefault();
+            return Results.Ok(new { count = backups.Count, totalSize, lastCreatedUtc = lastCreated, lastScheduledUtc = lastScheduled });
         });
 
         app.MapPost("/api/backup", async (BackupManager bm, SettingsStore settings, SseService sse, HttpContext ctx) =>
@@ -184,7 +187,7 @@ internal static class BackupEndpoints
             return Results.File(target, "application/zip", Path.GetFileName(target));
         });
 
-        app.MapPost("/api/restore", async (BackupManager bm, HttpContext ctx,
+        app.MapPost("/api/restore", async (BackupManager bm, SiteManager sites, SiteOrchestrator orchestrator, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator) =>
         {
             // An uploaded archive holds state.db and the sites' TLS private keys. It
@@ -260,8 +263,8 @@ internal static class BackupEndpoints
                     archivePath = uploadedTmp;
                 }
 
-                var result = bm.RestoreBackup(archivePath!, options);
-                return Results.Ok(RestoreResponse(result, uploadedTmp is null ? archivePath : null));
+                return Results.Ok(await RestoreAsync(
+                    bm, sites, orchestrator, archivePath!, options, uploadedTmp is null ? archivePath : null));
             }
             catch (System.Text.Json.JsonException ex)
             {
@@ -278,7 +281,7 @@ internal static class BackupEndpoints
             }
         });
 
-        app.MapPost("/api/backup/{id}/restore", async (BackupManager bm, string id, HttpContext ctx,
+        app.MapPost("/api/backup/{id}/restore", async (BackupManager bm, SiteManager sites, SiteOrchestrator orchestrator, string id, HttpContext ctx,
             NKS.WebDevConsole.Core.Interfaces.IDeployIntentValidator intentValidator) =>
         {
             // Optional body { databases, siteFiles }: both off (and no body at
@@ -315,7 +318,7 @@ internal static class BackupEndpoints
             if (!File.Exists(resolved)) return Results.NotFound(new { error = "Backup not found" });
             try
             {
-                return Results.Ok(RestoreResponse(bm.RestoreBackup(resolved, options), id));
+                return Results.Ok(await RestoreAsync(bm, sites, orchestrator, resolved, options, id));
             }
             catch (Exception ex) { return Results.Problem($"Restore failed: {ex.Message}"); }
         });
@@ -325,17 +328,52 @@ internal static class BackupEndpoints
     internal sealed record RestoreRequest(string? Path = null, bool Databases = false, bool SiteFiles = false);
 
     /// <summary>
-    /// `restored` stays the restored config file count (older clients read
-    /// it); `items` and `skipped` report the opt-in databases and site files.
+    /// Restores the archive, reads the site configs again and takes the sites the archive does not
+    /// have out of the web server and the hosts file: a restart only sets up the sites that exist.
     /// </summary>
-    private static object RestoreResponse(
-        (int RestoredFiles, string SafetyBackupPath, IReadOnlyList<BackupRestored> Items, IReadOnlyList<BackupSkip> Skipped) result,
-        string? archive) => new
+    /// <remarks>
+    /// `restored` stays the restored config file count (older clients read it); `items` and
+    /// `skipped` report the opt-in databases and site files. Ports and plugin switches from
+    /// the restored state.db are read when the daemon starts, hence `restartRequired`.
+    /// </remarks>
+    private static async Task<object> RestoreAsync(BackupManager bm, SiteManager sites, SiteOrchestrator orchestrator,
+        string path, BackupRestoreOptions options, string? archive)
     {
-        restored = result.RestoredFiles,
-        safetyBackup = result.SafetyBackupPath,
-        archive,
-        items = result.Items.Select(i => new { content = i.Content.ToString(), name = i.Name, files = i.Files }).ToList(),
-        skipped = result.Skipped.Select(s => new { content = s.Content.ToString(), detail = s.Detail }).ToList(),
-    };
+        var before = sites.Sites.Keys.ToList();
+        (int RestoredFiles, string SafetyBackupPath, IReadOnlyList<BackupRestored> Items, IReadOnlyList<BackupSkip> Skipped) result;
+        try
+        {
+            result = await Task.Run(() => bm.RestoreBackup(path, options));
+        }
+        finally
+        {
+            // A restore that failed half-way may have replaced the configs already.
+            sites.LoadAll();
+        }
+
+        var removed = new List<SiteApplyResult>();
+        foreach (var domain in before.Where(d => sites.Get(d) is null))
+            removed.Add(await orchestrator.RemoveAsync(domain, reloadWebServer: false, updateHosts: false));
+        var warnings = new List<string>();
+        if (removed.Count > 0)
+        {
+            if (!await orchestrator.ReloadWebServerAsync())
+                warnings.Add("The web server did not reload; removed sites may answer until it restarts.");
+            removed = await orchestrator.UpdateHostsAfterBatchAsync(removed);
+            warnings.AddRange(removed.SelectMany(r => r.Steps
+                .Where(s => s.Status == SiteApplyStep.Failed).Select(s => $"{r.Domain}: {s.Name}: {s.Detail}")));
+        }
+
+        return new
+        {
+            restored = result.RestoredFiles,
+            safetyBackup = result.SafetyBackupPath,
+            archive,
+            items = result.Items.Select(i => new { content = i.Content.ToString(), name = i.Name, files = i.Files }).ToList(),
+            skipped = result.Skipped.Select(s => new { content = s.Content.ToString(), detail = s.Detail }).ToList(),
+            removedSites = removed.Select(r => r.Domain).ToList(),
+            warnings,
+            restartRequired = true,
+        };
+    }
 }

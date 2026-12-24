@@ -231,7 +231,7 @@
       "staleOff": "Automatické zálohy jsou vypnuté a poslední záloha je starší než týden. Zapněte plán nebo spusťte zálohu ručně.",
       "noneOff": "Automatické zálohy jsou vypnuté a zatím neexistuje žádná záloha. Zapněte plán nebo spusťte zálohu ručně.",
       "openSchedule": "Otevřít plánování",
-      "overdue": "Poslední záloha je starší než plánovaný interval ({h} h). Spusťte zálohu ručně.",
+      "overdue": "Poslední automatická záloha je starší než nastavený interval ({h} h). Spusťte zálohu ručně.",
       "inHours": "za {h} h {m} min",
       "inMinutes": "za {m} min",
       "justNow": "právě teď",
@@ -286,6 +286,7 @@
       "doneDatabases": "Databáze: {names}.",
       "doneSites": "Soubory webů: {names}.",
       "skipped": {
+        "leftovers": "Po webech, které v záloze nejsou, něco zůstalo.",
         "databases": "Některé databáze se neobnovily. Zkontrolujte, že MySQL běží.",
         "docroots": "Některé soubory webů se neobnovily.",
         "other": "Některé položky se neobnovily."
@@ -1798,8 +1799,8 @@
       "rootResetConfirmEmpty": "Toto resetuje všechny root účty na prázdné heslo. Pokračovat?",
       "rootResetConfirm": "Toto zastaví MySQL, resetuje všechny root účty a znovu ho spustí. Pokračovat?",
       "rootResetBtn": "Reset",
-      "rootResetSuccess": "MySQL root heslo resetováno",
       "rootResetStatus": "Root heslo úspěšně resetováno",
+      "passwordNotVerified": "Heslo se změnilo, ale WDC se s ním k MySQL nepřihlásil. Zkontrolujte, že MySQL běží, a případně heslo obnovte znovu.",
       "rootResetFailed": "Reset selhal: {err}",
       "createFailed": "Vytvoření selhalo: {err}",
       "loadTablesFailed": "Načtení tabulek selhalo: {err}",
@@ -3139,7 +3140,7 @@
       "mampConfirm": "Nalezené weby z MAMP PRO ({count}): {sites}. Importovat je?"
     },
     "ports": {
-      "description": "Porty, na kterých služby naslouchají. Tlačítko Uložit nastavení se objeví dole, jakmile port změníte. Dotčené služby se pak samy znovu načtou.",
+      "description": "Porty, na kterých služby naslouchají. Tlačítko Uložit nastavení se objeví dole, jakmile port změníte. Běžící služby se pak samy restartují na novém portu.",
       "httpPort": "Port HTTP",
       "httpsPort": "Port HTTPS",
       "mysqlPort": "Port MySQL",

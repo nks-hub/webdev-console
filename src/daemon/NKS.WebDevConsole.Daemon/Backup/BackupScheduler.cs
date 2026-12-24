@@ -10,7 +10,7 @@ namespace NKS.WebDevConsole.Daemon.Backup;
 /// When the setting is 0 or negative, the scheduler is dormant. When it's
 /// &gt; 0 (default 24), a check every 10 minutes calls
 /// <see cref="BackupManager"/> to produce a timestamped
-/// <c>wdc-scheduled-*.zip</c> once N hours have passed since the newest backup.
+/// <c>wdc-scheduled-*.zip</c> once N hours have passed since the last scheduled one.
 ///
 /// Re-reads the setting on every tick so the user can change the interval
 /// from the Settings page without restarting the daemon. The scheduler
@@ -27,6 +27,7 @@ public sealed class BackupScheduler : IDisposable
     private readonly ILogger<BackupScheduler> _logger;
     private Timer? _timer;
     private int _running;
+    private DateTime _nextFailureNotice = DateTime.MinValue;
 
     /// <summary>
     /// Default schedule: 24 hours (changed from 0/off so new installs get
@@ -76,16 +77,12 @@ public sealed class BackupScheduler : IDisposable
             if (scheduleHours <= 0)
                 return; // disabled: 0 means off, and a negative value must not mean "every tick"
 
-            // Check if enough time has passed since the last backup
-            // A damaged file is no backup: it must not postpone the next one.
-            var backups = _backupManager.ListBackups().Where(b => b.Readable).ToList();
-            if (backups.Count > 0)
-            {
-                var newest = backups[0]; // already sorted newest-first
-                var age = DateTime.UtcNow - newest.Created;
-                if (age.TotalHours < scheduleHours)
-                    return; // not due yet
-            }
+            // Manual and pre-restore backups may hold less than the schedule asks for, so they do not
+            // postpone it, and neither does a damaged file.
+            var lastScheduled = _backupManager.ListBackups()
+                .FirstOrDefault(b => b.Readable && BackupManager.IsScheduledBackup(b.Path));
+            if (lastScheduled is not null && (DateTime.UtcNow - lastScheduled.Created).TotalHours < scheduleHours)
+                return; // not due yet
 
             var flags = ReadContentFlags();
             _logger.LogInformation("Scheduled backup triggered (every {Hours}h, flags={Flags})", scheduleHours, flags);
@@ -97,9 +94,15 @@ public sealed class BackupScheduler : IDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("Scheduled backup failed: {Error}", ex.Message);
-                Publish("backup:failed", new { trigger = "scheduled", error = ex.Message });
+                // The backup is tried again on every tick; the user is told once per interval.
+                if (DateTime.UtcNow >= _nextFailureNotice)
+                {
+                    _nextFailureNotice = DateTime.UtcNow.AddHours(scheduleHours);
+                    Publish("backup:failed", new { trigger = "scheduled", error = ex.Message });
+                }
                 return;
             }
+            _nextFailureNotice = DateTime.MinValue;
             _logger.LogInformation("Scheduled backup created: {Path} ({Files} files, {Size} bytes, flags={Flags})",
                 result.Path, result.FileCount, result.SizeBytes, result.Flags);
             Publish("backup:completed", new

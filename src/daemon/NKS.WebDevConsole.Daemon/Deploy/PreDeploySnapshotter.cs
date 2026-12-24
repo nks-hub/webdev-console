@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Services;
+using NKS.WebDevConsole.Daemon.Data;
 
 namespace NKS.WebDevConsole.Daemon.Deploy;
 
@@ -67,10 +68,12 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
             {
                 await DumpServerAsync(database.Server!, deployId, outPath, ct);
             }
+            // The restore looks the database up again, and a first deploy changes the answer.
+            await File.WriteAllTextAsync(SnapshotFiles.SourceFile(outPath), database.Identity, ct);
         }
         catch
         {
-            try { File.Delete(outPath); } catch (IOException) { /* the unfinished file is not recorded anywhere */ }
+            try { SnapshotFiles.Delete(outPath); } catch (IOException) { /* the unfinished file is not recorded anywhere */ }
             throw;
         }
         return new PreDeploySnapshotResult(outPath, new FileInfo(outPath).Length, sw.Elapsed);
@@ -140,7 +143,7 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
     /// <summary>
     /// Run mysqldump against the resolved connection, gzipping the stream
     /// as it arrives. Password (if any) is passed via a temp
-    /// <c>--defaults-extra-file</c> so it never appears in the process
+    /// <c>--defaults-file</c> so it never appears in the process
     /// argv (avoids leaking via <c>ps</c> and the daemon's own subprocess
     /// logs). The temp file is deleted in finally regardless of outcome.
     /// </summary>
@@ -153,15 +156,7 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
         string? defaultsFile = null;
         try
         {
-            // mysqldump uses [client] section credentials when --defaults-extra-file
-            // is supplied. Username goes here too so the final argv is just
-            // the dump options + the database name.
-            var defaultsContent =
-                "[client]\n" +
-                $"user={conn.User}\n" +
-                (string.IsNullOrEmpty(conn.Password) ? "" : $"password={conn.Password}\n") +
-                $"host={conn.Host}\n" +
-                $"port={conn.Port}\n";
+            var defaultsContent = MySqlOptionFile.Client(conn.User, conn.Password, conn.Host, conn.Port);
             defaultsFile = Path.Combine(Path.GetTempPath(),
                 $"wdc-mysqldump-{Guid.NewGuid():N}.cnf");
             await NKS.WebDevConsole.Daemon.Config.SecretFile.WriteAllTextAsync(defaultsFile, defaultsContent, ct);
@@ -183,7 +178,7 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
             var result = await Cli.Wrap(mysqldump)
                 .WithArguments(new[]
                 {
-                    $"--defaults-extra-file={defaultsFile}",
+                    $"--defaults-file={defaultsFile}",
                     "--single-transaction",
                     "--quick",
                     "--hex-blob",

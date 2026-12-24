@@ -15,6 +15,7 @@ using NKS.WebDevConsole.Daemon.Backup;
 using NKS.WebDevConsole.Daemon.Config;
 using NKS.WebDevConsole.Daemon.Data;
 using NKS.WebDevConsole.Daemon.Services;
+using NKS.WebDevConsole.Daemon.Sites;
 
 namespace NKS.WebDevConsole.Daemon.Tests;
 
@@ -35,6 +36,8 @@ public class BackupRestoreEndpointTests : IAsyncLifetime
     private string DbPath => Path.Combine(_tempRoot, "state-test.db");
 
     private readonly FakeMysql _mysql = new(["shop"]);
+    private readonly BackupHttpd _apache = new();
+    private SiteManager _sites = null!;
     private Mock<IDeployIntentValidator> _validator = null!;
     private BackupManager _bm = null!;
     private WebApplication _app = null!;
@@ -89,6 +92,11 @@ public class BackupRestoreEndpointTests : IAsyncLifetime
         builder.Services.AddSingleton(_validator.Object);
         builder.Services.AddSingleton(_bm);
         builder.Services.AddSingleton(new SseService());
+        _sites = new SiteManager(NullLogger<SiteManager>.Instance, new TemplateEngine(), new AtomicWriter(),
+            Path.Combine(WdcDir, "sites"), Path.Combine(WdcDir, "generated"));
+        builder.Services.AddSingleton(_sites);
+        builder.Services.AddSingleton<IServiceModule>(_apache);
+        builder.Services.AddSingleton<SiteOrchestrator>();
         _app = builder.Build();
         _app.UseDaemonAuth(GuiToken, McpToken);
         _app.MapBackupEndpoints(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
@@ -208,5 +216,49 @@ public class BackupRestoreEndpointTests : IAsyncLifetime
 
         // Past the guard: the archive lookup answers, not the MCP check.
         Assert.Equal(HttpStatusCode.NotFound, status);
+    }
+
+    [Fact]
+    public async Task Sites_the_backup_does_not_have_leave_the_web_server_and_the_list()
+    {
+        await _sites.CreateAsync(new SiteConfig { Domain = "kept.loc", DocumentRoot = SiteRoot, SslEnabled = false });
+        _archive = File.ReadAllBytes(_bm.CreateBackup("with-kept.zip").Path);
+        await _sites.CreateAsync(new SiteConfig { Domain = "later.loc", DocumentRoot = SiteRoot, SslEnabled = false });
+
+        var (status, body) = await PostAsync("/api/restore", GuiToken, Upload());
+
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(["later.loc"], body.GetProperty("removedSites").EnumerateArray().Select(d => d.GetString()));
+        Assert.Equal(["later.loc"], _apache.Removed);
+        Assert.Equal(1, _apache.Reloads);
+        Assert.Equal(["kept.loc"], _sites.Sites.Keys);
+        Assert.True(body.GetProperty("restartRequired").GetBoolean());
+    }
+
+    private sealed class BackupHttpd : IServiceModule
+    {
+        public List<string> Removed { get; } = [];
+        public int Reloads { get; private set; }
+
+        public string ServiceId => "apache";
+        public string DisplayName => "Apache";
+        public ServiceType Type => ServiceType.WebServer;
+        public Task RemoveVhostAsync(string domain, CancellationToken ct)
+        {
+            Removed.Add(domain);
+            return Task.CompletedTask;
+        }
+        public Task ReloadAsync(CancellationToken ct)
+        {
+            Reloads++;
+            return Task.CompletedTask;
+        }
+        public Task<ServiceStatus> GetStatusAsync(CancellationToken ct) =>
+            Task.FromResult(new ServiceStatus(ServiceId, DisplayName, ServiceState.Running, null, 0, 0, TimeSpan.Zero));
+        public Task<ValidationResult> ValidateConfigAsync(CancellationToken ct) => Task.FromResult(new ValidationResult(true));
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<IReadOnlyList<string>> GetLogsAsync(int lines, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
     }
 }

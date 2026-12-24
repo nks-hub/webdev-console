@@ -654,6 +654,23 @@ public sealed class DeploySnapshotEndpointTests : DeployEndpointTestBase
     }
 
     [Fact]
+    public async Task SnapshotOfTheFirstDeploy_GoesBackToTheSitesOwnDatabase()
+    {
+        var own = Path.Combine(Source, "data", "app.sqlite");
+        SaveSettings([Host("production", ("sharedDirs", new[] { "data" }))], snapshot: true);
+        Sql(own, "CREATE TABLE orders (id INTEGER); INSERT INTO orders VALUES (1), (2);");
+        var first = await DeployVersion("one");
+        Sql(own, "DELETE FROM orders;");
+        Sql(Live("production", "data/app.sqlite"), "INSERT INTO orders VALUES (3);");
+
+        var (status, body) = await Post($"{Api}/snapshots/{first.Id}/restore", new { confirm = true });
+
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(2, Count(own));
+        Assert.Equal(3, Count(Live("production", "data/app.sqlite")));
+    }
+
+    [Fact]
     public async Task SnapshotBeforeDeploy_ThatFails_StopsTheDeploy()
     {
         SaveSettings([Host("production")], snapshot: true);

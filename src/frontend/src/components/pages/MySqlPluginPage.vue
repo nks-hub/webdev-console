@@ -526,6 +526,17 @@ async function httpError(r: Response): Promise<Error> {
 }
 
 
+/** The daemon signs in with the new password afterwards; a password it cannot use locks WDC out. */
+async function passwordStatus(res: Response, done: string): Promise<{ kind: 'ok' | 'err'; message: string }> {
+  const { verified }: { verified?: boolean } = await res.json().catch(() => ({}))
+  if (verified === false) {
+    ElMessage.warning(t('mysqlPlugin.toast.passwordNotVerified'))
+    return { kind: 'err', message: t('mysqlPlugin.toast.passwordNotVerified') }
+  }
+  ElMessage.success(done)
+  return { kind: 'ok', message: done }
+}
+
 async function changePassword() {
   if (changePwd.passwordless) {
     changePwd.newPwd = ''
@@ -558,8 +569,7 @@ async function changePassword() {
     if (!r.ok) {
       throw await httpError(r)
     }
-    changePwdStatus.value = { kind: 'ok', message: t('mysqlPlugin.passwordChanged') }
-    ElMessage.success(t('mysqlPlugin.passwordChanged'))
+    changePwdStatus.value = await passwordStatus(r, t('mysqlPlugin.passwordChanged'))
     changePwd.current = ''
     changePwd.newPwd = ''
     changePwd.confirm = ''
@@ -598,8 +608,7 @@ async function resetPassword() {
       const err: { error?: string } = await r.json().catch(() => ({}))
       throw new Error(err.error || `HTTP ${r.status}`)
     }
-    resetPwdStatus.value = { kind: 'ok', message: t('mysqlPlugin.toast.rootResetStatus') }
-    ElMessage.success(t('mysqlPlugin.toast.rootResetSuccess'))
+    resetPwdStatus.value = await passwordStatus(r, t('mysqlPlugin.toast.rootResetStatus'))
     resetPwd.newPwd = ''
     resetPwd.passwordless = false
   } catch (e) {

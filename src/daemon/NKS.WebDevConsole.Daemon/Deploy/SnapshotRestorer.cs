@@ -6,6 +6,7 @@ using CliWrap.Buffered;
 using Microsoft.Extensions.Logging;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Services;
+using NKS.WebDevConsole.Daemon.Data;
 
 namespace NKS.WebDevConsole.Daemon.Deploy;
 
@@ -67,7 +68,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                 $"Snapshot belongs to domain {run.Domain}, not {domain} — refusing cross-site restore.");
         }
 
-        var database = SnapshotDatabase.Locate(_sites, domain, run.Host);
+        var database = FindTarget(domain, run.Host, archive);
 
         // Peek the gz header to decide which restore mode to use.
         var mode = await DetectArchiveModeAsync(archive, ct);
@@ -127,6 +128,23 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
     }
 
     /// <summary>
+    /// The database the snapshot was taken from. A snapshot made before a first deploy comes from the
+    /// site's own database, although the deployed copy with another one is what is looked up now.
+    /// </summary>
+    private SnapshotDatabase? FindTarget(string domain, string? host, string archive)
+    {
+        var candidates = SnapshotDatabase.LocateAll(_sites, domain, host).ToList();
+        var sourceFile = SnapshotFiles.SourceFile(archive);
+        // Snapshots of older versions do not say where they come from.
+        if (!File.Exists(sourceFile)) return candidates.FirstOrDefault();
+
+        var source = File.ReadAllText(sourceFile).Trim();
+        return candidates.FirstOrDefault(c => string.Equals(c.Identity, source, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException(
+                $"The snapshot was taken from {source}, which {domain} no longer uses. Nothing was restored.");
+    }
+
+    /// <summary>
     /// Sniff archive content to decide route. SQLite files start with the
     /// 16-byte string "SQLite format 3\0"; SCAFFOLD stubs start with the
     /// "-- NKS WDC pre-deploy snapshot SCAFFOLD" comment; everything else
@@ -179,12 +197,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
         string? defaultsFile = null;
         try
         {
-            var defaultsContent =
-                "[client]\n" +
-                $"user={conn.User}\n" +
-                (string.IsNullOrEmpty(conn.Password) ? "" : $"password={conn.Password}\n") +
-                $"host={conn.Host}\n" +
-                $"port={conn.Port}\n";
+            var defaultsContent = MySqlOptionFile.Client(conn.User, conn.Password, conn.Host, conn.Port);
             defaultsFile = Path.Combine(Path.GetTempPath(),
                 $"wdc-mysqlrestore-{Guid.NewGuid():N}.cnf");
             await NKS.WebDevConsole.Daemon.Config.SecretFile.WriteAllTextAsync(defaultsFile, defaultsContent, ct);
@@ -201,7 +214,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
             var result = await Cli.Wrap(mysqlClient)
                 .WithArguments(new[]
                 {
-                    $"--defaults-extra-file={defaultsFile}",
+                    $"--defaults-file={defaultsFile}",
                     conn.Database,
                 })
                 .WithStandardInputPipe(PipeSource.FromStream(gz))

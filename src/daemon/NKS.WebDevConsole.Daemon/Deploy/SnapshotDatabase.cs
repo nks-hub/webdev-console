@@ -12,25 +12,34 @@ internal sealed record SnapshotDatabase(EnvFileDatabaseResolver.DatabaseConnecti
     private static readonly string[] SqliteFolders = ["", "app", "var", "data", "db", "database"];
     private static readonly string[] SqlitePatterns = ["*.sqlite", "*.sqlite3", "*.db"];
 
+    /// <summary>Which database this is, without credentials; stored next to a snapshot.</summary>
+    public string Identity => SqlitePath is { } file
+        ? $"sqlite:{Path.GetFullPath(file)}"
+        : $"{(Server!.Type is "pgsql" ? "pgsql" : "mysql")}://{Server.Host}:{Server.Port}/{Server.Database}";
+
+    public static SnapshotDatabase? Locate(ISiteRegistry sites, string domain, string? host) =>
+        LocateAll(sites, domain, host).FirstOrDefault();
+
     /// <summary>
-    /// The deployed copy on the host is checked first, because its .env is the one the
+    /// The deployed copy on the host comes first, because its .env is the one the
     /// migrations of a deploy run against; the site's own folder is the fallback.
     /// </summary>
     /// <exception cref="InvalidOperationException">Neither the site nor the host has a folder to look in.</exception>
-    public static SnapshotDatabase? Locate(ISiteRegistry sites, string domain, string? host)
+    public static IEnumerable<SnapshotDatabase> LocateAll(ISiteRegistry sites, string domain, string? host)
     {
         var target = DeploySiteSettings.Load(domain).FindHost(host)?.LocalTargetPath;
         if (!string.IsNullOrWhiteSpace(target))
         {
             var current = new ReleaseTree(target).Current;
-            if (Directory.Exists(current) && LocateIn(current, null) is { } deployed) return deployed;
+            if (Directory.Exists(current) && LocateIn(current, null) is { } deployed) yield return deployed;
         }
 
         var site = sites.GetSite(domain);
         if (site is null || string.IsNullOrWhiteSpace(site.DocumentRoot))
             throw new InvalidOperationException(
                 $"Site '{domain}' not found — cannot tell which database belongs to it.");
-        return LocateIn(Directory.GetParent(site.DocumentRoot)?.FullName ?? site.DocumentRoot, site.DocumentRoot);
+        if (LocateIn(Directory.GetParent(site.DocumentRoot)?.FullName ?? site.DocumentRoot, site.DocumentRoot) is { } own)
+            yield return own;
     }
 
     internal static SnapshotDatabase? LocateIn(string projectRoot, string? documentRoot)
@@ -84,6 +93,15 @@ internal static class SnapshotFiles
     public static bool Exists(DeployRunRow row) =>
         !string.IsNullOrEmpty(row.PreDeployBackupPath) && File.Exists(Resolve(row.PreDeployBackupPath));
 
+    /// <summary>The file next to a snapshot that names the database it was taken from.</summary>
+    public static string SourceFile(string snapshot) => snapshot + ".source";
+
+    public static void Delete(string snapshot)
+    {
+        File.Delete(snapshot);
+        File.Delete(SourceFile(snapshot));
+    }
+
     /// <summary>Deletes snapshot files of a site older than the retention. Returns how many went.</summary>
     public static int Purge(IEnumerable<DeployRunRow> rows, int retentionDays, DateTimeOffset now)
     {
@@ -95,7 +113,7 @@ internal static class SnapshotFiles
             if (!Config.PathContainment.IsUnder(WdcPaths.BackupsRoot, file)) continue;
             try
             {
-                File.Delete(file);
+                Delete(file);
                 purged++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use: next run */ }

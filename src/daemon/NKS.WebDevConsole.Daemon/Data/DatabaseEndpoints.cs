@@ -3,6 +3,7 @@ using CliWrap.Buffered;
 using Dapper;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Daemon.Binaries;
+using NKS.WebDevConsole.Daemon.Config;
 using NKS.WebDevConsole.Daemon.Mcp;
 using NKS.WebDevConsole.Daemon.Plugin;
 using NKS.WebDevConsole.Daemon.Services;
@@ -349,6 +350,8 @@ internal static class DatabaseEndpoints
         {
             return new List<string>
             {
+                // A password in ~/.my.cnf would win over MYSQL_PWD.
+                "--no-defaults",
                 "-h", "127.0.0.1",
                 "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-u", user,
@@ -638,7 +641,9 @@ internal static class DatabaseEndpoints
         app.MapPost("/api/databases/root-password", async (HttpContext ctx) =>
         {
             var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, string>>();
-            var password = body?.GetValueOrDefault("password") ?? "";
+            // An empty value stores "no password"; a missing one is a mistake, not a request to forget it.
+            if (body is null || !body.TryGetValue("password", out var password) || password is null)
+                return Results.BadRequest(new { error = "password is required; send an empty string for a root account without one" });
             try
             {
                 PersistMysqlRootPassword(password);
@@ -671,7 +676,7 @@ internal static class DatabaseEndpoints
             var currentPwd = MySqlPasswordHelper.GetPayloadValue(body, "currentPwd", "currentPassword");
             var newPwd = MySqlPasswordHelper.GetPayloadValue(body, "newPwd", "newPassword");
 
-            var validationError = MySqlPasswordHelper.ValidateRequested(body, newPwd);
+            var validationError = MySqlPasswordHelper.ValidateRequestedForRoot(body, newPwd);
             if (validationError is not null)
                 return Results.BadRequest(new { success = false, error = validationError });
 
@@ -693,7 +698,7 @@ internal static class DatabaseEndpoints
             {
                 var changeArgs = new List<string>
                 {
-                    "-h", "127.0.0.1",
+                    "--no-defaults", "-h", "127.0.0.1",
                     "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "-u", "root",
                 };
@@ -727,7 +732,7 @@ internal static class DatabaseEndpoints
                 log.LogInformation("change-password: verifying new password via SELECT 1");
                 var verifyArgs = new List<string>
                 {
-                    "-h", "127.0.0.1",
+                    "--no-defaults", "-h", "127.0.0.1",
                     "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "-u", "root",
                     "-N", "-e", "SELECT 1"
@@ -768,7 +773,7 @@ internal static class DatabaseEndpoints
             var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, string>>(caseInsensitiveJson);
             var newPwd = MySqlPasswordHelper.GetPayloadValue(body, "newPwd", "newPassword");
 
-            var validationError = MySqlPasswordHelper.ValidateRequested(body, newPwd);
+            var validationError = MySqlPasswordHelper.ValidateRequestedForRoot(body, newPwd);
             if (validationError is not null)
                 return Results.BadRequest(new { success = false, error = validationError });
 
@@ -842,7 +847,7 @@ internal static class DatabaseEndpoints
                 steps.Add("Verifying init-file password");
                 var initVerifyArgs = new List<string>
                 {
-                    "-h", "127.0.0.1",
+                    "--no-defaults", "-h", "127.0.0.1",
                     "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "-u", "root",
                     "-N", "-e", "SELECT 1"
@@ -862,7 +867,7 @@ internal static class DatabaseEndpoints
                     try
                     {
                         await CliWrap.Cli.Wrap(mysqladmin)
-                            .WithArguments(new[] { "-h", "127.0.0.1", "-P", port.ToString(), "-u", "root", "shutdown" })
+                            .WithArguments(new[] { "--no-defaults", "-h", "127.0.0.1", "-P", port.ToString(), "-u", "root", "shutdown" })
                             .WithEnvironmentVariables(MysqlEnvVarsForPassword(newPwd))
                             .WithValidation(CliWrap.CommandResultValidation.None)
                             .ExecuteAsync();
@@ -902,7 +907,7 @@ internal static class DatabaseEndpoints
                 log.LogInformation("reset-password: verifying new password on port {Port}", port);
                 var verifyArgs = new List<string>
                 {
-                    "-h", "127.0.0.1",
+                    "--no-defaults", "-h", "127.0.0.1",
                     "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "-u", "root",
                     "-N", "-e", "SELECT 1"
@@ -1049,18 +1054,17 @@ internal static class DatabaseEndpoints
                 if (grantPreset is not null)
                     sql += MySqlUserHelper.BuildGrantDatabaseSql(userName, host, database, grantPreset);
 
-                var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
-                args.Add("-e");
-                args.Add(sql);
+                // Through stdin, so the password does not show up in the process list.
                 var result = await CliWrap.Cli.Wrap(mysqlCli)
-                    .WithArguments(args)
+                    .WithArguments(MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve()))
+                    .WithStandardInputPipe(CliWrap.PipeSource.FromString(sql, new System.Text.UTF8Encoding(false)))
                     .WithEnvironmentVariables(MysqlEnvVars())
                     .WithValidation(CliWrap.CommandResultValidation.None)
                     .ExecuteBufferedAsync();
 
                 return result.ExitCode == 0
                     ? Results.Created("/api/plugins/mysql/users", new { success = true, userName, host })
-                    : Results.BadRequest(new { success = false, error = result.StandardError.Trim() });
+                    : Results.BadRequest(new { success = false, error = MySqlUserHelper.ExplainCreateUserError(result.StandardError, userName, host) });
             }
             catch (Exception ex)
             {
@@ -1096,11 +1100,10 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
-            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
-            args.Add("-e");
-            args.Add(MySqlUserHelper.BuildAlterPasswordSql(userName, host, password));
             var result = await CliWrap.Cli.Wrap(mysqlCli)
-                .WithArguments(args)
+                .WithArguments(MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve()))
+                .WithStandardInputPipe(CliWrap.PipeSource.FromString(
+                    MySqlUserHelper.BuildAlterPasswordSql(userName, host, password), new System.Text.UTF8Encoding(false)))
                 .WithEnvironmentVariables(MysqlEnvVars())
                 .WithValidation(CliWrap.CommandResultValidation.None)
                 .ExecuteBufferedAsync();
@@ -1213,25 +1216,25 @@ internal static class DatabaseEndpoints
         app.MapPost("/api/databases/use-alt-port", async (
             HttpContext ctx,
             SettingsStore settings,
-            PluginLoader loader,
-            CancellationToken ct) =>
+            IServiceProvider sp,
+            ServiceRunTracker tracker) =>
         {
             var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, int>>();
             var newPort = body?.GetValueOrDefault("port") ?? 0;
             if (newPort < 1024 || newPort > 65535)
                 return Results.BadRequest(new { error = "port out of range" });
 
-            settings.Set("ports", "mysql", newPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var mysql = sp.GetServices<IServiceModule>()
+                .FirstOrDefault(m => m.ServiceId.Equals("mysql", StringComparison.OrdinalIgnoreCase));
+            if (mysql is null) return Results.NotFound(new { error = "The MySQL plugin is not loaded" });
 
-            // Kick the MySQL / MariaDB plugin to restart on the new port. Lookup is
-            // lenient — some installs only carry one of the two.
-            var mysql = loader.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.mysql" || p.Instance.Id == "nks.wdc.mariadb");
-            if (mysql?.Instance is IServiceModule svc)
-            {
-                try { await svc.StopAsync(ct); } catch { /* already stopped is fine */ }
-                try { await svc.StartAsync(ct); } catch { /* surface via next /api/databases probe */ }
-            }
-            return Results.Ok(new { port = newPort, restarted = mysql is not null });
+            var port = newPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            settings.Set("ports", "mysql", port);
+            var (restarted, problem) = await ServicePortChange.ApplyAsync(
+                mysql, key => key == "ports.mysql" ? port : null, tracker, startStopped: true);
+            return restarted
+                ? Results.Ok(new { port = newPort, restarted })
+                : Results.Problem(title: "MySQL did not start on the new port", detail: problem, statusCode: 500);
         });
 
         // Create database

@@ -61,9 +61,18 @@ internal static class MySqlUserHelper
     {
         ValidateUserAndHostOrThrow(userName, host);
         return
-            $"CREATE USER IF NOT EXISTS {Account(userName, host)} IDENTIFIED BY {Literal(password)};\n" +
+            $"CREATE USER {Account(userName, host)} IDENTIFIED BY {Literal(password)};\n" +
             "FLUSH PRIVILEGES;\n";
     }
+
+    /// <summary>
+    /// The server's reason in words. For an account that exists it only says that CREATE USER failed;
+    /// IF NOT EXISTS would report success and leave the old password in place.
+    /// </summary>
+    public static string ExplainCreateUserError(string stderr, string userName, string host) =>
+        stderr.Contains("ERROR 1396", StringComparison.Ordinal)
+            ? $"The account {userName}@{host} already exists. Change its password or privileges instead."
+            : stderr.Trim();
 
     public static string BuildAlterPasswordSql(string userName, string host, string password)
     {

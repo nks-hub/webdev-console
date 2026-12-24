@@ -741,6 +741,9 @@ public sealed class BackupManager
                 try { Directory.Delete(pcStaging, recursive: true); } catch { }
             }
 
+            // Before state.db: the port of the running MySQL is a setting, and the restored one may differ.
+            if (restoreDatabases) RestoreDatabases(zip, ReadManifest(safetyBackup).Databases, items, skipped);
+
             // state.db
             if (File.Exists(srcDb))
             {
@@ -767,7 +770,6 @@ public sealed class BackupManager
             _history?.RecordOnce("backup", Path.GetFileName(archivePath), "INSERT",
                 manifest.Created ?? File.GetCreationTimeUtc(archivePath));
 
-            if (restoreDatabases) RestoreDatabases(zip, ReadManifest(safetyBackup).Databases, items, skipped);
             if (restoreSiteFiles) RestoreSiteFiles(zip, manifest.Docroots, PackedSiteFiles(safetyBackup), items, skipped);
 
             foreach (var skip in skipped)
@@ -776,6 +778,11 @@ public sealed class BackupManager
             // After the state.db swap above, so the row lands in the restored database.
             _history?.Record("backup", Path.GetFileName(archivePath), "RESTORE");
             return (promoted, safetyBackup, items, skipped);
+        }
+        catch (Exception ex)
+        {
+            // Part of the configuration may already be replaced; the caller has to learn where the old one is.
+            throw new InvalidOperationException($"{ex.Message} (the state before the restore is in {safetyBackup})", ex);
         }
         finally
         {

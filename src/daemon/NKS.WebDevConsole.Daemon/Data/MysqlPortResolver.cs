@@ -63,7 +63,7 @@ public sealed class MysqlPortResolver(SettingsStore settings, IServiceProvider s
         try
         {
             var result = await CliWrap.Cli.Wrap(mysqladmin)
-                .WithArguments(["-h", "127.0.0.1", "-P", port.ToString(), "-u", "root", "--connect-timeout=2", "ping"])
+                .WithArguments(["--no-defaults", "-h", "127.0.0.1", "-P", port.ToString(), "-u", "root", "--connect-timeout=2", "ping"])
                 .WithEnvironmentVariables(new Dictionary<string, string?> { ["MYSQL_PWD"] = password })
                 .WithValidation(CliWrap.CommandResultValidation.None)
                 .ExecuteBufferedAsync(timeout.Token)

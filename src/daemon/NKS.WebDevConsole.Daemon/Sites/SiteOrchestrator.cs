@@ -609,8 +609,9 @@ public sealed class SiteOrchestrator
     /// <summary>
     /// Takes a site deleted from the registry out of service: vhosts, Node.js process, per-site PHP
     /// files, public address and hosts rows. Returns the outcome so the caller can report what stayed behind.
+    /// For a batch the reload and the hosts file are left to the caller, as in <see cref="ApplyAsync"/>.
     /// </summary>
-    public async Task<SiteApplyResult> RemoveAsync(string domain, CancellationToken ct = default)
+    public async Task<SiteApplyResult> RemoveAsync(string domain, CancellationToken ct = default, bool reloadWebServer = true, bool updateHosts = true)
     {
         var gate = _applyLocks.GetOrAdd(domain, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
@@ -622,14 +623,15 @@ public sealed class SiteOrchestrator
 
             _logger.LogInformation("Orchestrating removal of site {Domain}...", domain);
             _lastApply.TryRemove(domain, out _);
-            foreach (var (step, detail) in await RemoveVhostsForDisabledSiteAsync(domain, reloadWebServer: true, ct))
+            foreach (var (step, detail) in await RemoveVhostsForDisabledSiteAsync(domain, reloadWebServer, ct))
                 result.Fail(step, detail);
             await StopNodeAsync("RemoveSiteAsync", domain, ct);
             _sp.GetService<SitePhpIniWriter>()?.Remove(domain);
             await SyncCloudflareStepAsync(domain, result, ct);
             try
             {
-                AddHostsStep(result, await UpdateHostsFileAsync([], ct));
+                if (updateHosts) AddHostsStep(result, await UpdateHostsFileAsync([], ct));
+                else result.Skip("hosts", "the hosts file is updated once after all sites are removed");
             }
             catch (Exception ex)
             {

@@ -151,141 +151,61 @@ internal static class SettingsEndpoints
                 catch { /* best-effort SSE — never block the save path */ }
             }
 
-            // Propagate port changes to live plugin config — without this, edits
-            // to ports.http / ports.https / ports.redis / ports.mailpit* sat in
-            // SQLite forever and never reached the service module. We look for
-            // any port key in the batch and nudge the matching service to reload
-            // its config (regenerate httpd.conf etc). Reflection is used because
-            // IServiceModule lives in Core but each plugin's module type is
-            // cross-ALC — we only need the ReloadAsync method to be callable.
-            // Only ports whose value actually changed count: a save that
-            // re-sends the current ports must not regenerate every vhost and
-            // reload Apache, MySQL, Redis and Mailpit.
+            // Move the affected services to the new ports; the setting alone reaches no running process.
+            // Only values that really changed count, so saving the whole form does not restart anything.
             var portKeys = changed.Where(k => k.StartsWith("ports.", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (portKeys.Length > 0)
             {
                 var sp = ctx.RequestServices;
-                var modules = sp.GetServices<IServiceModule>().ToArray();
-                foreach (var module in modules)
+                var logger = sp.GetRequiredService<ILogger<Program>>();
+                var tracker = sp.GetRequiredService<ServiceRunTracker>();
+                foreach (var module in sp.GetServices<IServiceModule>())
                 {
-                    // A module reloads when one of its own keys changed
-                    // (ServicePortSettings: http/https → webservers,
-                    // phpFpmBase → php and apache, mailpitSmtp → mailpit and
-                    // php, database/cache keys 1:1).
-                    var moduleId = module.ServiceId.ToLowerInvariant();
-                    var relevant = ServicePortSettings.For(moduleId)
-                        .Any(m => portKeys.Contains(m.Key, StringComparer.OrdinalIgnoreCase));
-                    if (!relevant) continue;
-
-                    // Poke the module's private config object BEFORE reload so
-                    // the regenerated config file actually reflects the new port.
-                    // The plugin's SDK version doesn't expose a hydrated
-                    // IWdcSettings-aware constructor (would need a new SDK
-                    // release), so we reach into the `_config` field via
-                    // reflection and set HttpPort/HttpsPort directly when the
-                    // property names look right. Private-field access across the
-                    // plugin ALC is allowed because AssemblyLoadContext shares
-                    // the same CLR and reflection isn't blocked by default.
+                    if (!ServicePortSettings.For(module.ServiceId).Any(m => portKeys.Contains(m.Key, StringComparer.OrdinalIgnoreCase)))
+                        continue;
+                    // Each vhost names the port it listens on, so they are written again before the web server starts.
+                    var vhosts = module.ServiceId.ToLowerInvariant() is "apache" or "caddy" or "nginx"
+                        && portKeys.Any(ServicePortSettings.ChangesVhosts);
                     try
                     {
-                        var configField = module.GetType().GetField("_config",
-                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                        var config = configField?.GetValue(module);
-                        if (config is not null)
-                        {
-                            // Same key → property table as boot hydration; only changed keys.
-                            ServicePortSettings.Apply(config, moduleId, key =>
-                                portKeys.Contains(key, StringComparer.OrdinalIgnoreCase) ? settings[key] : null);
-                        }
+                        var outcome = await ServicePortChange.ApplyAsync(module,
+                            key => portKeys.Contains(key, StringComparer.OrdinalIgnoreCase) ? settings[key] : null,
+                            tracker,
+                            vhosts ? () => RegenerateVhostsAsync(module, sp.GetService<ISiteRegistry>(), logger) : null);
+                        if (outcome.Error is { } error)
+                            logger.LogWarning("{Service} did not take over the new port: {Error}", module.ServiceId, error);
                     }
                     catch (Exception ex)
                     {
-                        var logger = sp.GetRequiredService<ILogger<Program>>();
-                        logger.LogWarning(ex, "Port-change config hydration for {Service} failed (reflection)", module.ServiceId);
-                    }
-
-                    // Phase 6.20 — when the changed key is ports.http or ports.https
-                    // AND the module is a webserver (apache/caddy/nginx), per-site
-                    // vhost configs in {VhostsDirectory}/*.conf bake the port number
-                    // into `<VirtualHost *:PORT>` at write-time. A pure ReloadAsync
-                    // re-runs httpd.conf but leaves stale per-site files referencing
-                    // the OLD port, so Apache binds the new Listen but no vhost
-                    // matches → all requests fall to the default htdocs page.
-                    // ports.phpFpmBase is baked in the same way (the FastCGI address).
-                    //
-                    // Fix: for webserver modules with such a change, iterate
-                    // every registered site and call the module's GenerateVhostAsync
-                    // BEFORE reload. Reflection-based for the same cross-ALC reasons
-                    // as the config-hydration block above.
-                    var webServerModule = moduleId is "apache" or "caddy" or "nginx";
-                    if (webServerModule && portKeys.Any(ServicePortSettings.ChangesVhosts))
-                    {
-                        try
-                        {
-                            var generateVhost = module.GetType().GetMethod("GenerateVhostAsync");
-                            if (generateVhost is not null)
-                            {
-                                var siteRegistry = sp.GetService<NKS.WebDevConsole.Core.Interfaces.ISiteRegistry>();
-                                if (siteRegistry is not null)
-                                {
-                                    int regenerated = 0;
-                                    foreach (var (_, siteCfg) in siteRegistry.Sites)
-                                    {
-                                        if (!siteCfg.Enabled || InstalledPhp.MissingFor(siteCfg) is not null) continue;
-                                        try
-                                        {
-                                            // Signature is GenerateVhostAsync(SiteConfig site, CancellationToken ct = default).
-                                            // Pass the optional CT explicitly so reflection doesn't trip on default-arg metadata.
-                                            var task = generateVhost.Invoke(module,
-                                                new object[] { siteCfg, CancellationToken.None }) as Task;
-                                            if (task is not null) await task;
-                                            regenerated++;
-                                        }
-                                        catch (Exception perSiteEx)
-                                        {
-                                            // Per-site failure (template missing for one site, e.g.) must not abort
-                                            // the whole regenerate sweep. Other sites still get fresh vhosts.
-                                            var logger = sp.GetRequiredService<ILogger<Program>>();
-                                            logger.LogWarning(perSiteEx,
-                                                "Port-change vhost regen for {Domain} failed (continuing with rest)",
-                                                siteCfg.Domain);
-                                        }
-                                    }
-                                    var rlog = sp.GetRequiredService<ILogger<Program>>();
-                                    rlog.LogInformation(
-                                        "Port-change vhost bulk-regen completed: {Count} site(s) refreshed for {Service}",
-                                        regenerated, module.ServiceId);
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            var logger = sp.GetRequiredService<ILogger<Program>>();
-                            logger.LogWarning(ex,
-                                "Port-change bulk vhost regen for {Service} failed", module.ServiceId);
-                        }
-                    }
-
-                    var reload = module.GetType().GetMethod("ReloadAsync", new[] { typeof(CancellationToken) });
-                    if (reload is null) continue;
-                    try
-                    {
-                        // Reload may be a stop + start; a closed window must not leave the service stopped.
-                        var result = reload.Invoke(module, new object[] { CancellationToken.None });
-                        if (result is Task t) await t;
-                    }
-                    catch (Exception ex)
-                    {
-                        // A plugin's reload fault must not fail the PUT — the
-                        // settings row is already persisted, the next daemon
-                        // restart will pick it up regardless.
-                        var logger = sp.GetRequiredService<ILogger<Program>>();
-                        logger.LogWarning(ex, "Port-change reload for {Service} failed", module.ServiceId);
+                        // The settings are stored; the service takes them over on its next start.
+                        logger.LogWarning(ex, "Port change of {Service} failed", module.ServiceId);
                     }
                 }
             }
 
             return Results.Ok(settings);
         });
+    }
+
+    /// <summary>Writes the vhost of every enabled site again; one site that fails does not stop the others.</summary>
+    internal static async Task<int> RegenerateVhostsAsync(IServiceModule webServer, ISiteRegistry? registry, ILogger logger)
+    {
+        if (registry is null || webServer.GetType().GetMethod("GenerateVhostAsync") is not { } generate) return 0;
+        var written = 0;
+        foreach (var site in registry.Sites.Values)
+        {
+            if (!site.Enabled || InstalledPhp.MissingFor(site) is not null) continue;
+            try
+            {
+                if (generate.Invoke(webServer, [site, CancellationToken.None]) is Task task) await task;
+                written++;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "The vhost of {Domain} was not written for the new port", site.Domain);
+            }
+        }
+        logger.LogInformation("{Count} vhost(s) of {Service} written for the new port", written, webServer.ServiceId);
+        return written;
     }
 }

@@ -231,7 +231,7 @@
       "staleOff": "Automatic backups are off and the latest backup is over a week old. Turn the schedule on or run a backup manually.",
       "noneOff": "Automatic backups are off and there is no backup yet. Turn the schedule on or run a backup manually.",
       "openSchedule": "Open schedule",
-      "overdue": "The latest backup is older than the scheduled interval ({h} h). Run a backup manually.",
+      "overdue": "The last automatic backup is older than the scheduled interval ({h} h). Run a backup manually.",
       "inHours": "in {h} h {m} min",
       "inMinutes": "in {m} min",
       "justNow": "just now",
@@ -286,6 +286,7 @@
       "doneDatabases": "Databases: {names}.",
       "doneSites": "Site files: {names}.",
       "skipped": {
+        "leftovers": "Something was left behind of sites the backup does not have.",
         "databases": "Some databases were not restored. Check that MySQL is running.",
         "docroots": "Some site files were not restored.",
         "other": "Some items were not restored."
@@ -1798,8 +1799,8 @@
       "rootResetConfirmEmpty": "This will reset all root accounts to an empty password. Continue?",
       "rootResetConfirm": "This will stop MySQL, reset all root accounts, then restart. Continue?",
       "rootResetBtn": "Reset",
-      "rootResetSuccess": "MySQL root password reset",
       "rootResetStatus": "Root password reset successfully",
+      "passwordNotVerified": "The password was changed, but WDC could not sign in to MySQL with it. Check that MySQL is running, or reset the password again.",
       "rootResetFailed": "Reset failed: {err}",
       "createFailed": "Create failed: {err}",
       "loadTablesFailed": "Load tables failed: {err}",
@@ -3139,7 +3140,7 @@
       "mampConfirm": "MAMP PRO sites found ({count}): {sites}. Import them?"
     },
     "ports": {
-      "description": "The ports your services listen on. The Save settings button appears at the bottom once you change a port. The affected services then reload on their own.",
+      "description": "The ports your services listen on. The Save settings button appears at the bottom once you change a port. Running services then restart on the new port.",
       "httpPort": "HTTP Port",
       "httpsPort": "HTTPS Port",
       "mysqlPort": "MySQL Port",

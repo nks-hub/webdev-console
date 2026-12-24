@@ -179,6 +179,38 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
     }
 
     [MySqlLiveFact]
+    public async Task Creating_an_account_that_exists_is_an_error_and_keeps_its_password()
+    {
+        var account = new { userName = "app", host = "localhost", password = "first-password" };
+        var (status, body) = await Post("/api/plugins/mysql/users", account);
+        Assert.True(status == HttpStatusCode.Created, body.ToString());
+        var hash = await Sql("SELECT authentication_string FROM mysql.user WHERE User='app'");
+
+        (status, body) = await Post("/api/plugins/mysql/users", account with { password = "second-password" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Contains("already exists", body.GetProperty("error").GetString());
+        Assert.Equal(hash, await Sql("SELECT authentication_string FROM mysql.user WHERE User='app'"));
+    }
+
+    [MySqlLiveFact]
+    public async Task Client_option_file_signs_in_with_any_password()
+    {
+        const string password = "a#b\\n\"c d'e";
+        await Sql($"""
+            CREATE DATABASE site_db; CREATE TABLE site_db.t (v INT); INSERT INTO site_db.t VALUES (1);
+            CREATE USER 'app'@'%' IDENTIFIED BY '{password.Replace("\\", "\\\\").Replace("'", "''")}';
+            GRANT ALL ON *.* TO 'app'@'%';
+            """);
+        var file = Path.Combine(_temp, "client.cnf");
+        File.WriteAllText(file, MySqlOptionFile.Client("app", password, "127.0.0.1", _port));
+
+        var value = await Run(Path.Combine(_bin, "mysql"), $"--defaults-file={file}", "-N", "-e", "SELECT v FROM site_db.t");
+
+        Assert.Equal("1", value.Trim());
+    }
+
+    [MySqlLiveFact]
     public async Task Root_password_change_takes_effect()
     {
         // Left behind by an older WDC version; it must not stay without a password.

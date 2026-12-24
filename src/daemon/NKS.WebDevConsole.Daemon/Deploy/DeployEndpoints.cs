@@ -1030,6 +1030,9 @@ internal static class DeployEndpoints
                     detail = $"The snapshot file {file} no longer exists, so there is nothing to restore.",
                 }, statusCode: StatusCodes.Status410Gone);
 
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            var target = settings.FindHost(host)?.LocalTargetPath;
+            if (string.IsNullOrWhiteSpace(target)) target = null;
             string? swappedTo = null;
             string mode;
             try
@@ -1037,8 +1040,7 @@ internal static class DeployEndpoints
                 if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     mode = "files";
-                    if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
-                    if (settings.FindHost(host)?.LocalTargetPath is not { } target)
+                    if (target is null)
                         return Results.BadRequest(new { error = "no_local_target_configured", host });
                     var startedAt = DateTimeOffset.UtcNow;
                     var releaseId = $"{startedAt:yyyyMMdd_HHmmss}-restored-{snapshotId[..Math.Min(8, snapshotId.Length)]}";
@@ -1048,7 +1050,10 @@ internal static class DeployEndpoints
                 }
                 else if (file.EndsWith(".sql.gz", StringComparison.OrdinalIgnoreCase))
                 {
-                    mode = (await restorer.RestoreAsync(domain, snapshotId, ct)).Mode;
+                    // Not while a deploy runs its migrations on the same database. Once started, the
+                    // restore is finished even when the client disconnects: half a dump is no database.
+                    using var held = target is null ? null : await new ReleaseTree(target).LockAsync(TimeSpan.FromSeconds(10), ct);
+                    mode = (await restorer.RestoreAsync(domain, snapshotId, CancellationToken.None)).Mode;
                 }
                 else
                 {

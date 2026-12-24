@@ -104,8 +104,10 @@ export function registerBackupTools(server: McpServer, opts: RegisterOptions): v
         'Args:\n  path: Absolute path to a backup zip under the backup root.\n  confirm: Must be "YES".\n' +
         '  intentToken: Approved intent.\n\n' +
         'You MUST show the user the backup path + timestamp before passing confirm="YES".\n\n' +
-        'Returns: { restored (config files), safetyBackup, archive, items, skipped }; items and skipped ' +
-        'stay empty because only the configuration is restored.',
+        'Returns: { restored (config files), safetyBackup, archive, items, skipped, removedSites, warnings, ' +
+        'restartRequired }; items and skipped stay empty because only the configuration is restored. ' +
+        'removedSites are current sites the backup does not have; warnings say what was not cleaned up after ' +
+        'them. Tell the user to restart the WDC app: restored sites, ports and plugins are set up at its start.',
       inputSchema: {
         path: BackupPathSchema,
         confirm: ConfirmYesSchema,
@@ -161,8 +163,10 @@ export function registerBackupTools(server: McpServer, opts: RegisterOptions): v
         'Args:\n  id: File name of the backup (or its path from wdc_list_backups).\n  confirm: Must be "YES".\n' +
         '  intentToken: Approved intent.\n\n' +
         'You MUST show the user the backup name and date before passing confirm="YES".\n\n' +
-        'Returns: { restored (config files), safetyBackup, archive, items, skipped }; items and skipped ' +
-        'stay empty because only the configuration is restored.',
+        'Returns: { restored (config files), safetyBackup, archive, items, skipped, removedSites, warnings, ' +
+        'restartRequired }; items and skipped stay empty because only the configuration is restored. ' +
+        'removedSites are current sites the backup does not have; warnings say what was not cleaned up after ' +
+        'them. Tell the user to restart the WDC app: restored sites, ports and plugins are set up at its start.',
       inputSchema: {
         id: BackupPathSchema.describe('Backup file name like wdc-backup-2026-01-01-10-00-00.zip, or its path'),
         confirm: ConfirmYesSchema,

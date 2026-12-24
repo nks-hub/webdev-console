@@ -93,6 +93,7 @@ public sealed class MysqlBackupClient(BinaryManager binaries, MysqlPortResolver 
     {
         var args = new List<string>
         {
+            "--no-defaults", // a password in ~/.my.cnf would win over MYSQL_PWD
             "-h", "127.0.0.1",
             "-P", port.ToString(CultureInfo.InvariantCulture),
             "-u", "root",

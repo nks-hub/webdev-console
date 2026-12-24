@@ -2875,6 +2875,12 @@ restoreCommand.SetAction(async (parseResult, ct) =>
         var safety = result.GetProperty("safetyBackup").GetString() ?? "?";
         AnsiConsole.MarkupLine($"[green]✓[/] Restored [bold]{restored}[/] file(s)");
         AnsiConsole.MarkupLine($"[dim]Safety backup of previous state: {Markup.Escape(safety)}[/]");
+        if (result.TryGetProperty("warnings", out var warnings))
+        {
+            foreach (var warning in warnings.EnumerateArray())
+                AnsiConsole.MarkupLine($"[yellow]![/] {Markup.Escape(warning.GetString() ?? "")}");
+        }
+        AnsiConsole.MarkupLine("[yellow]Restart NKS WDC now:[/] it sets up the restored sites, ports and plugins when it starts.");
     }
     catch (HttpRequestException ex)
     {

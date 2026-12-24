@@ -31,6 +31,14 @@ internal static class MySqlPasswordHelper
     }
 
     /// <summary>
+    /// Same for root, whose password WDC hands to the MySQL tools in an environment variable. On
+    /// Windows they read it in the ANSI code page, so WDC could not sign in with letters outside ASCII.
+    /// </summary>
+    public static string? ValidateRequestedForRoot(IReadOnlyDictionary<string, string>? body, string password) =>
+        ValidateRequested(body, password)
+        ?? (password.All(char.IsAscii) ? null : "The root password may contain only letters without accents, digits and symbols (ASCII).");
+
+    /// <summary>
     /// Validates the password of a request body. No password at all needs <c>"passwordless": "true"</c>
     /// next to it, so a field left empty by mistake never opens the account.
     /// </summary>

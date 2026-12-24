@@ -716,10 +716,9 @@ foreach (var p in pluginLoader.Plugins)
 // awareness of SettingsStore — couldn't add that to their SDK without
 // shipping a new SDK release). We reach into each IServiceModule's
 // private `_config` via reflection, map known SettingsStore keys to
-// known config property names, and call ReloadAsync so each module
-// regenerates its config file with the persisted ports. Without this,
-// the user would edit `ports.http = 81` in Settings, the row persists,
-// but Apache stays on :80 until they manually restart that service.
+// known config property names, and have each module write its config
+// file for the persisted ports. Nothing is started here: what runs is
+// decided by the auto-start settings below.
 {
     var startupSettings = app.Services.GetRequiredService<SettingsStore>();
     var startupModules = app.Services.GetServices<NKS.WebDevConsole.Core.Interfaces.IServiceModule>().ToArray();
@@ -729,31 +728,18 @@ foreach (var p in pluginLoader.Plugins)
         try
         {
             var moduleId = module.ServiceId.ToLowerInvariant();
-            // Disabled plugins: don't hydrate. Port overrides only matter
-            // for services about to run; hitting ReloadAsync on a
-            // disabled mysql/nginx/… is what surfaced "nginx binary not
-            // found" and "mysqladmin Access denied" warnings at every
-            // boot, even though the user never enabled those plugins.
-            // Plugin-module IDs map 1:1 to `nks.wdc.{moduleId}` plugin
-            // IDs today, so the IsEnabled check uses that canonical form.
+            // Disabled plugins have no service to prepare. Module IDs map 1:1 to `nks.wdc.{moduleId}`.
             var pluginCanonicalId = $"nks.wdc.{moduleId}";
             if (!hydrationPluginState.IsEnabled(pluginCanonicalId)) continue;
-            var configField = module.GetType().GetField("_config",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            var config = configField?.GetValue(module);
-            if (config is null) continue;
+            if (ServicePortChange.ConfigOf(module) is not { } config) continue;
 
             // Same key → property table as the PUT /api/settings hook.
-            ServicePortSettings.Apply(config, moduleId, key =>
+            var applied = ServicePortSettings.Apply(config, moduleId, key =>
             {
                 var parts = key.Split('.', 2);
                 return startupSettings.GetString(parts[0], parts[1]);
             });
-
-            // Reload so the plugin rewrites its on-disk config with the
-            // hydrated values before any site orchestration kicks in.
-            var reload = module.GetType().GetMethod("ReloadAsync", new[] { typeof(CancellationToken) });
-            if (reload?.Invoke(module, new object[] { CancellationToken.None }) is Task rt) await rt;
+            if (applied.Count > 0) await ServicePortChange.RegenerateAsync(module);
         }
         catch (Exception ex)
         {
@@ -973,47 +959,12 @@ app.Lifetime.ApplicationStarted.Register(() =>
             var apache = modules.FirstOrDefault(m =>
                 string.Equals(m.ServiceId, "apache", StringComparison.OrdinalIgnoreCase));
             if (apache is null) return;
-            var generateVhost = apache.GetType().GetMethod("GenerateVhostAsync");
-            if (generateVhost is null) return;
-            var siteRegistry = sp.GetService<NKS.WebDevConsole.Core.Interfaces.ISiteRegistry>();
-            if (siteRegistry is null) return;
+            var regenerated = await SettingsEndpoints.RegenerateVhostsAsync(
+                apache, sp.GetService<NKS.WebDevConsole.Core.Interfaces.ISiteRegistry>(), healLogger);
 
-            int regenerated = 0;
-            foreach (var (_, siteCfg) in siteRegistry.Sites)
-            {
-                if (!siteCfg.Enabled || InstalledPhp.MissingFor(siteCfg) is not null) continue;
-                try
-                {
-                    var task = generateVhost.Invoke(apache,
-                        new object[] { siteCfg, CancellationToken.None }) as Task;
-                    if (task is not null) await task;
-                    regenerated++;
-                }
-                catch (Exception perSiteEx)
-                {
-                    healLogger.LogWarning(perSiteEx,
-                        "Stale-port heal: vhost regen for {Domain} failed (continuing with rest)",
-                        siteCfg.Domain);
-                }
-            }
-
-            // Trigger Apache reload so the freshly-written files are picked up.
-            // We don't fail if Apache isn't running yet — the on-start path
-            // will read the corrected files when it does come up.
-            try
-            {
-                var reload = apache.GetType().GetMethod("ReloadAsync", new[] { typeof(CancellationToken) });
-                if (reload is not null)
-                {
-                    var rtask = reload.Invoke(apache, new object[] { CancellationToken.None }) as Task;
-                    if (rtask is not null) await rtask;
-                }
-            }
-            catch (Exception reloadEx)
-            {
-                healLogger.LogWarning(reloadEx,
-                    "Stale-port heal: Apache reload after regen failed (vhost files are still corrected)");
-            }
+            // A stopped Apache reads the corrected files when it starts.
+            if (!await sp.GetRequiredService<SiteOrchestrator>().ReloadWebServerAsync())
+                healLogger.LogWarning("Stale-port heal: Apache reload after regen failed (vhost files are still corrected)");
 
             healLogger.LogInformation(
                 "Vhost stale-port heal complete: {Count} site(s) regenerated", regenerated);

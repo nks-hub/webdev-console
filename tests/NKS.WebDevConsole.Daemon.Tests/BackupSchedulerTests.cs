@@ -168,6 +168,40 @@ public sealed class BackupSchedulerTests : IDisposable
         Assert.Single(_manager.ListBackups(), b => b.Readable);
     }
 
+    [Fact]
+    public void RunTick_ManualAndPreRestoreBackups_DoNotPostponeTheSchedule()
+    {
+        Touch("wdc-backup-20260102-000000.zip");
+        Touch("auto-pre-restore-20260102-000000.zip");
+
+        NewScheduler().RunTick();
+        Assert.Single(BackupFileNames(), n => BackupManager.IsScheduledBackup(n!));
+
+        // The one just made does.
+        NewScheduler().RunTick();
+        Assert.Equal(3, BackupFileNames().Length);
+    }
+
+    [Fact]
+    public async Task RunTick_FailingBackup_IsAnnouncedOncePerInterval()
+    {
+        // A file where the backup folder belongs makes every backup fail.
+        Directory.Delete(_backupDir, recursive: true);
+        File.WriteAllText(_backupDir, "");
+        var sse = new SseService();
+        var scheduler = new BackupScheduler(_manager, _settings, sse, NullLogger<BackupScheduler>.Instance);
+        var client = new Microsoft.AspNetCore.Http.DefaultHttpContext().Response;
+        using var sent = new MemoryStream();
+        client.Body = sent;
+        sse.AddClient(client);
+
+        for (var i = 0; i < 3; i++) scheduler.RunTick();
+        await Task.Delay(300);
+
+        var events = System.Text.Encoding.UTF8.GetString(sent.ToArray());
+        Assert.Equal(2, events.Split("event: backup:failed").Length);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]

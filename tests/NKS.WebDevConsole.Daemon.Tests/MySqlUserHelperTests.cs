@@ -44,8 +44,17 @@ public sealed class MySqlUserHelperTests
     {
         var sql = MySqlUserHelper.BuildCreateUserSql("app", "localhost", "secret123");
 
-        Assert.Contains("CREATE USER IF NOT EXISTS 'app'@'localhost' IDENTIFIED BY 'secret123';", sql);
+        Assert.Contains("CREATE USER 'app'@'localhost' IDENTIFIED BY 'secret123';", sql);
         Assert.Contains("FLUSH PRIVILEGES;", sql);
+    }
+
+    [Theory]
+    [InlineData("secret123", true)]
+    [InlineData("heslo-žluť", false)]
+    public void Root_password_must_be_one_the_mysql_tools_can_send(string password, bool allowed)
+    {
+        var error = MySqlPasswordHelper.ValidateRequestedForRoot(new Dictionary<string, string>(), password);
+        Assert.Equal(allowed, error is null);
     }
 
     [Fact]

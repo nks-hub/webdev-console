@@ -255,6 +255,26 @@ public sealed class SnapshotRestorerTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreAsync_RefusesADatabaseTheSnapshotWasNotTakenFrom()
+    {
+        var deployId = Guid.NewGuid().ToString("N");
+        var archive = TempArchive();
+        WriteGzippedSqlite(archive);
+        File.WriteAllText(RegisterTemp(archive + ".source"), "mysql://127.0.0.1:3306/shop");
+        var docRoot = MakeTempDir("dr");
+        var live = Path.Combine(docRoot, "app.sqlite");
+        File.WriteAllText(live, "ORIGINAL-LIVE-CONTENT");
+        var sites = RegistryWith("a.loc", new SiteConfig { Domain = "a.loc", DocumentRoot = docRoot });
+        var runs = RunsWith(deployId, MakeRow(deployId, "a.loc", backupPath: archive));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            MakeRestorer(sites.Object, runs.Object).RestoreAsync("a.loc", deployId, default));
+
+        Assert.Contains("mysql://127.0.0.1:3306/shop", ex.Message);
+        Assert.Equal("ORIGINAL-LIVE-CONTENT", File.ReadAllText(live));
+    }
+
+    [Fact]
     public async Task RestoreAsync_RefusesSqlMode_WhenEnvDiscoveryFails()
     {
         var deployId = Guid.NewGuid().ToString("N");

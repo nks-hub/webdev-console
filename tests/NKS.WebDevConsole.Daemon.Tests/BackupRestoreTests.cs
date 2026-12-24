@@ -399,7 +399,7 @@ public class BackupRestoreTests : IDisposable
             "mysql", 3307, "s3cret", MysqlBackupClient.ImportArgs("shop"));
 
         Assert.Equal(Path.Combine(_tempRoot, "mysql", "bin", OperatingSystem.IsWindows() ? "mysql.exe" : "mysql"), exe);
-        Assert.Equal(new[] { "-h", "127.0.0.1", "-P", "3307", "-u", "root", "--connect-timeout=5", "shop" }, args);
+        Assert.Equal(new[] { "--no-defaults", "-h", "127.0.0.1", "-P", "3307", "-u", "root", "--connect-timeout=5", "shop" }, args);
         Assert.Equal("s3cret", env["MYSQL_PWD"]);
         Assert.DoesNotContain(args, a => a.Contains("s3cret"));
         Assert.Empty(MysqlBackupClient.Command(exe, "mysql", 3306, null, []).Env);
@@ -436,7 +436,7 @@ public class BackupRestoreTests : IDisposable
             MysqlBackupClient.DumpArgs("shop"), MysqlDumpCompat.DumpOptionsFromHelp(MySqlDumpHelp));
         Assert.Equal(new[]
         {
-            "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--set-gtid-purged=OFF",
+            "--no-defaults", "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--set-gtid-purged=OFF",
             "--single-transaction", "--routines", "--events", "--triggers", "--databases", "shop",
         }, args);
     }
@@ -446,7 +446,7 @@ public class BackupRestoreTests : IDisposable
     {
         var (_, args, _) = MysqlBackupClient.Command("C:/mysql/bin/mysqld.exe", "mysql", 3306, null,
             MysqlBackupClient.ImportArgs("shop"), ["--system-command=OFF"]);
-        Assert.Equal(new[] { "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--system-command=OFF", "--connect-timeout=5", "shop" }, args);
+        Assert.Equal(new[] { "--no-defaults", "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--system-command=OFF", "--connect-timeout=5", "shop" }, args);
     }
 
     private static async Task<byte[]> Filter(byte[] dump)

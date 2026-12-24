@@ -166,7 +166,7 @@ public sealed class IntentSweeperService : BackgroundService
             if (referencedPaths.Contains(fi.FullName)) continue;
             try
             {
-                fi.Delete();
+                NKS.WebDevConsole.Daemon.Deploy.SnapshotFiles.Delete(fi.FullName);
                 deleted++;
             }
             catch (Exception ex)

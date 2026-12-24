@@ -29,7 +29,7 @@
                 <div class="stat-label">{{ $t('backupsPage.overview.count') }}</div>
                 <div class="stat-value">{{ loaded ? stats.count : '—' }}</div>
               </div>
-              <div class="stat-card" :class="{ 'stat-card--warn': overdue || staleUnscheduled }">
+              <div class="stat-card" :class="{ 'stat-card--warn': staleUnscheduled }">
                 <div class="stat-label">{{ $t('backupsPage.overview.lastCreated') }}</div>
                 <div class="stat-value" :title="stats.lastCreatedUtc ? formatDate(stats.lastCreatedUtc) : undefined">
                   {{ loaded ? lastCreatedLabel : '—' }}
@@ -174,7 +174,7 @@
                     />
                   </el-form-item>
                 </el-form>
-              <el-button type="primary" size="small" @click="saveSchedule" :loading="saving">
+              <el-button type="primary" size="small" @click="saveSchedule" :loading="saving" :disabled="!settingsLoaded">
                 {{ $t('backupsPage.schedule.save') }}
               </el-button>
             </SettingsCard>
@@ -201,7 +201,7 @@
                 type="primary"
                 size="small"
                 :loading="saving"
-                :disabled="noContentSelected"
+                :disabled="noContentSelected || !settingsLoaded"
                 style="margin-top: var(--wdc-space-4)"
                 @click="saveContent"
               >
@@ -290,12 +290,16 @@ interface RestoreResult {
   safetyBackup: string
   items?: Array<{ content: string; name: string; files: number }>
   skipped?: Array<{ content: string; detail: string }>
+  /** What stayed behind of sites the backup does not have (hosts rows, web server). */
+  warnings?: string[]
 }
 
 interface BackupStats {
   count: number
   totalSize: number
   lastCreatedUtc: string | null
+  /** The schedule counts from the last automatic backup, not from manual ones. */
+  lastScheduledUtc?: string | null
 }
 
 interface BackupResult {
@@ -357,9 +361,9 @@ const lastCreatedLabel = computed(() => {
   return formatAgo(seconds, locale.value)
 })
 
-// Schedule is on and the newest backup is older than one interval.
-const overdue = computed(() => loaded.value && settingsLoaded.value && savedScheduleHours.value > 0 && !!stats.value.lastCreatedUtc
-  && new Date(stats.value.lastCreatedUtc).getTime() + savedScheduleHours.value * 3600_000 < now.value)
+// Schedule is on and the last automatic backup is older than one interval.
+const overdue = computed(() => loaded.value && settingsLoaded.value && savedScheduleHours.value > 0 && !!stats.value.lastScheduledUtc
+  && new Date(stats.value.lastScheduledUtc).getTime() + savedScheduleHours.value * 3600_000 < now.value)
 
 // Schedule is off and the newest backup is over a week old (or there is none).
 const staleUnscheduled = computed(() => loaded.value && settingsLoaded.value && savedScheduleHours.value <= 0
@@ -367,8 +371,8 @@ const staleUnscheduled = computed(() => loaded.value && settingsLoaded.value && 
 
 const nextScheduledLabel = computed(() => {
   if (savedScheduleHours.value <= 0) return t('backupsPage.overview.off')
-  if (!stats.value.lastCreatedUtc) return t('backupsPage.overview.soon')
-  const last = new Date(stats.value.lastCreatedUtc).getTime()
+  if (!stats.value.lastScheduledUtc) return t('backupsPage.overview.soon')
+  const last = new Date(stats.value.lastScheduledUtc).getTime()
   const nextMs = last + savedScheduleHours.value * 3600 * 1000
   const diff = nextMs - now.value
   if (diff <= 0) return t('backupsPage.overview.late')
@@ -437,7 +441,9 @@ async function loadSettings() {
       if (s[key] !== undefined)
         contentFlags.value[flag.key] = s[key] === 'true' || s[key] === '1'
     }
-  } catch { /* non-critical */ }
+  } catch (e) {
+    errorMsg.value = t('backupsPage.toast.loadError', { err: errorMessage(e) })
+  }
 }
 
 // ── actions ────────────────────────────────────────────────────────────────
@@ -538,9 +544,10 @@ async function confirmRestore() {
   const names = (content: string) => (data.items ?? []).filter(i => i.content === content).map(i => i.name)
   const dbs = names('Databases')
   const sites = names('Docroots')
-  if (data.skipped?.length) {
+  const leftOut = [...(data.skipped ?? []), ...(data.warnings ?? []).map(detail => ({ content: 'leftovers', detail }))]
+  if (leftOut.length) {
     // The window reloads right after, so what was left out must be read first.
-    await ElMessageBox.alert(restoreSkippedMessage(data.skipped), t('backupsPage.restore.incompleteTitle'), {
+    await ElMessageBox.alert(restoreSkippedMessage(leftOut), t('backupsPage.restore.incompleteTitle'), {
       type: 'warning', confirmButtonText: t('backupsPage.restore.continue'),
     }).catch(() => {})
   } else {
@@ -635,7 +642,7 @@ function fileName(path: string): string {
 function groupSkipped(skipped: Array<{ content: string; detail: string }>) {
   const groups = new Map<string, string[]>()
   for (const s of skipped) {
-    const key = backupContentKeys(s.content)[0] ?? 'other'
+    const key = s.content === 'leftovers' ? s.content : backupContentKeys(s.content)[0] ?? 'other'
     groups.set(key, [...(groups.get(key) ?? []), s.detail])
   }
   return [...groups].map(([key, details]) => ({ key, details }))
