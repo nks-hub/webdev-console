@@ -1,56 +1,60 @@
 <template>
-  <div class="diff">
+  <div v-if="changes || error" class="diff">
     <h4 class="diff-title">{{ t('deploy.diff.title') }}</h4>
-    <div v-if="!diff || diff.commitCount === 0" class="diff-empty">
+    <div v-if="!changes" class="diff-empty">
+      <el-icon><WarningFilled /></el-icon>
+      <span>{{ t('deploy.diff.failed', { error }) }}</span>
+    </div>
+    <div v-else-if="!changes.known || isEmpty" class="diff-empty">
       <el-icon><InfoFilled /></el-icon>
-      <span>{{ t('deploy.diff.noNewCommits') }}</span>
+      <span>{{ changes.known ? t('deploy.diff.nothing') : t(`deploy.diff.unknown.${changes.reason}`, { branch: changes.branch }) }}</span>
     </div>
     <div v-else class="diff-rows">
       <div class="diff-row">
         <span class="muted">{{ t('deploy.diff.commits') }}</span>
-        <span class="mono">{{ diff.commitCount }}</span>
+        <span class="mono">{{ changes.commits.length }}</span>
+        <span v-if="changes.branch" class="muted">{{ t('deploy.diff.onBranch', { branch: changes.branch }) }}</span>
       </div>
-      <div v-if="diff.composerLockChanged" class="diff-row diff-row--warn">
+      <div class="diff-row">
+        <span class="muted">{{ t('deploy.diff.files') }}</span>
+        <span>{{ t('deploy.diff.filesValue', { added: changes.filesAdded, modified: changes.filesModified, removed: changes.filesRemoved }) }}</span>
+      </div>
+      <div v-if="changes.uncommitted > 0" class="diff-row diff-row--warn">
+        <el-icon><WarningFilled /></el-icon>
+        <span>{{ t('deploy.diff.uncommitted', { n: changes.uncommitted }, changes.uncommitted) }}</span>
+      </div>
+      <div v-if="changes.composerLockChanged" class="diff-row diff-row--warn">
         <el-icon><WarningFilled /></el-icon>
         <span>{{ t('deploy.diff.composerChanged') }}</span>
       </div>
-      <div v-if="diff.filesChanged" class="diff-row">
-        <span class="muted">{{ t('deploy.diff.files') }}</span>
-        <span class="mono">+{{ diff.filesAdded ?? 0 }} / -{{ diff.filesRemoved ?? 0 }} / ~{{ diff.filesModified ?? 0 }}</span>
-      </div>
-      <div v-if="diff.commits && diff.commits.length" class="diff-commits">
-        <details>
-          <summary>{{ t('deploy.diff.showCommits', { n: diff.commits.length }) }}</summary>
-          <ul class="diff-commit-list">
-            <li v-for="c in diff.commits" :key="c.sha" class="diff-commit-row">
-              <code class="mono">{{ c.sha.slice(0, 7) }}</code>
-              <span>{{ c.message }}</span>
-              <span class="muted">{{ c.author }}</span>
-            </li>
-          </ul>
-        </details>
-      </div>
+      <details v-if="changes.commits.length" class="diff-commits">
+        <summary>{{ t('deploy.diff.showCommits') }}</summary>
+        <ul class="diff-commit-list">
+          <li v-for="c in changes.commits" :key="c.sha" class="diff-commit-row">
+            <code class="mono">{{ c.sha.slice(0, 7) }}</code>
+            <span>{{ c.message }}</span>
+            <span class="muted">{{ c.author }}</span>
+          </li>
+        </ul>
+      </details>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { InfoFilled, WarningFilled } from '@element-plus/icons-vue'
+import type { DeployChanges } from '../../api/deploy'
 
 const { t } = useI18n()
 
-export interface DeployDiff {
-  commitCount: number
-  composerLockChanged: boolean
-  filesChanged?: boolean
-  filesAdded?: number
-  filesRemoved?: number
-  filesModified?: number
-  commits?: { sha: string; message: string; author: string }[]
-}
+const props = defineProps<{ changes: DeployChanges | null; error?: string }>()
 
-defineProps<{ diff: DeployDiff | null }>()
+const isEmpty = computed(() => {
+  const c = props.changes
+  return !c || (c.commits.length === 0 && c.filesAdded + c.filesModified + c.filesRemoved === 0)
+})
 </script>
 
 <style scoped>
@@ -63,6 +67,6 @@ defineProps<{ diff: DeployDiff | null }>()
 .muted { color: var(--el-text-color-secondary); }
 .mono { font-family: ui-monospace, 'JetBrains Mono', Consolas, monospace; }
 .diff-commits summary { cursor: pointer; color: var(--el-color-primary); font-size: 12px; }
-.diff-commit-list { list-style: none; padding: 0; margin: 6px 0 0 0; display: flex; flex-direction: column; gap: 4px; }
-.diff-commit-row { display: grid; grid-template-columns: 60px 1fr auto; gap: 8px; font-size: 12px; }
+.diff-commit-list { list-style: none; padding: 0; margin: 6px 0 0 0; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+.diff-commit-row { display: grid; grid-template-columns: 60px minmax(0, 1fr) auto; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
 </style>

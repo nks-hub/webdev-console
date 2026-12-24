@@ -7,14 +7,14 @@
     <!-- Phase 7.5+++ — quick-deploy bar above the host grid. Only renders
          when hosts exist; lets the operator fire a deploy at one host or
          all of them without going through the confirm modal. -->
-    <DeployQuickBar v-if="hosts.length > 0" :domain="domain" :hosts="hosts" />
+    <DeployQuickBar v-if="deployable.length > 0" :domain="domain" :hosts="deployable" />
     <div v-if="hosts.length === 0" class="cmd-empty">
       <el-empty :description="t('deploy.commandCenter.noHosts')" />
     </div>
     <template v-else>
       <!-- Group multi-select toolbar — only renders when 2+ hosts exist
            since a single-host site can't be a group target. -->
-      <div v-if="hosts.length >= 2" class="cmd-group-toolbar" role="toolbar"
+      <div v-if="deployable.length >= 2" class="cmd-group-toolbar" role="toolbar"
            :aria-label="t('deploy.commandCenter.groupToolbarAria')">
         <el-checkbox
           :model-value="allSelected"
@@ -44,7 +44,8 @@
           :host="host"
           :last-deploy="lastDeployByHost.get(host) ?? null"
           :active-run="activeRunByHost.get(host) ?? null"
-          :selectable="hosts.length >= 2"
+          :deployable="deployable.includes(host)"
+          :selectable="deployable.length >= 2 && deployable.includes(host)"
           :selected="selectedHosts.has(host)"
           @deploy="onDeploy(host)"
           @rollback="onRollback(host)"
@@ -53,9 +54,7 @@
       </div>
     </template>
 
-    <DiffSummary :diff="diff" />
-
-    <PreflightChecklist :checks="checks" :loading="checksLoading" @rerun="$emit('rerun-preflight')" />
+    <DeployReadiness :domain="domain" :hosts="hostConfigs" :revision="history" />
 
     <DeployHistoryTable :entries="history" @refresh="$emit('refresh-history')" @rollback="onHistoryRollback" />
 
@@ -77,29 +76,29 @@ import { useDeployStore, type DeployRunState } from '../../stores/deploy'
 
 const { t } = useI18n()
 import HostCard from './HostCard.vue'
-import DiffSummary, { type DeployDiff } from './DiffSummary.vue'
-import PreflightChecklist, { type PreflightCheck } from './PreflightChecklist.vue'
+import DeployReadiness from './DeployReadiness.vue'
 import DeployHistoryTable from './DeployHistoryTable.vue'
 import DeployConfirmModal from './DeployConfirmModal.vue'
 import DeployStatusBanner from './DeployStatusBanner.vue'
 import DeployQuickBar from './DeployQuickBar.vue'
-import { rollbackToRelease, type DeployHistoryEntryDto } from '../../api/deploy'
+import { rollbackToRelease, type DeployHistoryEntryDto, type DeployHostConfig } from '../../api/deploy'
 
 const props = defineProps<{
   domain: string
   hosts: string[]
+  hostConfigs: DeployHostConfig[]
   history: DeployHistoryEntryDto[]
-  diff: DeployDiff | null
-  checks: PreflightCheck[]
-  checksLoading?: boolean
 }>()
 
 const emit = defineEmits<{
-  'rerun-preflight': []
   'refresh-history': []
 }>()
 
 const deployStore = useDeployStore()
+
+/** Hosts WDC can deploy to: the built-in backend needs both folders. */
+const deployable = computed(() => props.hosts.filter(name =>
+  props.hostConfigs.some(h => h.name === name && h.localSourcePath && h.localTargetPath)))
 
 const confirmModalOpen = ref(false)
 const confirmHost = ref('')
@@ -108,7 +107,7 @@ const confirmHost = ref('')
 // component (not the store) since it's purely transient UI state.
 const selectedHosts = ref<Set<string>>(new Set())
 const allSelected = computed(() =>
-  props.hosts.length > 0 && selectedHosts.value.size === props.hosts.length)
+  deployable.value.length > 0 && selectedHosts.value.size === deployable.value.length)
 const someSelected = computed(() => selectedHosts.value.size > 0)
 
 function toggleHost(host: string, value: boolean): void {
@@ -119,7 +118,7 @@ function toggleHost(host: string, value: boolean): void {
 }
 
 function onToggleAll(value: boolean): void {
-  selectedHosts.value = value ? new Set(props.hosts) : new Set()
+  selectedHosts.value = value ? new Set(deployable.value) : new Set()
 }
 
 async function onDeployGroup(): Promise<void> {

@@ -40,10 +40,7 @@
           :domain="domain"
           :hosts="hosts"
           :history="history"
-          :diff="diff"
-          :checks="checks"
-          :checks-loading="checksLoading"
-          @rerun-preflight="rerunPreflight"
+          :host-configs="hostConfigs"
           @refresh-history="refreshHistory"
         />
       </el-tab-pane>
@@ -64,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loading } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -77,9 +74,7 @@ import DeployCommandCenter from './DeployCommandCenter.vue'
 import DeploySettingsPanel from './DeploySettingsPanel.vue'
 import DeployGroupHistoryTable from './DeployGroupHistoryTable.vue'
 import DeployReleasesTable from './DeployReleasesTable.vue'
-import type { DeployHistoryEntryDto, DeployHostConfig } from '../../api/deploy'
-import type { DeployDiff } from './DiffSummary.vue'
-import type { PreflightCheck } from './PreflightChecklist.vue'
+import { fetchDeploySettings, type DeployHistoryEntryDto, type DeployHostConfig } from '../../api/deploy'
 
 const props = defineProps<{ domain: string }>()
 
@@ -93,17 +88,25 @@ const wizardSaving = ref(false)
 // Default tab is "deploy" to preserve existing UX
 const activeTab = ref<'deploy' | 'releases' | 'groups' | 'settings'>('deploy')
 
-const hosts = ref<string[]>([])
 const history = ref<DeployHistoryEntryDto[]>([])
-const diff = ref<DeployDiff | null>(null)
-const checks = ref<PreflightCheck[]>([
-  { name: 'git_status', state: 'pending', message: t('deploy.preflight.checks.git_status') },
-  { name: 'php_lint', state: 'pending', message: t('deploy.preflight.checks.php_lint') },
-  { name: 'di_container', state: 'pending', message: t('deploy.preflight.checks.di_container') },
-  { name: 'schema_validate', state: 'pending', message: t('deploy.preflight.checks.schema_validate') },
-  { name: 'manifest_check', state: 'pending', message: t('deploy.preflight.checks.manifest_check') },
-])
-const checksLoading = ref(false)
+const hostConfigs = ref<DeployHostConfig[]>([])
+const hosts = computed(() => {
+  // A manual snapshot is recorded in the history too, under a host that need not exist.
+  const deployedTo = history.value.filter(e => e.backendId !== 'manual-snapshot').map(e => e.host)
+  return Array.from(new Set([...hostConfigs.value.map(h => h.name), ...deployedTo]))
+})
+
+// The Settings tab keeps unsaved edits in the store, so ask the daemon what is really saved.
+watch(activeTab, async (tab) => {
+  if (tab !== 'deploy') return
+  try { hostConfigs.value = (await fetchDeploySettings(props.domain)).hosts } catch { /* keep the last known hosts */ }
+})
+
+const finishedRuns = computed(() =>
+  [...deployStore.runs.values()].filter(r => r.domain === props.domain && r.isTerminal).length)
+watch(finishedRuns, (now, before) => {
+  if (now > before) refreshHistory().catch(() => { /* the refresh button reports errors */ })
+})
 
 onMounted(async () => {
   await refreshAll()
@@ -117,9 +120,7 @@ async function refreshAll(): Promise<void> {
       settingsStore.loadForDomain(props.domain),
     ])
     history.value = entries
-    // A manual snapshot is recorded in the history too, under a host that need not exist.
-    const deployedTo = entries.filter(e => e.backendId !== 'manual-snapshot').map(e => e.host)
-    hosts.value = Array.from(new Set([...settings.hosts.map(h => h.name), ...deployedTo]))
+    hostConfigs.value = settings.hosts
     hasConfig.value = entries.length > 0 || hosts.value.length > 0
   } catch (e) {
     // 404 is the empty-state path, NOT an error worth toasting. Same when the
@@ -139,10 +140,6 @@ async function refreshAll(): Promise<void> {
 
 async function refreshHistory(): Promise<void> {
   history.value = await deployStore.refreshHistory(props.domain, 50)
-}
-
-function rerunPreflight(): void {
-  ElMessage.info(t('deploy.placeholders.preflightRerun'))
 }
 
 async function onWizardDone(host: DeployHostConfig, keepReleases: number): Promise<void> {

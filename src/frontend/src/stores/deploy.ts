@@ -265,7 +265,7 @@ export const useDeployStore = defineStore('deploy', () => {
    * sub-tab and watch progress live via the SSE-driven history table.
    */
   async function startGroupDeploy(
-    domain: string, hosts: string[], options?: { snapshot?: boolean },
+    domain: string, hosts: string[], options?: { snapshot?: boolean; branch?: string },
   ): Promise<string> {
     const result = await apiStartGroup(domain, hosts, options)
     return result.groupId

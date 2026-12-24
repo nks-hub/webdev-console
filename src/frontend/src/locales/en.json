@@ -2193,7 +2193,7 @@
       "remotePath": "Remote path",
       "branch": "Branch",
       "localPaths": "Local paths",
-      "localPathsNotSet": "not set (requires localPaths in deploy body)",
+      "localPathsNotSet": "not set, WDC cannot deploy to this host",
       "flags": "Flags",
       "soak": "soak {n}s",
       "healthUrl": "Health check",
@@ -2202,7 +2202,7 @@
     },
     "hosts": {
       "title": "Deploy hosts",
-      "lead": "Each host represents a deploy target (production, staging, …). Settings define the SSH connection, remote path, branch and build steps. Local paths are optional for the local-loopback backend.",
+      "lead": "Each host is one place the site is deployed to (production, staging, …). It has a source and a target folder on this computer and its build steps.",
       "addHost": "Add host",
       "addFirstHost": "Add first host",
       "emptyTitle": "No deploy host yet",
@@ -2235,7 +2235,7 @@
       "name": "Name (slug)",
       "namePlaceholder": "production",
       "nameHelp": "Unique identifier used in CLI and deploy logs. Cannot be changed after creation.",
-      "sshTitle": "Remote server (needs a deploy plugin)",
+      "sshTitle": "Remote server (note only)",
       "sshHost": "SSH host",
       "sshHostPlaceholder": "192.168.1.10",
       "sshUser": "SSH user",
@@ -2270,12 +2270,12 @@
       "rules": {
         "nameRequired": "Name is required",
         "nameFormat": "Use lowercase letters, digits, hyphens, underscores",
-        "sshHostRequired": "SSH host is required",
-        "sshUserRequired": "SSH user is required",
-        "remotePathRequired": "Remote path is required",
         "branchRequired": "Branch is required",
         "localPathsRequired": "Fill in both the source and the target path"
-      }
+      },
+      "sshHelp": "WDC deploys only between folders on this computer. The server details are saved for your reference.",
+      "deployFromBranch": "Deploy a git branch",
+      "deployFromBranchHelp": "On: the release holds the branch as committed. Off: it is a copy of the source folder, including files not committed."
     },
     "wizard": {
       "step1Title": "Host details",
@@ -2479,9 +2479,6 @@
     "errors": {
       "loadFailed": "Could not load deploy state: {error}"
     },
-    "placeholders": {
-      "preflightRerun": "Preflight re-run coming in next commit"
-    },
     "health": {
       "ok": "OK",
       "slow": "Slow",
@@ -2491,21 +2488,63 @@
     },
     "diff": {
       "title": "Changes since last deploy",
-      "noNewCommits": "No new commits since last deploy",
       "commits": "Commits:",
-      "composerChanged": "composer.lock changed — dependencies will be re-installed on remote",
+      "composerChanged": "composer.lock has changed.",
       "files": "Files:",
-      "showCommits": "Show {n} commits"
+      "showCommits": "Show commits",
+      "nothing": "Nothing has changed since the last deploy.",
+      "failed": "Changes could not be read: {error}",
+      "unknown": {
+        "no_git": "The source folder is not in a git repository, so changes are not known.",
+        "branch_not_found": "The repository has no branch {branch}.",
+        "nothing_to_compare": "The live release has no recorded commit yet. Changes will show after the next deploy.",
+        "commit_gone": "The commit of the live release is no longer in the repository."
+      },
+      "onBranch": "on {branch}",
+      "filesValue": "{added} added, {modified} changed, {removed} removed",
+      "uncommitted": "{n} file is not committed and will be deployed too. | {n} files are not committed and will be deployed too."
     },
     "preflight": {
-      "title": "Pre-deploy checks",
-      "rerun": "Re-run",
+      "title": "Checks before a deploy",
+      "rerun": "Run again",
+      "run": "Run checks",
+      "lead": "Checks the source folder: git status, PHP syntax, whether the application starts, the Doctrine schema and the Vite manifest. They do not run with a deploy.",
+      "failed": "The checks could not run: {error}",
+      "output": "Show output",
+      "folderOnly": "The checks read the source folder. This host deploys the branch {branch}, which may differ.",
+      "states": {
+        "pass": "Passed",
+        "warn": "Warning",
+        "fail": "Failed",
+        "skip": "Skipped"
+      },
       "checks": {
-        "git_status": "Working tree status",
-        "php_lint": "php -l on changed files",
-        "di_container": "Nette DI validate",
-        "schema_validate": "Doctrine schema check",
-        "manifest_check": "Vite manifest present"
+        "source": "Source folder",
+        "git_status": "Git",
+        "php_lint": "PHP syntax",
+        "di_container": "Application start",
+        "schema_validate": "Doctrine schema",
+        "manifest_check": "Vite manifest"
+      },
+      "results": {
+        "source_missing": "The folder does not exist.",
+        "git_clean": "Everything is committed.",
+        "git_dirty": "{n} file is not committed. | {n} files are not committed.",
+        "git_none": "The folder is not in a git repository.",
+        "lint_ok": "{n} file is fine. | {n} files are fine.",
+        "lint_ok_capped": "The first {n} files are fine, the rest was not checked.",
+        "lint_errors": "{n} file has an error. | {n} files have errors.",
+        "lint_nothing": "No PHP file to check.",
+        "php_missing": "PHP could not be started.",
+        "console_ok": "The console starts, the DI container builds.",
+        "console_failed": "The console does not start.",
+        "console_none": "The project has no bin/console or artisan.",
+        "schema_ok": "The database matches the entities.",
+        "schema_differs": "The database does not match the entities.",
+        "schema_none": "The project has no Doctrine schema command.",
+        "manifest_ok": "The manifest is there.",
+        "manifest_missing": "The project uses Vite, but has no built manifest. Run the frontend build.",
+        "manifest_none": "The project does not use Vite."
       }
     },
     "waterfall": {
@@ -2596,7 +2635,8 @@
       "ageJustNow": "{n}s ago",
       "ageMinutes": "{n}m ago",
       "ageHours": "{n}h ago",
-      "ageDays": "{n}d ago"
+      "ageDays": "{n}d ago",
+      "noPaths": "Set the source and target folder in Settings."
     },
     "history": {
       "title": "Deploy history",
@@ -2619,7 +2659,7 @@
     "confirmModal": {
       "title": "Confirm deploy",
       "alertTitle": "You are about to deploy to {domain} → {host}",
-      "alertBody": "This will publish your latest commit. Pre-deploy tests run first; after the symlink switch the deploy cannot be cancelled — only rolled back.",
+      "alertBody": "The files as they are now go live, or the git branch the host is set to. After the switch the deploy cannot be cancelled, only rolled back.",
       "typeHostLabel": "Type the host name",
       "typeHostSuffix": "to confirm:",
       "mismatch": "Doesn't match — type \"{host}\" exactly.",
@@ -2659,8 +2699,8 @@
       "targetPlaceholder": "Pick target",
       "targetAria": "Target host",
       "allHosts": "— All hosts —",
-      "branchPlaceholder": "branch (optional)",
-      "branchAria": "Branch",
+      "branchPlaceholder": "git branch (optional)",
+      "branchAria": "Git branch to deploy; empty deploys what the host is set to",
       "withSnapshot": "With DB snapshot",
       "withSnapshotTip": "Saves the database before the deploy. You can restore it in Settings → Snapshots.",
       "deployOne": "Deploy",

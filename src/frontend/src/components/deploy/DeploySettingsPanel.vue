@@ -852,15 +852,15 @@
           </div>
         </el-form-item>
 
-        <!-- The built-in backend deploys between these two folders. The SSH fields
-             below are for a deploy plugin. -->
+        <!-- The built-in backend deploys between these two folders. Nothing in WDC deploys
+             over SSH, so those fields come last. -->
         <el-divider content-position="left">
           {{ t('deploySettings.hostDialog.localPathsTitle') }}
         </el-divider>
         <div class="field-hint" style="margin-top: -8px; margin-bottom: var(--wdc-space-2)">
           {{ t('deploySettings.hostDialog.localPathsHelp') }}
         </div>
-        <el-form-item :label="t('deploySettings.hostDialog.localSourcePath')" prop="localSourcePath">
+        <el-form-item :label="t('deploySettings.hostDialog.localSourcePath')" prop="localSourcePath" required>
           <el-input
             id="host-local-source"
             v-model="hostForm.localSourcePath"
@@ -868,7 +868,7 @@
             clearable
           />
         </el-form-item>
-        <el-form-item :label="t('deploySettings.hostDialog.localTargetPath')" prop="localTargetPath">
+        <el-form-item :label="t('deploySettings.hostDialog.localTargetPath')" prop="localTargetPath" required>
           <el-input
             id="host-local-target"
             v-model="hostForm.localTargetPath"
@@ -877,46 +877,11 @@
           />
         </el-form-item>
 
-        <el-divider content-position="left">{{ t('deploySettings.hostDialog.sshTitle') }}</el-divider>
-        <div class="form-row">
-          <el-form-item :label="t('deploySettings.hostDialog.sshHost')" prop="sshHost" :required="!isLocalHost" style="flex: 1">
-            <el-input
-              id="host-ssh-host"
-              v-model="hostForm.sshHost"
-              :placeholder="t('deploySettings.hostDialog.sshHostPlaceholder')"
-              aria-required="true"
-            />
-          </el-form-item>
-          <el-form-item :label="t('deploySettings.hostDialog.sshUser')" prop="sshUser" :required="!isLocalHost" style="width: 140px">
-            <el-input
-              id="host-ssh-user"
-              v-model="hostForm.sshUser"
-              :placeholder="t('deploySettings.hostDialog.sshUserPlaceholder')"
-              aria-required="true"
-            />
-          </el-form-item>
-          <el-form-item :label="t('deploySettings.hostDialog.port')" prop="sshPort" style="width: 90px">
-            <el-input-number
-              id="host-ssh-port"
-              v-model="hostForm.sshPort"
-              :min="1"
-              :max="65535"
-              controls-position="right"
-              style="width: 90px"
-            />
-          </el-form-item>
-        </div>
-
-        <el-form-item :label="t('deploySettings.hostDialog.remotePath')" prop="remotePath" :required="!isLocalHost">
-          <el-input
-            id="host-remote-path"
-            v-model="hostForm.remotePath"
-            :placeholder="t('deploySettings.hostDialog.remotePathPlaceholder')"
-            aria-required="true"
-          />
+        <el-form-item :label="t('deploySettings.hostDialog.deployFromBranch')">
+          <el-switch id="host-from-branch" v-model="hostForm.deployFromBranch" />
+          <div class="field-hint" style="width: 100%">{{ t('deploySettings.hostDialog.deployFromBranchHelp') }}</div>
         </el-form-item>
-
-        <el-form-item :label="t('deploySettings.hostDialog.branch')" prop="branch" required>
+        <el-form-item v-if="hostForm.deployFromBranch" :label="t('deploySettings.hostDialog.branch')" prop="branch" required>
           <el-input
             id="host-branch"
             v-model="hostForm.branch"
@@ -986,6 +951,45 @@
           />
           <div class="field-hint">{{ t('deploySettings.hostDialog.sharedFilesHelp') }}</div>
         </el-form-item>
+
+        <el-divider content-position="left">{{ t('deploySettings.hostDialog.sshTitle') }}</el-divider>
+        <div class="field-hint" style="margin-top: -8px; margin-bottom: var(--wdc-space-2)">
+          {{ t('deploySettings.hostDialog.sshHelp') }}
+        </div>
+        <div class="form-row">
+          <el-form-item :label="t('deploySettings.hostDialog.sshHost')" style="flex: 1">
+            <el-input
+              id="host-ssh-host"
+              v-model="hostForm.sshHost"
+              :placeholder="t('deploySettings.hostDialog.sshHostPlaceholder')"
+            />
+          </el-form-item>
+          <el-form-item :label="t('deploySettings.hostDialog.sshUser')" style="width: 140px">
+            <el-input
+              id="host-ssh-user"
+              v-model="hostForm.sshUser"
+              :placeholder="t('deploySettings.hostDialog.sshUserPlaceholder')"
+            />
+          </el-form-item>
+          <el-form-item :label="t('deploySettings.hostDialog.port')" style="width: 90px">
+            <el-input-number
+              id="host-ssh-port"
+              v-model="hostForm.sshPort"
+              :min="1"
+              :max="65535"
+              controls-position="right"
+              style="width: 90px"
+            />
+          </el-form-item>
+        </div>
+
+        <el-form-item :label="t('deploySettings.hostDialog.remotePath')">
+          <el-input
+            id="host-remote-path"
+            v-model="hostForm.remotePath"
+            :placeholder="t('deploySettings.hostDialog.remotePathPlaceholder')"
+          />
+        </el-form-item>
       </el-form>
 
       <!-- Phase 7.5+++ — TCP probe button. Surfaces inline status next
@@ -1028,7 +1032,7 @@ import { useI18n } from 'vue-i18n'
 import { formatBytes as formatBytesLocale } from '../../utils/format'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import type { FormInstance, FormItemRule, FormRules } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import { useDeploySettingsStore } from '../../stores/deploySettings'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import HostSettingsCard from './HostSettingsCard.vue'
@@ -1463,27 +1467,13 @@ function emptyHostForm(): HostForm {
 
 const hostForm = reactive<HostForm>(emptyHostForm())
 
-/** Local folders come as a pair; the SSH fields matter only to a host without them. */
-const isLocalHost = computed(() => !!hostForm.localSourcePath || !!hostForm.localTargetPath)
-const requiredForLocal = (field: 'localSourcePath' | 'localTargetPath', message: string): FormItemRule => ({
-  validator: (_rule, _value, done) => done(isLocalHost.value && !hostForm[field] ? new Error(t(message)) : undefined),
-  trigger: 'blur',
-})
-const requiredForSsh = (field: 'sshHost' | 'sshUser' | 'remotePath', message: string): FormItemRule => ({
-  validator: (_rule, _value, done) => done(!isLocalHost.value && !hostForm[field] ? new Error(t(message)) : undefined),
-  trigger: 'blur',
-})
-
 const hostRules: FormRules = {
   name: [
     { required: true, message: t('deploySettings.hostDialog.rules.nameRequired'), trigger: 'blur' },
     { pattern: /^[a-z0-9_-]+$/, message: t('deploySettings.hostDialog.rules.nameFormat'), trigger: 'blur' },
   ],
-  localSourcePath: [requiredForLocal('localSourcePath', 'deploySettings.hostDialog.rules.localPathsRequired')],
-  localTargetPath: [requiredForLocal('localTargetPath', 'deploySettings.hostDialog.rules.localPathsRequired')],
-  sshHost: [requiredForSsh('sshHost', 'deploySettings.hostDialog.rules.sshHostRequired')],
-  sshUser: [requiredForSsh('sshUser', 'deploySettings.hostDialog.rules.sshUserRequired')],
-  remotePath: [requiredForSsh('remotePath', 'deploySettings.hostDialog.rules.remotePathRequired')],
+  localSourcePath: [{ required: true, whitespace: true, message: t('deploySettings.hostDialog.rules.localPathsRequired'), trigger: 'blur' }],
+  localTargetPath: [{ required: true, whitespace: true, message: t('deploySettings.hostDialog.rules.localPathsRequired'), trigger: 'blur' }],
   branch: [{ required: true, message: t('deploySettings.hostDialog.rules.branchRequired'), trigger: 'blur' }],
 }
 
@@ -1522,6 +1512,7 @@ async function submitHostForm(): Promise<void> {
     sshPort: hostForm.sshPort,
     remotePath: hostForm.remotePath,
     branch: hostForm.branch,
+    deployFromBranch: hostForm.deployFromBranch,
     composerInstall: hostForm.composerInstall,
     runMigrations: hostForm.runMigrations,
     soakSeconds: hostForm.soakSeconds,
@@ -1529,8 +1520,8 @@ async function submitHostForm(): Promise<void> {
   }
   if (hostForm.phpBinaryPath) payload.phpBinaryPath = hostForm.phpBinaryPath
   if (hostForm.healthCheckUrl) payload.healthCheckUrl = hostForm.healthCheckUrl
-  if (hostForm.localSourcePath) payload.localSourcePath = hostForm.localSourcePath
-  if (hostForm.localTargetPath) payload.localTargetPath = hostForm.localTargetPath
+  payload.localSourcePath = hostForm.localSourcePath?.trim()
+  payload.localTargetPath = hostForm.localTargetPath?.trim()
   const sharedDirs = hostForm._sharedDirsCsv.split(',').map(s => s.trim()).filter(Boolean)
   const sharedFiles = hostForm._sharedFilesCsv.split(',').map(s => s.trim()).filter(Boolean)
   if (sharedDirs.length > 0) payload.sharedDirs = sharedDirs

@@ -43,7 +43,7 @@
       </div>
 
       <!-- Branch -->
-      <div class="info-row">
+      <div v-if="host.deployFromBranch" class="info-row">
         <span class="info-label">{{ t('deploySettings.hostCardCmp.branch') }}</span>
         <span class="info-value mono branch-pill">{{ host.branch }}</span>
       </div>

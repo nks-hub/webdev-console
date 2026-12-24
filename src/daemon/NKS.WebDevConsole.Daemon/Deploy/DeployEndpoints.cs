@@ -1378,7 +1378,7 @@ internal static class DeployEndpoints
                     if (lastSuccess is not null)
                     {
                         lastSuccessfulDeployAt = lastSuccess.StartedAt;
-                        if (sourceLastModified is not null)
+                        if (sourceLastModified is not null && wantedBranch is null)
                             sourceUnchangedSinceLastDeploy = sourceLastModified <= lastSuccess.StartedAt;
                     }
                 }

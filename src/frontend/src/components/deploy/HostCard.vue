@@ -54,7 +54,8 @@
 
     <template #footer>
       <div class="host-card-footer">
-        <el-button type="primary" @click="$emit('deploy')">{{ t('deploy.hostCard.deploy') }}</el-button>
+        <span v-if="!deployable" class="muted host-card-blocked">{{ t('deploy.hostCard.noPaths') }}</span>
+        <el-button type="primary" :disabled="!deployable" @click="$emit('deploy')">{{ t('deploy.hostCard.deploy') }}</el-button>
         <el-button
           v-if="lastDeploy && lastDeploy.success"
           plain
@@ -77,6 +78,8 @@ import type { DeployRunState } from '../../stores/deploy'
 
 const props = defineProps<{
   host: string
+  /** False when the host has no local folders set, so a deploy would be refused. */
+  deployable: boolean
   lastDeploy?: DeployHistoryEntryDto | null
   /** Phase 6.10 — show a checkbox for multi-select group deploy. */
   selectable?: boolean
@@ -142,7 +145,8 @@ function formatRelative(iso: string): string {
 .muted { color: var(--el-text-color-secondary); }
 .mono { font-family: ui-monospace, 'JetBrains Mono', Consolas, monospace; }
 
-.host-card-footer { display: flex; gap: 8px; justify-content: flex-end; }
+.host-card-footer { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+.host-card-blocked { flex: 1; font-size: 12px; }
 
 .host-card-live-phase {
   display: inline-flex;

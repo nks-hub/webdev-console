@@ -2193,7 +2193,7 @@
       "remotePath": "Vzdálená cesta",
       "branch": "Větev",
       "localPaths": "Lokální cesty",
-      "localPathsNotSet": "nenastavené (deploy je musí poslat v localPaths)",
+      "localPathsNotSet": "nenastavené, na tenhle host WDC nenasadí",
       "flags": "Volby",
       "soak": "sledování {n} s",
       "healthUrl": "Kontrola dostupnosti",
@@ -2202,7 +2202,7 @@
     },
     "hosts": {
       "title": "Hosti pro deploy",
-      "lead": "Každý host odpovídá jednomu cíli deploye (production, staging, …). Určuje spojení SSH, vzdálenou cestu, větev a kroky sestavení. Lokální cesty jsou volitelné, používá je jen lokální režim deploye.",
+      "lead": "Každý host je jedno místo, kam se web nasazuje (production, staging, …). Má zdrojovou a cílovou složku na tomto počítači a kroky sestavení.",
       "addHost": "Přidat hosta",
       "addFirstHost": "Přidat prvního hosta",
       "emptyTitle": "Žádný host pro deploy",
@@ -2235,7 +2235,7 @@
       "name": "Název (slug)",
       "namePlaceholder": "production",
       "nameHelp": "Jedinečný identifikátor pro příkazový řádek a log deploye. Po vytvoření ho nejde změnit.",
-      "sshTitle": "Vzdálený server (vyžaduje plugin pro deploy)",
+      "sshTitle": "Vzdálený server (jen poznámka)",
       "sshHost": "SSH host",
       "sshHostPlaceholder": "192.168.1.10",
       "sshUser": "SSH uživatel",
@@ -2270,12 +2270,12 @@
       "rules": {
         "nameRequired": "Zadejte název",
         "nameFormat": "Jen malá písmena, číslice, pomlčky a podtržítka",
-        "sshHostRequired": "Zadejte SSH host",
-        "sshUserRequired": "Zadejte SSH uživatele",
-        "remotePathRequired": "Zadejte vzdálenou cestu",
         "branchRequired": "Zadejte větev",
         "localPathsRequired": "Vyplňte zdrojovou i cílovou cestu"
-      }
+      },
+      "sshHelp": "WDC nasazuje jen mezi složkami na tomto počítači. Údaje o serveru se ukládají pro vaši informaci.",
+      "deployFromBranch": "Nasazovat větev gitu",
+      "deployFromBranchHelp": "Zapnuto: release obsahuje větev tak, jak je v commitu. Vypnuto: je to kopie zdrojové složky včetně souborů mimo commit."
     },
     "wizard": {
       "step1Title": "Údaje o hostovi",
@@ -2479,9 +2479,6 @@
     "errors": {
       "loadFailed": "Nepodařilo se načíst stav deploye: {error}"
     },
-    "placeholders": {
-      "preflightRerun": "Opakované spuštění kontrol zatím není hotové"
-    },
     "health": {
       "ok": "OK",
       "slow": "Pomalé",
@@ -2491,21 +2488,63 @@
     },
     "diff": {
       "title": "Změny od posledního deploye",
-      "noNewCommits": "Žádné nové commity od posledního deploye",
       "commits": "Commity:",
-      "composerChanged": "composer.lock se změnil, závislosti se na vzdáleném hostu nainstalují znovu",
+      "composerChanged": "Změnil se composer.lock.",
       "files": "Soubory:",
-      "showCommits": "Zobrazit {n} commitů"
+      "showCommits": "Zobrazit commity",
+      "nothing": "Od posledního nasazení se nic nezměnilo.",
+      "failed": "Změny se nepodařilo zjistit: {error}",
+      "unknown": {
+        "no_git": "Zdrojová složka není v gitovém repozitáři, změny tedy nejde zjistit.",
+        "branch_not_found": "Repozitář nemá větev {branch}.",
+        "nothing_to_compare": "Živý release zatím nemá zapsaný commit. Změny uvidíte po dalším nasazení.",
+        "commit_gone": "Commit živého releasu už v repozitáři není."
+      },
+      "onBranch": "na větvi {branch}",
+      "filesValue": "přidané {added}, změněné {modified}, smazané {removed}",
+      "uncommitted": "{n} soubor není v commitu, nasadí se taky. | {n} soubory nejsou v commitu, nasadí se taky. | {n} souborů není v commitu, nasadí se taky."
     },
     "preflight": {
-      "title": "Kontroly před deployem",
+      "title": "Kontroly před nasazením",
       "rerun": "Spustit znovu",
+      "run": "Spustit kontroly",
+      "lead": "Zkontroluje zdrojovou složku: stav gitu, syntaxi PHP, jestli se aplikace spustí, schéma Doctrine a manifest Vite. S deployem se samy nespouštějí.",
+      "failed": "Kontroly se nepodařilo spustit: {error}",
+      "output": "Zobrazit výstup",
+      "folderOnly": "Kontroly čtou zdrojovou složku. Tenhle host nasazuje větev {branch}, ta se může lišit.",
+      "states": {
+        "pass": "V pořádku",
+        "warn": "Upozornění",
+        "fail": "Chyba",
+        "skip": "Přeskočeno"
+      },
       "checks": {
-        "git_status": "Stav pracovního stromu gitu",
-        "php_lint": "php -l na změněných souborech",
-        "di_container": "Ověření DI kontejneru Nette",
-        "schema_validate": "Kontrola schématu Doctrine",
-        "manifest_check": "Manifest Vite existuje"
+        "source": "Zdrojová složka",
+        "git_status": "Git",
+        "php_lint": "Syntaxe PHP",
+        "di_container": "Start aplikace",
+        "schema_validate": "Schéma Doctrine",
+        "manifest_check": "Manifest Vite"
+      },
+      "results": {
+        "source_missing": "Složka neexistuje.",
+        "git_clean": "Všechno je uložené v commitu.",
+        "git_dirty": "Mimo commit: {n} soubor | Mimo commit: {n} soubory | Mimo commit: {n} souborů",
+        "git_none": "Složka není v gitovém repozitáři.",
+        "lint_ok": "V pořádku: {n} soubor | V pořádku: {n} soubory | V pořádku: {n} souborů",
+        "lint_ok_capped": "Prvních {n} souborů je v pořádku, zbytek se nekontroloval.",
+        "lint_errors": "S chybou: {n} soubor | S chybou: {n} soubory | S chybou: {n} souborů",
+        "lint_nothing": "Není co kontrolovat, žádný soubor PHP.",
+        "php_missing": "PHP se nepodařilo spustit.",
+        "console_ok": "Konzole se spustí, DI kontejner se sestaví.",
+        "console_failed": "Konzole se nespustí.",
+        "console_none": "Projekt nemá bin/console ani artisan.",
+        "schema_ok": "Databáze odpovídá entitám.",
+        "schema_differs": "Databáze entitám neodpovídá.",
+        "schema_none": "Projekt nemá příkaz pro kontrolu schématu Doctrine.",
+        "manifest_ok": "Manifest existuje.",
+        "manifest_missing": "Projekt používá Vite, ale sestavený manifest chybí. Spusťte build frontendu.",
+        "manifest_none": "Projekt Vite nepoužívá."
       }
     },
     "waterfall": {
@@ -2596,7 +2635,8 @@
       "ageJustNow": "před {n} s",
       "ageMinutes": "před {n} min",
       "ageHours": "před {n} h",
-      "ageDays": "před {n} d"
+      "ageDays": "před {n} d",
+      "noPaths": "V Nastavení doplňte zdrojovou a cílovou složku."
     },
     "history": {
       "title": "Historie deployů",
@@ -2619,7 +2659,7 @@
     "confirmModal": {
       "title": "Potvrzení deploye",
       "alertTitle": "Chystáte se spustit deploy {domain} → {host}",
-      "alertBody": "Nasadí se nejnovější commit. Nejdřív proběhnou kontroly před deployem. Po přepnutí symlinku už deploy zrušit nejde, jde jen vrátit (rollback).",
+      "alertBody": "Nasadí se soubory tak, jak teď jsou, nebo větev gitu, kterou má host nastavenou. Po přepnutí už deploy zrušit nejde, jde jen vrátit (rollback).",
       "typeHostLabel": "Pro potvrzení napište název hosta",
       "typeHostSuffix": ":",
       "mismatch": "Neshoduje se, napište přesně „{host}“.",
@@ -2659,8 +2699,8 @@
       "targetPlaceholder": "Vyberte cíl",
       "targetAria": "Cílový host",
       "allHosts": "Všichni hosti",
-      "branchPlaceholder": "větev (volitelné)",
-      "branchAria": "Větev",
+      "branchPlaceholder": "větev gitu (volitelné)",
+      "branchAria": "Větev gitu k nasazení; prázdné pole nasadí to, co má host nastavené",
       "withSnapshot": "Se snapshotem DB",
       "withSnapshotTip": "Před deployem uloží databázi. Obnovíte ji v Nastavení → Snapshoty.",
       "deployOne": "Deploy",

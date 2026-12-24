@@ -2,7 +2,7 @@
   <!--
     Phase 7.5+++ Deploy detail redesign — quick-deploy inline form.
     Sits above the host grid as a one-row toolbar so an operator can:
-      • pick a branch override (defaults to host's branch when blank)
+      • deploy a git branch instead of what the host is set to
       • toggle a pre-deploy DB snapshot
       • fire a deploy at one host or all hosts in a single click
     Skips the confirm modal — used when the deploy is "obvious"
@@ -166,7 +166,7 @@ async function onPreview(): Promise<void> {
   previewBusy.value = true
   try {
     previewPlan.value = await dryRunDeploy(props.domain, targetHost.value, {
-      branch: branch.value || undefined,
+      branch: branch.value.trim() || undefined,
     })
     previewOpen.value = true
   } catch (e) {
@@ -193,7 +193,10 @@ async function onFire(): Promise<void> {
   busy.value = true
   try {
     if (targetHost.value === '__all__') {
-      const id = await store.startGroupDeploy(props.domain, props.hosts, { snapshot: snapshot.value })
+      const id = await store.startGroupDeploy(props.domain, props.hosts, {
+        snapshot: snapshot.value,
+        branch: branch.value.trim() || undefined,
+      })
       ElMessage.success(t('deploy.quickBar.startedGroup', { id: id.slice(0, 8) }))
     } else {
       // Single-host deploy. Bypass modal by calling the store directly.
@@ -203,7 +206,7 @@ async function onFire(): Promise<void> {
         snapshot: snapshot.value
           ? { include: true, retentionDays: 30 }
           : undefined,
-        branch: branch.value || undefined,
+        branch: branch.value.trim() || undefined,
       })
       ElMessage.success(t('deploy.quickBar.started'))
     }

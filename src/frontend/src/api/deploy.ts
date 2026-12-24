@@ -125,7 +125,7 @@ export function startDeploy(
     snapshot?: { include: boolean; retentionDays?: number }
     /** Phase 7.5+++ — explicit local-loopback paths override settings. */
     localPaths?: { source: string; target: string }
-    /** Phase 7.5+++ — specific branch override (defaults to host setting). */
+    /** Git branch to deploy instead of what the host is set to. */
     branch?: string
   },
 ): Promise<StartDeployResponseDto> {
@@ -214,6 +214,8 @@ export interface DeployHostConfig {
   sshPort: number
   remotePath: string
   branch: string
+  /** Deploy that branch as committed. Off or undefined deploys the source folder as it is. */
+  deployFromBranch?: boolean
   phpBinaryPath?: string
   composerInstall: boolean
   runMigrations: boolean
@@ -501,13 +503,13 @@ export async function rollbackDeployGroup(
 export async function startDeployGroup(
   domain: string,
   hosts: string[],
-  options?: { snapshot?: boolean },
+  options?: { snapshot?: boolean; branch?: string },
 ): Promise<StartGroupResult> {
   return request<StartGroupResult>(
     `${PREFIX}/sites/${encodeURIComponent(domain)}/groups`,
     {
       method: 'POST',
-      body: JSON.stringify({ hosts, snapshot: options?.snapshot ?? false }),
+      body: JSON.stringify({ hosts, snapshot: options?.snapshot ?? false, branch: options?.branch }),
     },
   )
 }
@@ -577,6 +579,40 @@ export async function testNotification(
   )
 }
 
+/** What a deploy of the host would change against its live release. */
+export interface DeployChanges {
+  /** False when there is nothing to compare; `reason` says why. */
+  known: boolean
+  reason: 'ok' | 'no_git' | 'branch_not_found' | 'nothing_to_compare' | 'commit_gone'
+  branch: string | null
+  commits: { sha: string; message: string; author: string }[]
+  filesAdded: number
+  filesRemoved: number
+  filesModified: number
+  uncommitted: number
+  composerLockChanged: boolean
+}
+
+export interface DeployCheck {
+  name: string
+  state: 'pass' | 'warn' | 'fail' | 'skip'
+  /** Key of the sentence in `deploy.preflight.results`. */
+  code: string
+  count: number
+  output: string | null
+}
+
+const hostPath = (domain: string, host: string) =>
+  `${PREFIX}/sites/${encodeURIComponent(domain)}/hosts/${encodeURIComponent(host)}`
+
+export function fetchDeployChanges(domain: string, host: string): Promise<DeployChanges> {
+  return request(`${hostPath(domain, host)}/changes`)
+}
+
+export function runDeployChecks(domain: string, host: string): Promise<{ checks: DeployCheck[]; branch: string | null }> {
+  return request(`${hostPath(domain, host)}/checks`, { method: 'POST' })
+}
+
 /**
  * Phase 7.5+++ — dry-run preview of a deploy. Returns the resolved
  * plan (release id, hooks that would fire, retention impact, etc.)
@@ -594,6 +630,9 @@ export interface DryRunDeployResult {
   lastSuccessfulDeployAt: string | null
   sourceUnchangedSinceLastDeploy: boolean | null
   branch: string | null
+  commit?: string | null
+  /** True when the release is the branch as committed, false when it is a copy of the folder. */
+  fromBranch?: boolean
   sharedDirs: string[]
   sharedFiles: string[]
   keepReleases: number
