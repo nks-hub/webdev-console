@@ -1492,7 +1492,8 @@
       "shaMismatch": "The downloaded {name} {version} file does not match the catalog checksum, so it was not installed. Pick another version.",
       "noBuild": "{name} {version} has no build for this computer. Pick another version.",
       "cancelled": "Installing {name} {version} was cancelled.",
-      "generic": "Installing {name} {version} failed: {err}"
+      "generic": "Installing {name} {version} failed: {err}",
+      "moduleDownload": "{name} {version} was not installed because the mod_fcgid module, which it needs to start, could not be downloaded. Check your internet connection and try again."
     },
     "installedCount": "{n} installed | {n} installed",
     "availableCount": "{n} available version | {n} available versions",
@@ -2893,7 +2894,10 @@
     "unsavedHint": "You have unsaved changes. Save them with Save & Apply or Ctrl+S.",
     "noConfigHint": "The config file is usually created the first time the service starts. Start it, then reload this page.",
     "generatedTitle": "WDC writes this file itself",
-    "generatedHint": "WDC rewrites it on the next change to a site, a port or a PHP version, and your edits are lost. Make lasting changes in the app (Sites, Settings)."
+    "generatedHint": "WDC rewrites it on the next change to a site, a port or a PHP version, and your edits are lost. Make lasting changes in the app (Sites, Settings).",
+    "unusedTitle": "{name} does not read this file",
+    "unusedHint": "WDC starts it with command line arguments only. Changes are saved, but they do not affect the running service.",
+    "savedUnused": "Saved, but {name} does not read this file, so nothing changes."
   },
   "settingsToast": {
     "ssoFailed": "SSO sign-in failed: {err}",
@@ -3058,7 +3062,7 @@
       "catalogUrlHint": "The catalog binaries (Apache, PHP, MySQL…) and plugins are downloaded from. Leave empty for the default wdc.nks-hub.cz. Use your own address for a company catalog.",
       "mysqlRootMissing": "No password is stored yet. The app stores one itself when it first sets up MySQL.",
       "catalogReachable": "The catalog responds ({service} {version})",
-      "pluginAutoSyncHint": "On start and then every 6 hours, fetches the plugin list from the catalog and downloads missing versions. The NKS_WDC_PLUGIN_AUTOSYNC=1 environment variable takes precedence.",
+      "pluginAutoSyncHint": "On start and then every 6 hours, fetches the plugin list from the catalog and downloads missing versions. Newer versions are used after WDC restarts. The NKS_WDC_PLUGIN_AUTOSYNC=1 environment variable takes precedence.",
       "mysqlRootHint": "Fill it in if the root password was changed outside the app (your own MySQL install, a MAMP import, a manual change). The app only stores a copy and does not change the password in MySQL.",
       "pluginCatalogLine": "Plugins in the catalog: {count} · downloaded: {cached} · last sync: {ago}",
       "catalogUnreachable": "The catalog cannot be reached: {err}. Check the address and your internet connection.",

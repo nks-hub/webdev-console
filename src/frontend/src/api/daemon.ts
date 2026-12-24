@@ -1388,11 +1388,16 @@ export const refreshBinaryCatalog = () =>
 export const uninstallBinary = (app: string, version: string) =>
   json<void>(`/api/binaries/${encodeURIComponent(app)}/${encodeURIComponent(version)}`, { method: 'DELETE' })
 
+export const syncPluginCatalog = (): Promise<{ catalogCount?: number; installedThisCall?: number }> =>
+  json('/api/plugins/catalog/sync', { method: 'POST' })
+
 // Service config
 export interface ConfigFile {
   name: string
   path: string
   content: string
+  /** False when the service never reads the file. */
+  usedByService?: boolean
 }
 export const fetchServiceConfig = (id: string): Promise<{ serviceId: string; files: ConfigFile[] }> =>
   json(`/api/services/${id}/config`)

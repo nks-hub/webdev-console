@@ -1515,7 +1515,7 @@ const telemetryCrashReports = ref(false)
 const settingsLoaded = ref(false)
 
 // Backup management
-import { catalogBase, createBackup, DaemonError, isCatalogUrlAllowed, listMcpKinds, setDefaultPhp } from '../../api/daemon'
+import { catalogBase, createBackup, DaemonError, isCatalogUrlAllowed, listMcpKinds, setDefaultPhp, syncPluginCatalog } from '../../api/daemon'
 const backupCreating = ref(false)
 
 async function manualBackup() {
@@ -2024,12 +2024,7 @@ async function syncPluginsNow() {
   syncingPlugins.value = true
   pluginSyncStatus.value = null
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/plugins/catalog/sync`, {
-      method: 'POST',
-      headers: authHeaders(),
-    })
-    if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
-    const result = await r.json()
+    const result = await syncPluginCatalog()
     const msg = t('settings.advanced.pluginSyncResult', { count: result.catalogCount ?? 0, installed: result.installedThisCall ?? 0 })
     pluginSyncStatus.value = { ok: true, message: msg }
     ElMessage.success(msg)
@@ -2037,9 +2032,11 @@ async function syncPluginsNow() {
     // freshly-completed refresh without a tab navigation.
     await loadPluginCatalogStatus()
   } catch (e) {
-    const msg = errorMessage(e)
+    const msg = e instanceof DaemonError && e.code === 'catalog_unreachable'
+      ? t('settings.advanced.catalogUnreachable', { err: e.detail })
+      : t('settingsToast.pluginSyncFailed', { err: errorMessage(e) })
     pluginSyncStatus.value = { ok: false, message: msg }
-    ElMessage.error(t('settingsToast.pluginSyncFailed', { err: msg }))
+    ElMessage.error(msg)
   } finally {
     syncingPlugins.value = false
   }

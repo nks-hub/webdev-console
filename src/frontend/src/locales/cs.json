@@ -1492,7 +1492,8 @@
       "shaMismatch": "Stažený soubor {name} {version} nesouhlasí s kontrolním součtem v katalogu, proto se nenainstaloval. Vyberte jinou verzi.",
       "noBuild": "{name} {version} nemá build pro tento počítač. Vyberte jinou verzi.",
       "cancelled": "Instalace {name} {version} byla zrušena.",
-      "generic": "Instalace {name} {version} selhala: {err}"
+      "generic": "Instalace {name} {version} selhala: {err}",
+      "moduleDownload": "{name} {version} se nenainstaloval, protože se nepodařilo stáhnout modul mod_fcgid, bez kterého se nespustí. Zkontrolujte připojení k internetu a zkuste to znovu."
     },
     "installedCount": "{n} nainstalovaný | {n} nainstalované | {n} nainstalovaných",
     "availableCount": "{n} dostupná verze | {n} dostupné verze | {n} dostupných verzí",
@@ -2893,7 +2894,10 @@
     "unsavedHint": "Máte neuložené změny. Uložte je tlačítkem Uložit a použít nebo zkratkou Ctrl+S.",
     "noConfigHint": "Konfigurační soubor obvykle vznikne při prvním spuštění služby. Spusťte ji a potom stránku obnovte.",
     "generatedTitle": "Tento soubor WDC vytváří samo",
-    "generatedHint": "Při další změně webu, portu nebo verze PHP ho WDC přepíše a vaše úpravy zmizí. Trvalé nastavení změňte v aplikaci (Weby, Nastavení)."
+    "generatedHint": "Při další změně webu, portu nebo verze PHP ho WDC přepíše a vaše úpravy zmizí. Trvalé nastavení změňte v aplikaci (Weby, Nastavení).",
+    "unusedTitle": "Služba {name} tenhle soubor nečte",
+    "unusedHint": "WDC ji spouští jen s parametry na příkazové řádce. Změny se uloží, ale na běh služby nemají vliv.",
+    "savedUnused": "Uloženo, ale služba {name} tenhle soubor nečte, takže se nic nezmění."
   },
   "settingsToast": {
     "ssoFailed": "Přihlášení přes SSO selhalo: {err}",
@@ -3058,7 +3062,7 @@
       "catalogUrlHint": "Katalog, ze kterého se stahují binárky (Apache, PHP, MySQL…) a pluginy. Nechte prázdné pro výchozí wdc.nks-hub.cz. Vlastní adresu použijte pro firemní katalog.",
       "mysqlRootMissing": "Heslo zatím není uložené. Aplikace si ho uloží sama, až poprvé připraví MySQL.",
       "catalogReachable": "Katalog odpovídá ({service} {version})",
-      "pluginAutoSyncHint": "Při startu a pak každých 6 hodin stáhne seznam pluginů z katalogu a doplní chybějící verze. Proměnná prostředí NKS_WDC_PLUGIN_AUTOSYNC=1 má přednost.",
+      "pluginAutoSyncHint": "Při startu a pak každých 6 hodin stáhne seznam pluginů z katalogu a doplní chybějící verze. Novější verze se začnou používat po restartu WDC. Proměnná prostředí NKS_WDC_PLUGIN_AUTOSYNC=1 má přednost.",
       "mysqlRootHint": "Vyplňte, pokud jste heslo uživatele root změnili mimo aplikaci (vlastní instalace MySQL, import z MAMP, ruční změna). Aplikace si uloží jen kopii, heslo v MySQL nemění.",
       "pluginCatalogLine": "Pluginů v katalogu: {count} · staženo: {cached} · poslední synchronizace: {ago}",
       "catalogUnreachable": "Katalog nejde zastihnout: {err}. Zkontrolujte adresu a připojení k internetu.",

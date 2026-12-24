@@ -28,6 +28,7 @@ const ERROR_KEYS: Record<string, string> = {
   not_an_archive: 'notAnArchive',
   sha_mismatch: 'shaMismatch',
   no_build_for_platform: 'noBuild',
+  module_download_failed: 'moduleDownload',
   cancelled: 'cancelled',
 }
 

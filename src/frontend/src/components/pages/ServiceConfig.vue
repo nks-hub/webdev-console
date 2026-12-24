@@ -82,6 +82,14 @@
           :title="t('serviceConfig.generatedTitle')"
           :description="t('serviceConfig.generatedHint')"
         />
+        <el-alert
+          v-if="activeFile.usedByService === false"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="t('serviceConfig.unusedTitle', { name: displayName })"
+          :description="t('serviceConfig.unusedHint')"
+        />
         <div class="file-meta">
           <div class="meta-row">
             <span class="meta-label">{{ t('serviceConfig.meta.path') }}</span>
@@ -358,6 +366,7 @@ async function saveCurrent() {
   const id = serviceId.value
   const name = displayName.value
   const { path } = activeFile.value
+  const unused = activeFile.value.usedByService === false
   const content = editingContent.value
   saving.value = true
   try {
@@ -381,7 +390,8 @@ async function saveCurrent() {
       dirtyFiles.delete(path)
       if (activeFilePath.value === path) onTabChange()
     }
-    if (result.applied) ElMessage.success(t('serviceConfig.savedApplied', { name }))
+    if (unused) ElMessage.warning(t('serviceConfig.savedUnused', { name }))
+    else if (result.applied) ElMessage.success(t('serviceConfig.savedApplied', { name }))
     else ElMessage.warning(t('serviceConfig.savedNotApplied', { name, msg: result.message }))
   } catch (err: unknown) {
     ElMessage.error(t('serviceConfig.saveFailed', { err: cleanError(err) }))
