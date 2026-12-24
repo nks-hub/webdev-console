@@ -483,6 +483,16 @@ export const listMcpGrants = (
   return json(`/api/mcp/grants${qs ? `?${qs}` : ''}`)
 }
 
+/** Every rule; the daemon returns at most 500 per request. */
+export async function listAllMcpGrants(includeRevoked = false): Promise<McpGrantRow[]> {
+  const rows: McpGrantRow[] = []
+  for (let page = 1; ; page++) {
+    const { entries, totalPages } = await listMcpGrants(includeRevoked, page, 500)
+    rows.push(...entries)
+    if (entries.length === 0 || page >= (totalPages ?? 1)) return rows
+  }
+}
+
 export interface McpGrantUpdateBody {
   minCooldownSeconds?: number
   expiresAt?: string | null  // null = make permanent
@@ -750,6 +760,8 @@ export interface BackupEntry {
   path: string
   size: number
   createdUtc: string
+  /** False for a damaged file, which holds nothing to restore. */
+  readable?: boolean
 }
 export const fetchBackups = () =>
   json<{ count: number; backups: BackupEntry[] }>('/api/backup/list')
@@ -1209,11 +1221,12 @@ export const fetchOnboardingState = (): Promise<OnboardingState> =>
 export interface OnboardingCompletion {
   completed: boolean
   /** What happened to the sample localhost site; `error` also covers a site that was created but not fully applied. */
-  site?: { state: 'created' | 'exists' | 'failed'; error: string | null }
+  site?: { state: 'created' | 'exists' | 'failed' | 'skipped'; error: string | null }
 }
 
-export const completeOnboarding = (): Promise<OnboardingCompletion> =>
-  json('/api/onboarding/complete', { method: 'POST' })
+/** Marks the wizard as done and, unless told otherwise, creates the sample localhost site. */
+export const completeOnboarding = (seedSite = true): Promise<OnboardingCompletion> =>
+  json(`/api/onboarding/complete${seedSite ? '' : '?seedSite=false'}`, { method: 'POST' })
 
 export const enablePlugin = (id: string) =>
   json<void>(`/api/plugins/${id}/enable`, { method: 'POST' })

@@ -406,14 +406,14 @@ async function installCa() {
 // Idempotent completion: always write the local LS flag first (so we don't
 // re-open even if the daemon POST fails), then try the server-side flag with
 // retries. Returns the daemon's answer, or null when it could not be reached.
-async function markCompleted(): Promise<OnboardingCompletion | null> {
+async function markCompleted(seedSite = true): Promise<OnboardingCompletion | null> {
   writeLocalFlag(LS_COMPLETED, true)
   if (dontShowAgain.value) writeLocalFlag(LS_DONTSHOW, true)
 
   // Two quick retries — the POST can race with daemon boot / token rotation.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return await completeOnboarding()
+      return await completeOnboarding(seedSite)
     } catch (e) {
       if (attempt === 2) {
         console.warn('[onboarding] server complete failed after retries', e)
@@ -456,7 +456,7 @@ function onKeydownCapture(e: KeyboardEvent) {
 
 function onDismiss() {
   dismissedThisSession = true
-  if (dontShowAgain.value) void markCompleted()
+  if (dontShowAgain.value) void markCompleted(false)
 }
 
 async function createSampleSite() {

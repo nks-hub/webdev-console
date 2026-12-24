@@ -91,11 +91,15 @@ internal static class OnboardingEndpoints
             });
         });
 
-        app.MapPost("/api/onboarding/complete", async (SiteManager siteManager, SiteOrchestrator siteOrch, BinaryManager bm, SettingsStore settings) =>
+        app.MapPost("/api/onboarding/complete", async (SiteManager siteManager, SiteOrchestrator siteOrch, BinaryManager bm, SettingsStore settings, bool? seedSite = null) =>
         {
             var flagFile = CompletedFlag;
             Directory.CreateDirectory(Path.GetDirectoryName(flagFile)!);
             File.WriteAllText(flagFile, DateTime.UtcNow.ToString("O"));
+
+            // Closing the wizard for good is not a request for a site.
+            if (seedSite == false)
+                return Results.Ok(new { completed = true, site = new { state = "skipped", error = (string?)null } });
 
             // What happened to the localhost site: "exists", "created" or "failed",
             // so the wizard does not announce a site that is not there.
