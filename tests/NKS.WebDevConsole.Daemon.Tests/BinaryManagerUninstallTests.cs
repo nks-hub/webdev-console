@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using NKS.WebDevConsole.Core.Models;
 using NKS.WebDevConsole.Daemon.Binaries;
 
 namespace NKS.WebDevConsole.Daemon.Tests;
@@ -22,6 +23,17 @@ public sealed class BinaryManagerUninstallTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(Path.GetDirectoryName(_dir)!, recursive: true); } catch { /* another test may use it */ }
+    }
+
+    [Fact]
+    public void Windows_on_arm_uses_x64_where_there_is_no_arm_build()
+    {
+        static BinaryRelease Release(string app, string os, string arch) => new(app, "1.0.0", "1.0", "https://example.com/a.zip", os, arch, "zip", "test");
+        BinaryRelease[] all = [Release("mkcert", "windows", "arm64"), Release("mkcert", "windows", "x64"), Release("php", "windows", "x64"), Release("php", "linux", "x64")];
+
+        Assert.Equal([("mkcert", "arm64"), ("php", "x64")], BinaryManager.ForPlatform(all, "windows", "arm64").Select(r => (r.App, r.Arch)));
+        Assert.Equal([("mkcert", "x64"), ("php", "x64")], BinaryManager.ForPlatform(all, "windows", "x64").Select(r => (r.App, r.Arch)));
+        Assert.Empty(BinaryManager.ForPlatform(all, "linux", "arm64"));
     }
 
     [Fact]

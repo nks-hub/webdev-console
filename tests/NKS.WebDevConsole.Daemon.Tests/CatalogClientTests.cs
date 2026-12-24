@@ -334,6 +334,27 @@ public sealed class CatalogClientTests
         Assert.Equal("zip", php.ArchiveType);
     }
 
+    [Fact]
+    public async Task RefreshAsync_SkipsArchivesThatCannotBeInstalled()
+    {
+        static object Download(string type) => new { url = $"https://example.com/mariadb.{type}", os = "windows", arch = "x64", archive_type = type };
+        var client = MakeClient(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            apps = new
+            {
+                mariadb = new
+                {
+                    name = "mariadb",
+                    releases = new[] { new { version = "99.1.0", major_minor = "99.1", downloads = new[] { Download("msi"), Download("zip") } } },
+                },
+            },
+        }));
+
+        await client.RefreshAsync();
+
+        Assert.Equal("zip", Assert.Single(client.ForApp("mariadb"), r => r.Version == "99.1.0").ArchiveType);
+    }
+
     /// <summary>
     /// Regression: after a successful refresh populates external + fallback,
     /// a subsequent fetch failure must not collapse the cache back to the

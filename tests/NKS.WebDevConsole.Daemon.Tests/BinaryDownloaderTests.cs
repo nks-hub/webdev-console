@@ -232,9 +232,18 @@ public sealed class BinaryDownloaderTests : IDisposable
         var dest = Path.Combine(_tempDir, "out");
         await _sut.ExtractAsync(srcPath, dest);
 
-        // Cloudflared filename is detected and canonicalized to cloudflared.exe
-        Assert.True(File.Exists(Path.Combine(dest, "cloudflared.exe")));
+        // The name the plugin looks for on this system.
+        Assert.True(File.Exists(Path.Combine(dest, OperatingSystem.IsWindows() ? "cloudflared.exe" : "cloudflared")));
     }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("zip", true)]
+    [InlineData("TAR.GZ", true)]
+    [InlineData("binary", true)]
+    [InlineData("msi", false)]
+    public void Supports_KnowsWhatExtractAsyncCanUnpack(string? archiveType, bool supported) =>
+        Assert.Equal(supported, BinaryDownloader.Supports(archiveType));
 
     [Fact]
     public async Task ExtractAsync_SingleFileNonCloudflared_KeepsOriginalName()

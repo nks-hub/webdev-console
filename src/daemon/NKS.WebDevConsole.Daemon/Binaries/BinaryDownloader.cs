@@ -165,6 +165,10 @@ public sealed class BinaryDownloader
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    /// <summary>Whether <see cref="ExtractAsync"/> can unpack the catalog's archive type; no type means zip.</summary>
+    internal static bool Supports(string? archiveType) =>
+        archiveType?.ToLowerInvariant() is null or "" or "zip" or "tar.gz" or "tgz" or "tar.xz" or "txz" or "exe" or "bin" or "binary";
+
     public async Task<string> ExtractAsync(
         string archivePath,
         string destinationDir,
@@ -185,16 +189,17 @@ public sealed class BinaryDownloader
         // with no extension at all — Path.GetExtension on
         // "mkcert-v1.4.4-darwin-arm64" returns ".4-darwin-arm64", which is
         // why we also accept the explicit catalog hint "bin"/"exe").
-        if (hint is "bin" or "exe" || ext is ".exe" or ".bin" or "")
+        if (hint is "bin" or "binary" or "exe" || ext is ".exe" or ".bin" or "")
         {
             var guessedName = Path.GetFileName(archivePath);
             // Re-name single-file binaries to their canonical executable name so
             // ResolveExecutable in BinaryManager can find them by looking for
             // `{app}.exe` / `{app}` in the install dir. Guess from the filename
-            // stem — cloudflared-windows-amd64.exe → cloudflared.exe.
+            // stem — cloudflared-windows-amd64.exe → cloudflared.exe. The plugin
+            // looks for the name without .exe on macOS and Linux.
             var stem = Path.GetFileNameWithoutExtension(guessedName);
             var canonical = stem.Contains("cloudflared", StringComparison.OrdinalIgnoreCase)
-                ? "cloudflared.exe"
+                ? OperatingSystem.IsWindows() ? "cloudflared.exe" : "cloudflared"
                 : guessedName;
             var dest = Path.Combine(destinationDir, canonical);
             await Task.Run(() => File.Copy(archivePath, dest, overwrite: true), ct);

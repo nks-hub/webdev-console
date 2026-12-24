@@ -28,6 +28,7 @@ public sealed class BinaryManager
     private readonly ILogger<BinaryManager> _logger;
     private readonly IBinaryInstalledEventBus? _eventBus;
     private readonly string _root;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _installLocks = new(StringComparer.OrdinalIgnoreCase);
 
     // Back-compat constructor keeps older call sites (e.g. tests that
     // new-up a BinaryManager directly) working without plumbing the bus
@@ -107,6 +108,19 @@ public sealed class BinaryManager
     }
 
     /// <summary>
+    /// The builds of <paramref name="releases"/> that run on the given platform. Windows on ARM
+    /// emulates x64, and hardly any app has an ARM build for Windows, so x64 fills the gaps there.
+    /// </summary>
+    public static IEnumerable<BinaryRelease> ForPlatform(IEnumerable<BinaryRelease> releases, string os, string arch)
+    {
+        var ours = releases.Where(r => r.Os == os).ToList();
+        var native = ours.Where(r => r.Arch == arch).ToList();
+        if (os != "windows" || arch != "arm64") return native;
+        var covered = native.Select(r => (r.App.ToLowerInvariant(), r.Version)).ToHashSet();
+        return ours.Where(r => r.Arch == arch || (r.Arch == "x64" && !covered.Contains((r.App.ToLowerInvariant(), r.Version))));
+    }
+
+    /// <summary>
     /// List everything we have under ~/.wdc/binaries/.
     /// Scans the directory layout — does not require the catalog.
     /// Skips internal-state directories (anything starting with '.', and
@@ -157,7 +171,8 @@ public sealed class BinaryManager
 
     /// <summary>
     /// Ensure the requested binary is downloaded and extracted. Returns the install path.
-    /// Idempotent: if already installed, just returns the path.
+    /// Idempotent: if already installed, just returns the path. A second request for the same
+    /// version waits for the first, they would extract into the same folder.
     /// </summary>
     public async Task<InstalledBinary> EnsureInstalledAsync(
         string app,
@@ -166,18 +181,35 @@ public sealed class BinaryManager
         CancellationToken ct = default)
     {
         var installPath = GetInstallPath(app, version);
+        var gate = _installLocks.GetOrAdd(installPath, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await InstallAsync(app, version, installPath, progress, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<InstalledBinary> InstallAsync(
+        string app, string version, string installPath, IProgress<DownloadProgress>? progress, CancellationToken ct)
+    {
+        var cacheDir = Path.Combine(_root, ".cache");
         if (IsInstalled(app, version))
         {
             _logger.LogInformation("{App} {Version} already installed at {Path}", app, version, installPath);
+            // Older versions of WDC could leave an install without its extra files.
+            await CompleteInstallAsync(app, installPath, cacheDir, ct);
             return ToInstalled(app, version, installPath);
         }
 
         var (os, arch) = InstallPlatform();
-        var release = _catalog.Find(app, version, os, arch)
+        var release = ForPlatform(_catalog.ForApp(app), os, arch).FirstOrDefault(r => r.Version == version)
             ?? throw new BinaryInstallException("no_build_for_platform",
                 $"No catalog entry for {app} {version} ({os}/{arch}). Available: {string.Join(", ", _catalog.ForApp(app).Select(r => r.Version + " " + r.Os + "/" + r.Arch))}");
 
-        var cacheDir = Path.Combine(_root, ".cache");
         Directory.CreateDirectory(cacheDir);
 
         var archive = await _downloader.DownloadAsync(release, cacheDir, progress, ct);
@@ -192,6 +224,18 @@ public sealed class BinaryManager
         // readme/info files that ship alongside (e.g. Apache Lounge zips contain "-- Win64 VS18 --" and "ReadMe.txt").
         var allEntries = Directory.GetFileSystemEntries(tempExtract);
         var dirEntries = allEntries.Where(Directory.Exists).ToList();
+
+        // Before the folder counts as installed: a failure here leaves nothing behind, so installing again works.
+        try
+        {
+            await CompleteInstallAsync(app, dirEntries.Count == 1 ? dirEntries[0] : tempExtract, cacheDir, ct);
+        }
+        catch
+        {
+            Directory.Delete(tempExtract, recursive: true);
+            throw;
+        }
+
         if (dirEntries.Count == 1)
         {
             var inner = dirEntries[0];
@@ -213,9 +257,6 @@ public sealed class BinaryManager
 
         _logger.LogInformation("Installed {App} {Version} at {Path}", app, version, installPath);
 
-        // Post-install steps for specific apps
-        await PostInstallAsync(app, version, installPath, cacheDir, ct);
-
         // Notify subscribed plugin modules (Apache/MySQL/MariaDB/PHP/Redis)
         // so they can re-run their detection pass now that the binary exists
         // on disk. Replaces the lazy-init snippet each plugin used to have
@@ -231,31 +272,29 @@ public sealed class BinaryManager
     }
 
     /// <summary>
-    /// App-specific actions that have to run AFTER the base archive is extracted.
-    /// For Apache on Windows we fetch mod_fcgid (an external Apache Lounge module) into modules/.
+    /// Adds what the extracted archive of an app lacks. Apache on Windows needs mod_fcgid, a
+    /// separate Apache Lounge download: httpd.conf always loads it, so Apache does not start without it.
     /// </summary>
-    private async Task PostInstallAsync(string app, string version, string installPath, string cacheDir, CancellationToken ct)
+    private async Task CompleteInstallAsync(string app, string dir, string cacheDir, CancellationToken ct)
     {
-        if (!OperatingSystem.IsWindows()) return;
-
-        if (app.Equals("apache", StringComparison.OrdinalIgnoreCase))
+        if (OperatingSystem.IsWindows())
         {
-            await EnsureModFcgidAsync(installPath, cacheDir, ct);
-        }
-    }
-
-    private async Task EnsureModFcgidAsync(string apacheInstallPath, string cacheDir, CancellationToken ct)
-    {
-        var modulesDir = Path.Combine(apacheInstallPath, "modules");
-        var modFcgid = Path.Combine(modulesDir, "mod_fcgid.so");
-        if (File.Exists(modFcgid))
-        {
-            _logger.LogDebug("mod_fcgid already present at {Path}", modFcgid);
+            if (app.Equals("apache", StringComparison.OrdinalIgnoreCase)) await EnsureModFcgidAsync(dir, cacheDir, ct);
             return;
         }
 
-        // mod_fcgid is an external Apache Lounge module — single .so/.dll bundled in a zip.
-        // Hardcoded URL because the catalog API only tracks "primary" releases.
+        // Installed under the Windows name before; the plugin does not look for that one.
+        var misnamed = Path.Combine(dir, "cloudflared.exe");
+        if (app.Equals("cloudflared", StringComparison.OrdinalIgnoreCase) && File.Exists(misnamed))
+            File.Move(misnamed, Path.Combine(dir, "cloudflared"), overwrite: true);
+    }
+
+    private async Task EnsureModFcgidAsync(string apacheDir, string cacheDir, CancellationToken ct)
+    {
+        var module = Path.Combine(apacheDir, "modules", "mod_fcgid.so");
+        if (File.Exists(module)) return;
+
+        // The catalog API only tracks primary releases.
         var release = new BinaryRelease(
             App: "mod_fcgid",
             Version: "2.3.10",
@@ -268,31 +307,27 @@ public sealed class BinaryManager
             UserAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         );
 
+        var extracted = Path.Combine(cacheDir, $"mod_fcgid-{Guid.NewGuid():N}");
         try
         {
-            _logger.LogInformation("Fetching mod_fcgid (external Apache module) for Apache at {Path}", apacheInstallPath);
+            Directory.CreateDirectory(cacheDir);
+            _logger.LogInformation("Fetching mod_fcgid for Apache at {Path}", apacheDir);
             var archive = await _downloader.DownloadAsync(release, cacheDir, progress: null, ct: ct);
-            var tempExtract = Path.Combine(cacheDir, "mod_fcgid_extract");
-            if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, recursive: true);
-            await _downloader.ExtractAsync(archive, tempExtract, ct);
-
-            // Find mod_fcgid.so anywhere inside the extracted tree and copy into modules/
-            var so = Directory.GetFiles(tempExtract, "mod_fcgid.so", SearchOption.AllDirectories).FirstOrDefault();
-            if (so is null)
-            {
-                _logger.LogWarning("mod_fcgid.so not found in extracted archive");
-            }
-            else
-            {
-                Directory.CreateDirectory(modulesDir);
-                File.Copy(so, modFcgid, overwrite: true);
-                _logger.LogInformation("mod_fcgid installed at {Path}", modFcgid);
-            }
-            Directory.Delete(tempExtract, recursive: true);
+            await _downloader.ExtractAsync(archive, extracted, ct);
+            var so = Directory.GetFiles(extracted, "mod_fcgid.so", SearchOption.AllDirectories).FirstOrDefault()
+                ?? throw new FileNotFoundException("mod_fcgid.so is not in the archive");
+            Directory.CreateDirectory(Path.GetDirectoryName(module)!);
+            File.Copy(so, module, overwrite: true);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogWarning("mod_fcgid install failed (Apache will fall back to mod_proxy_fcgi): {Error}", ex.Message);
+            throw new BinaryInstallException("module_download_failed",
+                $"Apache needs the mod_fcgid module to start and it could not be downloaded: {ex.Message}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(extracted)) Directory.Delete(extracted, recursive: true); }
+            catch (IOException ex) { _logger.LogDebug(ex, "Leftover files in {Path}", extracted); }
         }
     }
 

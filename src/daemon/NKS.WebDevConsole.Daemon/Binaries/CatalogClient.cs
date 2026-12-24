@@ -140,6 +140,8 @@ public sealed class CatalogClient
                 {
                     foreach (var dl in release.Downloads ?? new())
                     {
+                        // Offered but not installable, such as the MariaDB .msi next to its .zip.
+                        if (!BinaryDownloader.Supports(dl.ArchiveType)) continue;
                         flattened.Add(new BinaryRelease(
                             App: appName,
                             Version: release.Version ?? "",
