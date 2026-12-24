@@ -71,6 +71,16 @@ public sealed class SiteErrorLogReaderTests : IDisposable
     }
 
     [Fact]
+    public void ErrorsOfEveryPhpVersionAreRead()
+    {
+        foreach (var version in new[] { "8.3", "8.4" })
+            File.WriteAllText(Path.Combine(_phpLogs, $"php{version}-errors.log"),
+                $"[13-Apr-2026 10:00:00 UTC] PHP Fatal error:  broken in {version}\n");
+
+        Assert.Equal(2, Messages("new.loc").Count);
+    }
+
+    [Fact]
     public void TwoSites_EachShowOnlyTheirOwnLog()
     {
         Vhost("a.loc", "    ErrorLog \"${APACHE_LOG_DIR}/a.loc-error.log\"\n");

@@ -45,8 +45,8 @@ internal static class SiteErrorLogReader
         var sources = apacheLogs
             .Select(path => (Paths: (IEnumerable<string>)[path], Source: "apache-error"))
             .ToList();
-        sources.Add((phpFpm, "php-fpm-error"));
-        sources.Add((phpWeb, "php-error"));
+        sources.AddRange(phpFpm.Select(path => (Paths: (IEnumerable<string>)[path], Source: "php-fpm-error")));
+        sources.AddRange(phpWeb.Select(path => (Paths: (IEnumerable<string>)[path], Source: "php-error")));
         return ErrorLogInspector.TailMultiple(sources, limit, since);
     }
 }

@@ -272,7 +272,8 @@ public sealed class McpToolCallsRepository
             @"SELECT tool_name AS ToolName,
                      COUNT(*) AS Count,
                      ROUND(AVG(duration_ms)) AS AvgDurationMs,
-                     MAX(danger_level) AS DangerLevel,
+                     CASE MAX(CASE danger_level WHEN 'destructive' THEN 2 WHEN 'mutate' THEN 1 ELSE 0 END)
+                          WHEN 2 THEN 'destructive' WHEN 1 THEN 'mutate' ELSE 'read' END AS DangerLevel,
                      SUM(CASE WHEN result_code != 'ok' THEN 1 ELSE 0 END) AS Errors
               FROM mcp_tool_calls
               WHERE called_at >= @Since

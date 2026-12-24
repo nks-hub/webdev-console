@@ -339,6 +339,25 @@ public sealed class McpToolCallsRepositoryTests
     }
 
     [Fact]
+    public async Task GetByTool_ReportsTheMostDangerousLevelSeen()
+    {
+        var (db, path) = NewDb();
+        try
+        {
+            var repo = new McpToolCallsRepository(db);
+            foreach (var (tool, level) in new[] { ("a", "destructive"), ("a", "read"), ("b", "mutate"), ("b", "destructive"), ("c", "read"), ("c", "mutate") })
+                await repo.InsertAsync(new McpToolCallRow { ToolName = tool, DangerLevel = level }, CancellationToken.None);
+
+            var levels = (await repo.GetByToolAsync(24, 10, CancellationToken.None)).ToDictionary(r => r.ToolName, r => r.DangerLevel);
+
+            Assert.Equal("destructive", levels["a"]);
+            Assert.Equal("destructive", levels["b"]);
+            Assert.Equal("mutate", levels["c"]);
+        }
+        finally { try { File.Delete(path); } catch { /* SQLite pool */ } }
+    }
+
+    [Fact]
     public async Task SearchQuery_MatchesToolNameOrArgs()
     {
         var (db, path) = NewDb();
