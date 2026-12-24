@@ -1,4 +1,3 @@
-using System.Net.Http.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -7,9 +6,9 @@ namespace NKS.WebDevConsole.Daemon.Services;
 /// <summary>
 /// Keeps the catalog's view of this device's last_seen_at fresh so the
 /// cloud admin UI shows "online" instead of "offline". The catalog
-/// updates last_seen_at inside POST /api/v1/sync/config (api_sync.py:86)
-/// and considers a device online when last_seen_at is less than 5 min
-/// old. A heartbeat every 60 s keeps the device comfortably inside that
+/// considers a device online when last_seen_at is less than 5 min
+/// old. The heartbeat must never go to /api/v1/sync/config: that route
+/// replaces the device's stored configuration with whatever it is sent. A heartbeat every 60 s keeps the device comfortably inside that
 /// window with room for one missed beat + network jitter.
 /// </summary>
 public sealed class CatalogHeartbeatService : BackgroundService
@@ -40,11 +39,9 @@ public sealed class CatalogHeartbeatService : BackgroundService
         try { await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken); }
         catch (OperationCanceledException) { return; }
 
-        // First heartbeat acts as the "device register on boot" — if the
-        // user was signed in on a previous session the row already exists;
-        // if they just logged in, this tick creates it. Failure is not
-        // surfaced: the next-tick retry is our queue, and the catalog
-        // being offline is not a user-visible concern.
+        // The device row is created by the config push right after sign-in.
+        // Failure is not surfaced: the next-tick retry is our queue, and the
+        // catalog being offline is not a user-visible concern.
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -78,7 +75,7 @@ public sealed class CatalogHeartbeatService : BackgroundService
         }
     }
 
-    private async Task SendHeartbeatAsync(CancellationToken ct)
+    internal async Task SendHeartbeatAsync(CancellationToken ct)
     {
         var token = _settings.GetString("sync", "accountToken");
         if (string.IsNullOrWhiteSpace(token)) return;  // not signed in
@@ -92,23 +89,16 @@ public sealed class CatalogHeartbeatService : BackgroundService
         client.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
-        // Minimal payload — catalog-api accepts an empty config and still
-        // bumps last_seen_at. Builds a valid SnapshotPush body shape
-        // without expensive daemon-wide config enumeration.
-        var body = new
-        {
-            device_id = deviceId,
-            payload = new
-            {
-                settings = new Dictionary<string, object?>(),
-                sites = Array.Empty<object>(),
-            },
-        };
+        var url = $"{catalogUrl}/api/v1/devices/{Uri.EscapeDataString(deviceId)}/heartbeat";
+        using var resp = await client.PostAsync(url, content: null, ct);
 
-        var resp = await client.PostAsJsonAsync(
-            $"{catalogUrl}/api/v1/sync/config",
-            body,
-            ct);
+        // 404/405: the device has not pushed a configuration yet, or the
+        // catalog predates the heartbeat route. Neither is worth a log line a minute.
+        if (resp.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed)
+        {
+            _logger.LogDebug("Catalog heartbeat not accepted ({Status})", (int)resp.StatusCode);
+            return;
+        }
 
         if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized
          || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
@@ -125,7 +115,7 @@ public sealed class CatalogHeartbeatService : BackgroundService
             _logger.LogInformation(
                 "Catalog heartbeat → {Status} {Url}",
                 (int)resp.StatusCode,
-                $"{catalogUrl}/api/v1/sync/config");
+                url);
             return;
         }
 
