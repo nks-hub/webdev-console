@@ -302,6 +302,7 @@ async function doInstall(app: string, label: string) {
       text: installErrorMessage(t, e, app, version),
       detail: installErrorDetail(e),
     }
+    if (!visible.value) ElMessage.error({ message: failures.value[app].text, duration: 8000, showClose: true })
   } finally {
     installing.value.delete(app)
   }

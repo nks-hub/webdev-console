@@ -97,20 +97,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { User, UserFilled } from '@element-plus/icons-vue'
 import { useAuthStore } from '../../stores/auth'
-import { fetchSettings, catalogLogin, catalogRegister } from '../../api/daemon'
+import { catalogBase, fetchSettings, catalogLogin, catalogRegister } from '../../api/daemon'
+import { useAppVersion } from '../../utils/appVersion'
+import { registerDevice } from '../../utils/cloudSync'
 import { errorMessage } from '../../utils/errors'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const { t } = useI18n()
-// The catalog address is edited in Settings > Account; this page only uses it.
-const catalogUrl = ref('')
+const appVersion = useAppVersion()
 
 const authEmail = ref('')
 const authPassword = ref('')
@@ -132,20 +133,18 @@ function errorText(raw: unknown): string {
   return t('login.errors.generic', { detail: msg })
 }
 
-async function loadCatalogUrl() {
-  try {
-    const data = await fetchSettings()
-    catalogUrl.value = data['daemon.catalogUrl'] || ''
-  } catch { /* offline — keep default */ }
-}
-
-function getCatalogUrl(): string {
-  return (catalogUrl.value || 'https://wdc.nks-hub.cz').replace(/\/$/, '')
+// Read for every sign-in: the page is kept alive, and an address remembered from
+// an earlier visit would send the password to the wrong server.
+async function currentCatalogUrl(): Promise<string> {
+  return catalogBase((await fetchSettings())['daemon.catalogUrl'])
 }
 
 async function doSsoLogin() {
   try {
-    await authStore.login(getCatalogUrl())
+    const url = await currentCatalogUrl()
+    await authStore.login(url)
+    await authStore.refreshProfile(url)
+    void registerDevice(authStore.token, appVersion.value.full)
     ElMessage.success(t('login.success'))
     goHome()
   } catch (err) {
@@ -170,10 +169,12 @@ async function submitForm() {
   authError.value = ''
   try {
     const call = registering.value ? catalogRegister : catalogLogin
-    const result = await call(getCatalogUrl(), authEmail.value, authPassword.value)
+    const url = await currentCatalogUrl()
+    const result = await call(url, authEmail.value, authPassword.value)
     authStore.setToken(result.token)
     localStorage.setItem('nks-wdc-catalog-email', result.email)
-    await authStore.refreshProfile(getCatalogUrl())
+    await authStore.refreshProfile(url)
+    void registerDevice(result.token, appVersion.value.full)
     authPassword.value = ''
     authPasswordAgain.value = ''
     ElMessage.success(`${t(registering.value ? 'login.registered' : 'login.success')}: ${result.email}`)
@@ -189,8 +190,6 @@ function goHome() {
   const redirect = (router.currentRoute.value.query.redirect as string | undefined) || '/'
   void router.replace(redirect)
 }
-
-onMounted(loadCatalogUrl)
 </script>
 
 <style scoped>

@@ -111,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
@@ -174,7 +174,7 @@ async function loadVersions() {
     // Open the version new sites use, so extensions and php.ini are visible
     // without first guessing that the card is clickable.
     const initial = versions.value.find(isActive) ?? versions.value[0]
-    if (!selectedVersion.value && initial) selectVersion(initial)
+    if (initial && !versions.value.some(v => v.version === selectedVersion.value)) selectVersion(initial)
   } catch (e) {
     loadError.value = t('php.daemonUnreachable', { err: errorMessage(e) })
   } finally { loading.value = false }
@@ -309,7 +309,8 @@ async function setDefault(version: string) {
   }
 }
 
-onMounted(() => { void loadVersions() })
+// The page is kept alive; a version may have been installed or removed since.
+onActivated(() => { void loadVersions() })
 </script>
 
 <style scoped>

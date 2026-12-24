@@ -453,7 +453,7 @@ async function useAltPort() {
   try {
     const r = await fetch(`${daemonBaseUrl()}/api/databases/use-alt-port`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'content-type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({ port: suggestedPort.value }),
     })
     if (!r.ok) throw await httpError(r)

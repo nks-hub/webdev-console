@@ -200,7 +200,7 @@
             :login-pending="authStore.loginPending"
             :login-error="authStore.loginError"
             @login="ssoLogin"
-            @logout="doLogout"
+            @logout="confirmLogout"
           />
           <AccountPasswordCard
             v-if="!accountToken"
@@ -222,7 +222,7 @@
             :pulling="pulling"
             @push="pushToCloud"
             @pull="pullFromCloud"
-            @logout="doLogout"
+            @logout="confirmLogout"
           />
         </SettingsPanel>
 
@@ -268,7 +268,7 @@
           <div class="tab-content">
             <p class="tab-desc">{{ $t('settings.ports.description') }}</p>
 
-            <!-- Task 15: plugin-owned ports. Pulled from GET /api/plugins/ports
+            <!-- Plugin-owned ports. Pulled from GET /api/plugins/ports
                  (IPortMetadata DI registrations per task 25). Only active
                  plugins show up — inactive ones are hidden so the user
                  doesn't see rows for services that aren't running. -->
@@ -546,6 +546,7 @@
                   </template>
                 </el-input>
                 <div class="hint">{{ $t('settings.advanced.catalogUrlHint') }}</div>
+                <div v-if="!isCatalogUrlAllowed(catalogUrl)" class="hint catalog-url-refused" role="alert">{{ $t('settings.advanced.catalogUrlNotAllowed') }}</div>
                 <div class="hint" v-if="catalogStatus">
                   <HealthStatusDot :level="catalogStatus.ok ? 'ok' : 'err'" />
                   {{ catalogStatus.message }}
@@ -626,7 +627,7 @@
                      flip, a flip waits for a restart, or the plugin already
                      serves deploys. Locked, it only showed migration internals. -->
                 <template v-if="deployFlipUnlocked || deployRestartPending || deployBackendMode === 'plugin'">
-                <!-- Phase 7.4 #109-D1 — backend selector. Today the toggle
+                <!-- Backend selector. Today the toggle
                      is INFORMATIONAL only: useLegacyHostHandlers=true means
                      Program.cs deploy handlers serve everything (current
                      behaviour). The switch is disabled with a tooltip
@@ -787,7 +788,7 @@
               :login-pending="authStore.loginPending"
               :login-error="authStore.loginError"
               @login="ssoLogin"
-              @logout="doLogout"
+              @logout="confirmLogout"
             />
             <!-- F91.15: password login restored alongside SSO. The two
                  paths write to the same authStore (token + displayName),
@@ -816,7 +817,7 @@
                 :pulling="pulling"
                 @push="pushToCloud"
                 @pull="pullFromCloud"
-                @logout="doLogout"
+                @logout="confirmLogout"
               />
             </template>
 
@@ -842,7 +843,7 @@
                 :email="accountEmail"
                 :devices-loading="devicesLoading"
                 @refresh-devices="loadDevicesAccount"
-                @logout="doLogout"
+                @logout="confirmLogout"
               />
 
 
@@ -929,7 +930,7 @@
               @check="checkCloudExists"
             />
 
-            <!-- Task 03: Cloud snapshots - recent snapshot list from
+            <!-- Cloud snapshots - recent snapshot list from
                  catalog-api /sync/snapshots with restore/delete actions.
                  Snapshots are auto-created by the cloud BEFORE each push
                  overwrites a device config (see catalog-api task 34). -->
@@ -984,7 +985,7 @@
                       ? $t('settings.sso.catalogReachable', { ago: formatRelativeTime(pluginCatalogStatus.lastFetch) })
                       : $t('settings.sso.catalogNeverSynced') }}
                 </span>
-                <!-- Task 02: when catalog has never synced, surface the
+                <!-- When catalog has never synced, surface the
                      "Sync now" action inline so the user doesn't have to
                      navigate to the Plugins tab to understand why. -->
                 <el-button
@@ -1058,6 +1059,7 @@
       </SettingsShell>
 
     </div>
+    <PullSourceDialog v-model="pullDialogOpen" :devices="accountDevices" @confirm="pullFrom" />
   </div>
 </template>
 
@@ -1102,8 +1104,11 @@ import SyncCloudCard from '../settings/sync/SyncCloudCard.vue'
 import SyncDeviceIdentityCard from '../settings/sync/SyncDeviceIdentityCard.vue'
 import SyncExportImportCard from '../settings/sync/SyncExportImportCard.vue'
 import SyncSnapshotsCard from '../settings/sync/SyncSnapshotsCard.vue'
+import PullSourceDialog from '../settings/sync/PullSourceDialog.vue'
+import { useSitesStore } from '../../stores/sites'
 import { compareSemver, versionCore } from '../../utils/semver'
 import { pickSyncableSettings } from '../../utils/settingsSync'
+import { applySyncPayload, buildSyncPayload, ensureDeviceId, pushConfig, registerDevice } from '../../utils/cloudSync'
 import { appDisplayName } from '../../utils/binaries'
 import { shortServiceName } from '../../utils/serviceState'
 import { useAppVersion } from '../../utils/appVersion'
@@ -1114,10 +1119,11 @@ const themeStore = useThemeStore()
 const uiModeStore = useUiModeStore()
 const authStore = useAuthStore()
 const daemonStore = useDaemonStore()
+const sitesStore = useSitesStore()
 
 async function ssoLogin() {
-  const url = catalogUrl.value || 'https://wdc.nks-hub.cz'
   try {
+    const url = getCatalogUrl()
     await authStore.login(url)
     // F91.9: immediately pull the authoritative profile so the UI can
     // switch from "Signed in" to "Signed in as x@y.cz" without waiting
@@ -1127,22 +1133,12 @@ async function ssoLogin() {
       ? t('settingsToast.signedInAs', { email: authStore.displayName })
       : t('settingsToast.signedIn'))
     // Register this device once, right after signing in (not on every visit).
-    void autoRegisterDeviceAfterLogin()
+    void registerThisDevice()
   } catch (err) {
     ElMessage.error(t('settingsToast.ssoFailed', { err: errorMessage(err) }))
   }
 }
 
-// F91.9: if the user already had a token on page load, also fetch the
-// profile so a reload doesn't lose the "Signed in as" display.
-// NOTE: catalogUrl is declared further down in this same setup block —
-// we can't reference its .value at script-top. Defer to a microtask
-// so the ref is initialized by the time we read it.
-queueMicrotask(() => {
-  if (authStore.isAuthenticated && !authStore.profile) {
-    void authStore.refreshProfile(catalogUrl.value || 'https://wdc.nks-hub.cz')
-  }
-})
 const { locale, t, te } = useI18n()
 
 function onLocaleChange(v: string) {
@@ -1397,21 +1393,21 @@ const mcpToolCallRetentionDays = ref(30)
 // own `deploy.enabled` setting. When false, SiteEdit Deploy tab hides and
 // /api/nks.wdc.deploy/* endpoints 404. History rows stay in DB (additive).
 const deployEnabled = ref(true)
-// Phase 7.4 #109-D1 — operator-controlled flag for the upcoming plugin
+// Operator-controlled flag for the upcoming plugin
 // cutover. Default TRUE = current behaviour (host-native handlers in
 // Program.cs serve every deploy route, plugin endpoints get skipped by
 // the route-conflict guard). Switch is disabled in the UI today since
 // plugin parity isn't yet proven; the value still round-trips so once
 // phase B/C/D land the operator can flip without a redeploy.
 const deployUseLegacyHostHandlers = ref(true)
-// Phase 7.4 #109-D1+: toggle is enabled iff /api/admin/plugin-readiness
+// The toggle is enabled iff /api/admin/plugin-readiness
 // reports readyToFlip:true. Today always false (phase B/C/D blockers
 // surfaced through the readiness diagnostic). Once those phases ship
 // and the endpoint flips readyToFlip → the switch unlocks automatically
 // without a code change. Operator sees the lock state matches the live
 // daemon's view of plugin parity, not a hardcoded hint.
 //
-// #109-D1+ iter 10: store full readiness so the locked toggle can
+// Store full readiness so the locked toggle can
 // surface blockers count inline — operator sees WHY at a glance without
 // having to open DeploySettings panel popover.
 // Iter 13: also store mode + pluginVersion for the backend status line.
@@ -1518,7 +1514,7 @@ const telemetryCrashReports = ref(false)
 const settingsLoaded = ref(false)
 
 // Backup management
-import { createBackup, listMcpKinds } from '../../api/daemon'
+import { catalogBase, createBackup, DaemonError, isCatalogUrlAllowed, listMcpKinds, setDefaultPhp } from '../../api/daemon'
 const backupCreating = ref(false)
 
 async function manualBackup() {
@@ -1639,7 +1635,7 @@ async function saveMysqlRootPassword() {
   try {
     const r = await fetch(`${daemonBaseUrl()}/api/databases/root-password`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'content-type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({ password: mysqlRootPassword.value }),
     })
     if (!r.ok) throw new Error(await r.text().catch(() => `HTTP ${r.status}`))
@@ -1654,7 +1650,7 @@ async function saveMysqlRootPassword() {
 }
 const pluginCatalogStatus = ref<{ catalogCount: number; cachedCount: number; lastFetch: string | null; cacheRoot: string } | null>(null)
 
-// Task 15: plugin-declared ports (IPortMetadata DI registrations).
+// Plugin-declared ports (IPortMetadata DI registrations).
 // Populated from GET /api/plugins/ports. Only contains active plugins.
 const pluginPorts = ref<Array<{
   key: string
@@ -1665,7 +1661,7 @@ const pluginPorts = ref<Array<{
   isActive: boolean
 }>>([])
 
-// Task 03: snapshots state + actions.
+// Snapshots state + actions.
 function formatDate(s: string | number | null | undefined): string {
   if (!s) return '—'
   const d = new Date(s)
@@ -1717,13 +1713,7 @@ async function restoreSnapshot(row: SyncSnapshot) {
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
     const data = await r.json()
-    // Route the payload through the same merge logic as pullFromCloud —
-    // saveSettings + reload.
-    if (data?.payload?.settings) {
-      const portable = pickSyncableSettings(data.payload.settings as Record<string, string>)
-      if (Object.keys(portable).length > 0) await saveSettings(portable)
-      await loadSettings()
-    }
+    await applyCloudCopy(data?.payload)
     ElMessage.success(t('settingsToast.snapshotRestored'))
   } catch (e) {
     ElMessage.error(t('settingsToast.restoreFailed', { err: errorMessage(e) }))
@@ -1830,18 +1820,13 @@ async function discoverMamp() {
   }
 }
 
-// "Výchozí verze PHP" offers installed versions only. A stored version that
-// is no longer installed is not shown; the effective default then is the
-// active version (what the new-site dialog falls back to), else the first.
+// The same choice as "use for new sites" on the PHP page.
 async function loadPhpVersions() {
   try {
-    const [installed, settings] = await Promise.all([fetchPhpVersions(), fetchSettings()])
+    const installed = await fetchPhpVersions()
     phpVersions.value = installed.map(v => v.majorMinor || v.version)
-    const stored = settings['general.defaultPhp'] ?? ''
     const active = installed.find(v => v.isActive)
-    defaultPhp.value = phpVersions.value.includes(stored)
-      ? stored
-      : (active ? (active.majorMinor || active.version) : (phpVersions.value[0] ?? ''))
+    defaultPhp.value = active ? (active.majorMinor || active.version) : (phpVersions.value[0] ?? '')
   } catch {
     phpVersions.value = []
     defaultPhp.value = ''
@@ -1852,7 +1837,7 @@ async function saveDefaultPhp(version: string) {
   const previous = defaultPhp.value
   defaultPhp.value = version
   try {
-    await saveSettings({ 'general.defaultPhp': version })
+    await setDefaultPhp(version)
     ElMessage.success(t('settingsToast.settingsSaved'))
   } catch (e) {
     defaultPhp.value = previous
@@ -1947,6 +1932,15 @@ function applyValues(data: Record<string, string>): void {
   ports.mailpitHttp = intOr(data['ports.mailpitHttp'], 8025)
   ports.postgresql = intOr(data['ports.postgresql'], 5432)
   phpFpmBasePort.value = intOr(data['ports.phpFpmBase'], 9000)
+  deployEnabled.value = boolDefaultOn(data['deploy.enabled'])
+  deployUseLegacyHostHandlers.value = boolDefaultOn(data['deploy.useLegacyHostHandlers'])
+  catalogUrl.value = data['daemon.catalogUrl'] ?? ''
+  pluginAutoSync.value = data['plugins.autoSyncEnabled'] === 'true'
+  deviceName.value = data['sync.deviceName'] ?? ''
+}
+
+/** MCP options are saved on change, not by Save, so discarding the form must not touch them. */
+function applyMcpValues(data: Record<string, string>): void {
   mcpStrictKinds.value = boolOn(data['mcp.strict_kinds'])
   mcpAlwaysConfirmKinds.value = data['mcp.always_confirm_kinds'] ?? ''
   // Retention defaults match GrantSweeperService (1 d / 30 d) and the
@@ -1954,11 +1948,6 @@ function applyValues(data: Record<string, string>): void {
   mcpExpiredRetentionDays.value = Math.max(0, intOr(data['mcp.grant_expired_retention_days'], 1))
   mcpRevokedRetentionDays.value = Math.max(0, intOr(data['mcp.grant_revoked_retention_days'], 30))
   mcpToolCallRetentionDays.value = Math.max(1, intOr(data['mcp.toolCallRetentionDays'], 30))
-  deployEnabled.value = boolDefaultOn(data['deploy.enabled'])
-  deployUseLegacyHostHandlers.value = boolDefaultOn(data['deploy.useLegacyHostHandlers'])
-  catalogUrl.value = data['daemon.catalogUrl'] ?? ''
-  pluginAutoSync.value = data['plugins.autoSyncEnabled'] === 'true'
-  deviceName.value = data['sync.deviceName'] ?? ''
 }
 
 /** The form as the daemon stores it — the counterpart of applyValues(). */
@@ -2010,11 +1999,14 @@ onBeforeRouteLeave(async () => {
 // changed meanwhile, unless the user is in the middle of editing.
 onActivated(() => {
   if (settingsLoaded.value && !isDirty.value) void loadSettings()
+  if (settingsLoaded.value) void loadPhpVersions()
 })
 
 async function loadSettings() {
   try {
-    applyValues(await fetchSettings())
+    const data = await fetchSettings()
+    applyValues(data)
+    applyMcpValues(data)
     loadedValues.value = formValues()
     settingsLoaded.value = true
   } catch { /* daemon not reachable — keep defaults, saving stays blocked */ }
@@ -2067,7 +2059,7 @@ async function refreshCatalog() {
     catalogStatus.value = { ok: true, message: t('settingsToast.catalogRefreshed', { count: result.count ?? 0 }) }
     ElMessage.success(t('settingsToast.catalogRefreshed', { count: result.count ?? 0 }))
   } catch (e) {
-    const msg = errorMessage(e)
+    const msg = saveErrorText(e)
     catalogStatus.value = { ok: false, message: t('settingsToast.refreshFailed', { err: msg }) }
     ElMessage.error(t('settingsToast.refreshFailed', { err: msg }))
   } finally {
@@ -2075,7 +2067,7 @@ async function refreshCatalog() {
   }
 }
 
-// Task 02: inline CTA on About tab — hits both binary + plugin catalog
+// Inline CTA on About tab — hits both binary + plugin catalog
 // so a single click fixes "nesynchronizováno" regardless of which one
 // is actually stale. Reuses the two existing per-catalog refreshers.
 async function refreshCatalogNow() {
@@ -2138,7 +2130,7 @@ const authError = ref('')
 const accountDevices = ref<CatalogDeviceInfo[]>([])
 const devicesLoading = ref(false)
 const pushingTo = ref<string | null>(null)
-// Task 07: track which device is currently being unlinked so its button
+// Track which device is currently being unlinked so its button
 // stays spinning without blocking the rest of the table.
 const unlinkingDevice = ref<string | null>(null)
 const editingDeviceName = ref<string | null>(null)
@@ -2204,7 +2196,7 @@ async function saveDeviceName(row: CatalogDeviceInfo) {
 }
 
 function getCatalogUrl(): string {
-  return (catalogUrl.value || 'https://wdc.nks-hub.cz').replace(/\/$/, '')
+  return catalogBase(catalogUrl.value)
 }
 
 async function doLogin() {
@@ -2220,13 +2212,7 @@ async function doLogin() {
     authPassword.value = ''
     ElMessage.success(t('settingsToast.signedInAs', { email: result.email }))
 
-    // Auto-register this device in the catalog: catalog-api creates a
-    // DeviceConfig row lazily on the first /sync/push, so without this
-    // the freshly-logged-in user sees an empty devices table until they
-    // manually click "Push". Fire-and-forget — any error surfaces in the
-    // devices table reload below rather than blocking login UI.
-    void autoRegisterDeviceAfterLogin()
-
+    await registerThisDevice()
     void loadDevicesAccount()
   } catch (e) {
     authError.value = errorMessage(e)
@@ -2235,37 +2221,10 @@ async function doLogin() {
   }
 }
 
-// Silent version of pushToCloud used right after login so the first
-// devices list render isn't empty. Same endpoint + payload shape, but
-// no ElMessage toast on success (the login toast is enough) and errors
-// are only logged — we don't want a failed first-push to look like
-// login itself failed.
-async function autoRegisterDeviceAfterLogin() {
-  if (!accountToken.value) return
-  try {
-    // Make sure we have a persisted deviceId before pushing. Fresh
-    // installs generate + save one here so the server-side row keys
-    // correctly.
-    if (!deviceId.value) await loadDeviceId()
-    if (!deviceId.value) return
-
-    const payload = await buildSyncPayload()
-    const proxyHeaders = authHeaders()
-    proxyHeaders['X-Catalog-Token'] = accountToken.value
-    const r = await fetch(`${daemonBaseUrl()}/api/sync/push`, {
-      method: 'POST',
-      headers: proxyHeaders,
-      body: JSON.stringify({ device_id: deviceId.value, payload }),
-    })
-    if (r.ok) {
-      lastSyncTime.value = new Date().toISOString()
-      await saveSettings({ 'sync.lastSyncTime': lastSyncTime.value })
-    }
-    // Non-ok is silent by design — next manual push / heartbeat will
-    // retry and surface the error with proper context.
-  } catch {
-    /* network/daemon hiccup — silent, heartbeat loop retries */
-  }
+// Without the first push the freshly signed-in user would see an empty device list.
+async function registerThisDevice() {
+  lastSyncTime.value = await registerDevice(accountToken.value, appVersion.value) ?? lastSyncTime.value
+  await loadDeviceId()
 }
 
 async function doRegister() {
@@ -2278,11 +2237,24 @@ async function doRegister() {
     await authStore.refreshProfile(getCatalogUrl())
     authPassword.value = ''
     ElMessage.success(t('settingsToast.accountCreated', { email: result.email }))
+    await registerThisDevice()
+    void loadDevicesAccount()
   } catch (e) {
     authError.value = errorMessage(e)
   } finally {
     authLoading.value = false
   }
+}
+
+async function confirmLogout() {
+  try {
+    await ElMessageBox.confirm(t('settings.account.signOutConfirm'), t('common.logout'), {
+      type: 'warning',
+      confirmButtonText: t('common.logout'),
+      cancelButtonText: t('common.cancel'),
+    })
+  } catch { return }
+  doLogout()
 }
 
 function doLogout() {
@@ -2295,8 +2267,9 @@ function doLogout() {
   ElMessage.success(t('settingsToast.signedOut'))
 }
 
-async function loadDevicesAccount() {
-  if (!accountToken.value) return
+/** False when the list could not be read; the reason is already on screen. */
+async function loadDevicesAccount(): Promise<boolean> {
+  if (!accountToken.value) return false
   devicesLoading.value = true
   try {
     accountDevices.value = await fetchDevices(
@@ -2304,6 +2277,7 @@ async function loadDevicesAccount() {
       accountToken.value,
       deviceId.value || undefined,
     )
+    return true
   } catch (e) {
     const msg = errorMessage(e)
     ElMessage.error(t('settingsToast.loadDevicesFailed', { err: msg }))
@@ -2313,6 +2287,7 @@ async function loadDevicesAccount() {
     if (/401|403|unauthori[sz]ed|not authenticated|token/i.test(msg)) {
       doLogout()
     }
+    return false
   } finally {
     devicesLoading.value = false
   }
@@ -2360,18 +2335,9 @@ const lastSyncDisplay = computed(() => {
 })
 
 async function loadDeviceId() {
-  // Device ID is persisted in daemon settings; generate if missing
   try {
-    const data = await fetchSettings()
-    if (data['sync.deviceId']) {
-      deviceId.value = data['sync.deviceId']
-    } else {
-      // First run: generate a UUID and persist it
-      const id = crypto.randomUUID()
-      deviceId.value = id
-      await saveSettings({ 'sync.deviceId': id })
-    }
-    if (data['sync.lastSyncTime']) lastSyncTime.value = data['sync.lastSyncTime']
+    deviceId.value = await ensureDeviceId()
+    lastSyncTime.value = (await fetchSettings())['sync.lastSyncTime'] || null
   } catch { /* daemon not reachable */ }
 }
 
@@ -2381,74 +2347,14 @@ function copyDeviceId() {
     .catch(() => ElMessage.warning(t('settingsToast.cannotAccessClipboard')))
 }
 
-async function buildSyncPayload(): Promise<Record<string, unknown>> {
-  // Collect settings + sites + system info so the catalog-api can
-  // populate the device fleet table with OS/arch/site count without
-  // the user having to enter them manually.
-  //
-  // CRITICAL: both `settings` and `sites` are filtered through the same
-  // sync/local classification the pull side uses. Without this filter,
-  // local-only fields (absolute paths like C:\work\htdocs\project, ports
-  // like 8081, documentRoot) would get uploaded to the shared catalog,
-  // leaking machine-specific paths and polluting the stored snapshot
-  // with values that the pull side would refuse to apply anyway.
-  const [rawSettings, sitesRes, systemRes] = await Promise.all([
-    fetchSettings().catch(() => ({} as Record<string, string>)),
-    fetch(`${daemonBaseUrl()}/api/sites`, { headers: authHeaders() }),
-    fetch(`${daemonBaseUrl()}/api/system`, { headers: authHeaders() }),
-  ])
-  const rawSites: Array<{ domain: string } & Record<string, unknown>> = sitesRes.ok ? await sitesRes.json() : []
-  const system = systemRes.ok ? await systemRes.json() : null
-
-  const settings = pickSyncableSettings(rawSettings)
-
-  // Filter sites: keep only SITE_SYNC_FIELDS per site (plus domain as the key)
-  const sites = rawSites.map(site => {
-    const filtered: Record<string, unknown> = { domain: site.domain }
-    for (const field of SITE_SYNC_FIELDS) {
-      if (field in site) filtered[field] = site[field]
-    }
-    return filtered
-  })
-
-  // No deviceId here: the push request names the device separately, and an
-  // exported file must not carry this machine's identity to another one.
-  return {
-    exportedAt: new Date().toISOString(),
-    version: appVersion.value,
-    deviceName: deviceName.value,
-    settings,
-    sites,
-    system,
-  }
-}
-
 async function pushToCloud() {
   syncing.value = true
   syncStatus.value = null
   try {
-    // Save device name first
-    await saveSettings({
-      'sync.deviceName': deviceName.value,
-      'sync.lastSyncTime': new Date().toISOString(),
-    })
+    await saveSettings({ 'sync.deviceName': deviceName.value })
     loadedValues.value = { ...loadedValues.value, 'sync.deviceName': deviceName.value }
-
-    const payload = await buildSyncPayload()
-    // Task 33: route through daemon proxy so catalog JWT stays server-side
-    // and CORS is no longer a concern. Daemon adds its own 30s timeout.
-    const proxyHeaders = authHeaders()
-    if (accountToken.value) proxyHeaders['X-Catalog-Token'] = accountToken.value
-    const r = await fetch(`${daemonBaseUrl()}/api/sync/push`, {
-      method: 'POST',
-      headers: proxyHeaders,
-      body: JSON.stringify({ device_id: deviceId.value, payload }),
-    })
-    if (!r.ok) {
-      const text = await r.text().catch(() => r.statusText)
-      throw new Error(text || `HTTP ${r.status}`)
-    }
-    lastSyncTime.value = new Date().toISOString()
+    lastSyncTime.value = await pushConfig(
+      accountToken.value, deviceId.value, await buildSyncPayload(appVersion.value, deviceName.value))
     syncStatus.value = { ok: true, message: t('settings.sync.status.pushed') }
     ElMessage.success(t('settingsToast.configPushedToCloud'))
   } catch (e) {
@@ -2460,35 +2366,37 @@ async function pushToCloud() {
   }
 }
 
-// Settings classification lives in utils/settingsSync (an allowlist). Site
-// fields follow the same principle: domain/phpVersion/ssl/aliases/framework/
-// cloudflare are portable; documentRoot/ports stay local.
-const SITE_SYNC_FIELDS = new Set([
-  'domain', 'phpVersion', 'sslEnabled', 'aliases', 'framework',
-  'environment', 'cloudflare', 'nodeUpstreamPort', 'nodeStartCommand',
-])
-// Note: the inverse set (documentRoot/httpPort/httpsPort) is implicitly
-// excluded by iterating SITE_SYNC_FIELDS only — no need for a second set.
+const pullDialogOpen = ref(false)
 
 async function pullFromCloud() {
-  try {
-    await ElMessageBox.confirm(t('settings.sync.pullConfirm'), t('settings.sync.pullFromCloud'), {
-      type: 'warning',
-      confirmButtonText: t('settings.sync.pullFromCloud'),
-      cancelButtonText: t('common.cancel'),
-    })
-  } catch { return }
+  if (!await loadDevicesAccount()) return
+  if (accountDevices.value.length > 0) pullDialogOpen.value = true
+  else ElMessage.info(t('settingsToast.noCloudSnapshot'))
+}
+
+/** Applies a cloud copy and says what it did to the sites. */
+async function applyCloudCopy(payload: unknown) {
+  const { created, failed } = await applySyncPayload(payload)
+  await loadSettings()
+  void sitesStore.load()
+  if (created > 0) ElMessage.info(t('settingsToast.newSitesImported', { count: created }))
+  if (failed.length > 0) {
+    ElMessage.warning({ message: t('settingsToast.sitesNotApplied', { domains: failed.join(', ') }), duration: 8000, showClose: true })
+  }
+}
+
+async function pullFrom(sourceDeviceId: string) {
   pulling.value = true
   syncStatus.value = null
   try {
-    // Task 33: route through daemon proxy — removes CORS dependency, daemon
+    // Route through daemon proxy — removes CORS dependency, daemon
     // forwards Bearer token from X-Catalog-Token and enforces 30s timeout.
     const pullHeaders = authHeaders()
     if (accountToken.value) pullHeaders['X-Catalog-Token'] = accountToken.value
     const r = await fetch(`${daemonBaseUrl()}/api/sync/pull`, {
       method: 'POST',
       headers: pullHeaders,
-      body: JSON.stringify({ device_id: deviceId.value }),
+      body: JSON.stringify({ device_id: sourceDeviceId }),
     })
     if (!r.ok) {
       if (r.status === 404) {
@@ -2500,77 +2408,10 @@ async function pullFromCloud() {
       throw new Error(text || `HTTP ${r.status}`)
     }
     const data = await r.json()
-    const payload = data.payload
-
-    // ── Merge settings with local overrides ──────────────────────────
-    // Only apply sync-classified keys from the remote snapshot. Local
-    // keys (paths, ports, backup dir) stay untouched so pulling another
-    // device's snapshot doesn't overwrite C:\work\htdocs with /home/user.
-    if (payload?.settings && typeof payload.settings === 'object') {
-      const merged = pickSyncableSettings(payload.settings as Record<string, string>)
-      if (Object.keys(merged).length > 0) {
-        await saveSettings(merged)
-      }
-    }
-
-    // ── Merge sites ──────────────────────────────────────────────────
-    // Match by domain. Existing sites: merge sync fields, keep local.
-    // New sites: create with sync fields + empty documentRoot (user
-    // must set it via SiteEdit before the vhost is generated).
-    if (Array.isArray(payload?.sites)) {
-      type SyncableSite = { domain: string; [k: string]: unknown }
-      const localSites: SyncableSite[] = await fetch(`${daemonBaseUrl()}/api/sites`, { headers: authHeaders() })
-        .then(r => r.ok ? r.json() : [])
-      const localByDomain = new Map<string, SyncableSite>(localSites.map(s => [s.domain, s]))
-
-      let newSiteCount = 0
-      for (const remoteSite of payload.sites as SyncableSite[]) {
-        const domain = remoteSite.domain
-        if (!domain) continue
-        const local = localByDomain.get(domain)
-
-        if (local) {
-          // Existing site: merge sync fields only
-          const update: Record<string, unknown> = { ...local }
-          for (const field of SITE_SYNC_FIELDS) {
-            if (field in remoteSite) update[field] = remoteSite[field]
-          }
-          await fetch(`${daemonBaseUrl()}/api/sites/${domain}`, {
-            method: 'PUT',
-            headers: authHeaders(),
-            body: JSON.stringify(update),
-          })
-        } else {
-          // New site: create with sync fields. DocumentRoot can't be empty
-          // (SiteManager.ValidateDocumentRoot throws) so we use a clear
-          // placeholder path that passes validation. The user replaces it
-          // in SiteEdit → General → Document Root before the vhost works.
-          const placeholder = navigator.platform?.startsWith('Win')
-            ? `C:\\pending-sync\\${domain}`
-            : `/tmp/pending-sync/${domain}`
-          const newSite: Record<string, unknown> = { domain, documentRoot: placeholder }
-          for (const field of SITE_SYNC_FIELDS) {
-            if (field in remoteSite) newSite[field] = remoteSite[field]
-          }
-          try {
-            await fetch(`${daemonBaseUrl()}/api/sites`, {
-              method: 'POST',
-              headers: authHeaders(),
-              body: JSON.stringify(newSite),
-            })
-            newSiteCount++
-          } catch { /* domain validation may reject invalid entries */ }
-        }
-      }
-
-      if (newSiteCount > 0) {
-        ElMessage.info(t('settingsToast.newSitesImported', { count: newSiteCount }))
-      }
-    }
+    await applyCloudCopy(data.payload)
 
     syncStatus.value = { ok: true, message: t('settings.sync.status.pulled', { date: formatDate(data.updated_at) }) }
     ElMessage.success(t('settingsToast.configSynced'))
-    await loadSettings()
   } catch (e) {
     const msg = errorMessage(e)
     syncStatus.value = { ok: false, message: t('settingsToast.pullFailed', { err: msg }) }
@@ -2584,7 +2425,7 @@ async function checkCloudExists() {
   checkingCloud.value = true
   syncStatus.value = null
   try {
-    // Task 33: route through daemon proxy.
+    // Route through daemon proxy.
     const existsHeaders = authHeaders()
     if (accountToken.value) existsHeaders['X-Catalog-Token'] = accountToken.value
     const r = await fetch(
@@ -2611,7 +2452,7 @@ async function checkCloudExists() {
 
 async function exportSettings() {
   try {
-    const payload = await buildSyncPayload()
+    const payload = await buildSyncPayload(appVersion.value, deviceName.value)
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -2734,7 +2575,7 @@ const updateSubtitle = computed(() => {
   return ''
 })
 
-// Task 06: minimal safe markdown-to-HTML for GitHub release notes.
+// Minimal safe markdown-to-HTML for GitHub release notes.
 // Intentionally conservative — only handles headings, bold/italic, code
 // spans, and bullet lists. Anything fancier should link out via the
 // "View on GitHub" action. Escapes HTML first to avoid XSS from arbitrary
@@ -2773,8 +2614,17 @@ function formatRelativeTime(iso: string): string {
 // locked-toggle popover reflects the new state without reload.
 let unsubscribeDeploySettingsSse: (() => void) | null = null
 
+/** The catalog address is one of the settings; before they load, the session would go to the default server. */
+async function loadAccount() {
+  await loadSettings()
+  if (!settingsLoaded.value || !accountToken.value || !isCatalogUrlAllowed(catalogUrl.value)) return
+  if (!authStore.profile) void authStore.refreshProfile(getCatalogUrl())
+  void loadSnapshots()
+  void loadDevicesAccount()
+}
+
 onMounted(async () => {
-  void loadSettings()
+  void loadAccount()
   void loadPhpVersions()
   void loadRunOnStartup()
   void window.electronAPI?.updaterGetStatus?.().then((state) => { updaterState.value = state }).catch(() => {})
@@ -2788,8 +2638,6 @@ onMounted(async () => {
     'deploy:settings-changed': () => { void loadDeployFlipReadiness() },
   })
   void loadMysqlRootStatus()
-  void loadSnapshots()
-  if (accountToken.value) void loadDevicesAccount()
   try {
     const r = await fetch(`${daemonBaseUrl()}/api/system`, { headers: authHeaders() })
     if (r.ok) systemInfo.value = await r.json()
@@ -2843,6 +2691,10 @@ async function portsInUse(patch: Record<string, string>): Promise<string[]> {
   return results.filter((x): x is string => x !== null)
 }
 
+/** The daemon refuses a catalog address with a code; say it in the language of the app. */
+const saveErrorText = (e: unknown): string =>
+  e instanceof DaemonError && e.code === 'catalog_url_not_allowed' ? t('settings.advanced.catalogUrlNotAllowed') : errorMessage(e)
+
 async function save() {
   if (!settingsLoaded.value) {
     ElMessage.error(t('settings.loadFailedSaveBlocked'))
@@ -2871,7 +2723,7 @@ async function save() {
     loadedValues.value = { ...loadedValues.value, ...patch }
     ElMessage.success(t('settingsToast.settingsSaved'))
   } catch (e) {
-    ElMessage.error(t('settingsToast.failedToSave', { err: errorMessage(e) }))
+    ElMessage.error(t('settingsToast.failedToSave', { err: saveErrorText(e) }))
   } finally {
     saving.value = false
   }
@@ -3248,4 +3100,5 @@ async function save() {
 .mono { font-family: 'JetBrains Mono', monospace; font-size: 0.88rem; }
 .text-muted { color: var(--wdc-text-3); font-size: 0.82rem; }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
+.catalog-url-refused { color: var(--wdc-status-error); }
 </style>

@@ -1,3 +1,4 @@
+import { i18n } from '../i18n'
 import type {
   StatusResponse,
   SiteInfo,
@@ -829,6 +830,10 @@ export const getAccessLogs = (
 export const fetchPhpVersions = (): Promise<PhpVersion[]> =>
   json('/api/php/versions')
 
+/** The version new sites start with. */
+export const setDefaultPhp = (version: string): Promise<{ version: string }> =>
+  json('/api/php/default', { method: 'PUT', body: JSON.stringify({ version }) })
+
 // Filesystem browse (folder picker dialog)
 export interface FsEntry {
   name: string
@@ -953,7 +958,17 @@ export const cloudflareSync = (): Promise<{ ok: boolean; synced: number; sites: 
 // ─── Catalog API account + device management ──────────────────────────
 // These call the catalog-api directly (not the daemon), using JWT auth.
 
-function catalogBase(catalogUrl?: string): string {
+/** The daemon's rule: https, or plain http to this computer. The account token and password go there. */
+export function isCatalogUrlAllowed(catalogUrl?: string): boolean {
+  if (!catalogUrl) return true
+  try {
+    const u = new URL(catalogUrl)
+    return u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(u.hostname))
+  } catch { return false }
+}
+
+export function catalogBase(catalogUrl?: string): string {
+  if (!isCatalogUrlAllowed(catalogUrl)) throw new Error(i18n.global.t('settings.advanced.catalogUrlNotAllowed'))
   return (catalogUrl || 'https://wdc.nks-hub.cz').replace(/\/$/, '')
 }
 

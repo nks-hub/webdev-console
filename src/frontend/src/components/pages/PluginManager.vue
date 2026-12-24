@@ -254,7 +254,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onActivated, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useI18n } from 'vue-i18n'
@@ -296,8 +296,11 @@ const uninstalling = ref<Set<string>>(new Set())
 // F91.12: tracks in-flight restore calls for the marketplace "Obnovit" button.
 const restoring = ref<Set<string>>(new Set())
 // ?tab=marketplace&q=<id> lets a page whose plugin is missing link here.
-const activeTab = ref<'installed' | 'marketplace'>(route.query.tab === 'marketplace' ? 'marketplace' : 'installed')
-if (typeof route.query.q === 'string') search.value = route.query.q
+const activeTab = ref<'installed' | 'marketplace'>('installed')
+function applyLink() {
+  if (route.query.tab === 'marketplace' || route.query.tab === 'installed') activeTab.value = route.query.tab
+  if (typeof route.query.q === 'string') search.value = route.query.q
+}
 const loadingMarketplace = ref(false)
 const marketplace = reactive<MarketplaceResponse>({
   source: '',
@@ -522,7 +525,9 @@ async function confirmUninstall(id: string, name: string) {
   }
 }
 
-onMounted(() => {
+// The page is kept alive, so a link can arrive on any visit, not only the first.
+onActivated(() => {
+  applyLink()
   void pluginsStore.loadAll()
   void loadBinaryState()
   if (activeTab.value === 'marketplace') void reloadMarketplace()

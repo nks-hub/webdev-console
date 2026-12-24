@@ -451,7 +451,7 @@ watch(open, (isOpen) => {
   void siteState.refresh().then(ensurePhpVersion)
   void loadBindOptions()
   void resolveDocRootBase()
-})
+}, { immediate: true })
 
 function onOpened() {
   if (props.pickFolderOnOpen) void pickFolder()

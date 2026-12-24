@@ -41,7 +41,8 @@ export const i18n = createI18n({
   pluralRules: { cs: czechPluralRule },
 })
 
-document.documentElement.lang = i18n.global.locale.value
+// Stores are also loaded by tests that run without a page.
+if (typeof document !== 'undefined') document.documentElement.lang = i18n.global.locale.value
 
 export function setLocale(locale: Locale) {
   if (!(SUPPORTED_LOCALES as readonly string[]).includes(locale)) return

@@ -381,7 +381,7 @@ function daemonGet<T>(path: string): Promise<T> {
   })
 }
 
-function daemonPost(path: string): Promise<void> {
+function daemonPost(path: string, timeoutMs = 5000): Promise<void> {
   const info = readPortFile()
   if (!info) return Promise.reject(new Error('No port file'))
   return new Promise((resolve, reject) => {
@@ -389,8 +389,13 @@ function daemonPost(path: string): Promise<void> {
       `http://localhost:${info.port}${path}`,
       { agent: daemonAgent, method: 'POST', headers: info.token ? { Authorization: `Bearer ${info.token}` } : {} },
       (res) => {
-        res.on('data', () => {})
-        res.on('end', () => resolve())
+        let body = ''
+        res.on('data', (chunk: Buffer) => (body += chunk.toString()))
+        res.on('end', () => {
+          const status = res.statusCode ?? 0
+          if (status >= 200 && status < 300) resolve()
+          else reject(new Error(daemonErrorText(body) || `HTTP ${status}`))
+        })
       }
     )
     req.on('error', reject)
@@ -398,6 +403,15 @@ function daemonPost(path: string): Promise<void> {
     req.end()
   })
 }
+
+/** The reason the daemon gives in an error answer ("port 80 is in use"). */
+function daemonErrorText(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>
+    return [parsed.detail, parsed.error, parsed.message, parsed.title].find((v): v is string => typeof v === 'string' && v !== '') ?? ''
+  } catch { return '' }
+}
+
 function findPackagedDaemonExecutable(): string {
   const exeName = process.platform === 'win32'
     ? 'NKS.WebDevConsole.Daemon.exe'
@@ -1198,12 +1212,8 @@ function showMainWindow(route?: string) {
 
 async function runTrayServiceAction(serviceId: string, action: TrayServiceAction) {
   try {
-    if (action === 'restart') {
-      await daemonPost(`/api/services/${serviceId}/stop`)
-      await daemonPost(`/api/services/${serviceId}/start`)
-    } else {
-      await daemonPost(`/api/services/${serviceId}/${action}`)
-    }
+    // A database can take a while to shut down or start; the daemon answers when it is done.
+    await daemonPost(`/api/services/${serviceId}/${action}`, 120_000)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     log.warn(`[tray] service ${serviceId} ${action} failed: ${message}`)

@@ -81,9 +81,10 @@ test.describe('Settings General contract', () => {
     expect(card).toMatch(/setTimeout\(\(\) => emit\('update:uiMode'/)
   })
 
-  test('default PHP version is loaded and saved', () => {
+  test('default PHP version is the one the PHP page sets, not a second copy', () => {
     const settings = read('src', 'components', 'pages', 'Settings.vue')
-    expect(settings).toMatch(/settings\['general\.defaultPhp'\]/)
-    expect(settings).toMatch(/saveSettings\(\{ 'general\.defaultPhp': version \}\)/)
+    expect(settings).toMatch(/installed\.find\(v => v\.isActive\)/)
+    expect(settings).toMatch(/await setDefaultPhp\(version\)/)
+    expect(settings).not.toContain('general.defaultPhp')
   })
 })

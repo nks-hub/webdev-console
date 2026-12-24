@@ -226,9 +226,10 @@ async function onHistoryRollback(entry: DeployHistoryEntryDto): Promise<void> {
   try {
     await rollbackToRelease(props.domain, entry.host, entry.releaseId!)
     ElMessage.success(t('deploy.releases.rollbackToSuccess', { releaseId: entry.releaseId }))
-    emit('refresh-history')
   } catch (e) {
     ElMessage.error((e as Error).message || t('deploy.commandCenter.rollbackFailed'))
+  } finally {
+    emit('refresh-history') // a failed rollback is a history row too
   }
 }
 

@@ -5,6 +5,7 @@
       <Check v-else-if="state.kind === 'running'" />
       <Clock v-else-if="state.kind === 'waiting'" />
       <Close v-else-if="state.kind === 'failed'" />
+      <QuestionFilled v-else-if="state.kind === 'unknown'" />
       <Remove v-else />
     </el-icon>
     <span class="ss-text">{{ label }}</span>
@@ -14,7 +15,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Clock, Close, Loading, Remove } from '@element-plus/icons-vue'
+import { Check, Clock, Close, Loading, QuestionFilled, Remove } from '@element-plus/icons-vue'
 import { useSiteStateStore, type SiteState } from '../../stores/siteState'
 
 /** One status vocabulary for every place a site is listed: word + icon + colour, never colour alone. */
@@ -41,6 +42,7 @@ const label = computed(() =>
 .ss-text { overflow-wrap: break-word; }
 .ss-running .el-icon { color: var(--wdc-status-running); }
 .ss-waiting,
+.ss-unknown,
 .ss-disabled { color: var(--wdc-text-2); }
 .ss-failed { color: var(--wdc-status-error); font-weight: 500; }
 .ss-applying { color: var(--wdc-text-2); }

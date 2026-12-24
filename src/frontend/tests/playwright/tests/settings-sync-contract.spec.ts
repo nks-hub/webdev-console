@@ -33,12 +33,18 @@ test.describe('Settings sync contract', () => {
     expect(isSettingSyncable('sync.newSecret')).toBe(false)
   })
 
-  test('Settings.vue filters every inbound and outbound path through the allowlist', () => {
+  test('every inbound and outbound path goes through the allowlist', () => {
     const s = readFileSync(join(srcRoot, 'components', 'pages', 'Settings.vue'), 'utf-8')
     expect(s).toContain("from '../../utils/settingsSync'")
     expect(s).not.toMatch(/SYNC_SETTINGS_PREFIXES/)
-    // export / push payload, pull, import and snapshot restore
-    expect(s.match(/pickSyncableSettings\(/g)?.length ?? 0).toBeGreaterThanOrEqual(4)
+    // file import here; export, push, pull and snapshot restore in the shared module
+    expect(s).toMatch(/saveSettings\(merged\)/)
+    expect(s).toMatch(/const merged = pickSyncableSettings\(/)
+    expect(s.match(/applyCloudCopy\(data\??\.payload\)/g)).toHaveLength(2)
+    const sync = readFileSync(join(srcRoot, 'utils', 'cloudSync.ts'), 'utf-8')
+    expect(sync).toMatch(/settings: pickSyncableSettings\(settings\)/)
+    expect(sync).toMatch(/const portable = pickSyncableSettings\(settings\)/)
+    expect(sync.match(/saveSettings\(/g)).toHaveLength(3) // device id, sync time, portable settings
     expect(s).not.toMatch(/deviceId: deviceId\.value,\s*\n\s*deviceName/)
   })
 })

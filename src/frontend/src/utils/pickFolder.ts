@@ -6,6 +6,6 @@
 export async function pickNativeFolder(title: string, defaultPath?: string): Promise<string | null | undefined> {
   const api = window.electronAPI
   if (!api?.showOpenDialog) return undefined
-  const result = await api.showOpenDialog({ properties: ['openDirectory'], title, defaultPath })
+  const result = await api.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title, defaultPath })
   return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
 }

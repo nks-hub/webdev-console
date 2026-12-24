@@ -69,11 +69,11 @@ test.describe('Simple-mode features contract', () => {
   })
 
   test('New sites start on the PHP version chosen in Settings', () => {
-    // Settings stores the choice as general.defaultPhp; the shared site state
-    // marks it as the default version when it is installed, and the create
-    // dialog and the site page preselect that version.
+    // Settings and the PHP page set the daemon's active version; the shared site
+    // state marks it as the default, and the create dialog and the site page
+    // preselect it.
     const state = readFileSync(join(srcRoot, 'stores', 'siteState.ts'), 'utf-8')
-    expect(state).toMatch(/general\.defaultPhp/)
+    expect(state).toMatch(/isDefault: v\.active/)
     expect(readFileSync(join(srcRoot, 'components', 'sites', 'CreateSiteDialog.vue'), 'utf-8')).toMatch(/p\.isDefault/)
   })
 

@@ -535,7 +535,10 @@ async function reapply() {
       { method: 'POST', headers: sitesStore.authHeaders() }
     )
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    ElMessage.success(t('hosts.reapplied'))
+    const results = await res.json() as { domain: string; ok: boolean }[]
+    const failed = results.filter(r => !r.ok).map(r => r.domain)
+    if (failed.length === 0) ElMessage.success(t('hosts.reapplied'))
+    else ElMessage.warning({ message: t('hosts.reapplyPartial', { domains: failed.join(', ') }), duration: 8000, showClose: true })
     await load()
   } catch (e) {
     ElMessage.error(errorMessage(e))

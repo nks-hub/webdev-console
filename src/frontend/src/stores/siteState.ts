@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { i18n } from '../i18n'
 import {
-  fetchCloudflareConfig, fetchLatestBinary, fetchOnboardingState, fetchPhpVersions, fetchSettings, installBinary,
+  fetchCloudflareConfig, fetchLatestBinary, fetchOnboardingState, fetchPhpVersions, installBinary,
   installSslCa, type OnboardingState,
 } from '../api/daemon'
 import type { SiteInfo } from '../api/types'
@@ -16,7 +16,7 @@ import { useServicesStore } from './services'
 import { useSiteApplyStore } from './siteApply'
 
 /** What a site is doing right now. The one definition shared by the list, the detail header and the overview. */
-export type SiteStateKind = 'running' | 'waiting' | 'failed' | 'applying' | 'disabled'
+export type SiteStateKind = 'running' | 'waiting' | 'failed' | 'applying' | 'disabled' | 'unknown'
 export interface SiteState {
   kind: SiteStateKind
   /** Name of the first failed apply step (failed only). */
@@ -42,7 +42,7 @@ export interface InstalledPhp {
   /** major.minor, as stored in the site config. */
   value: string
   full: string
-  /** The version a new site starts with: the Settings choice when installed, else the daemon's active one. */
+  /** The version a new site starts with: the daemon's active one, set on the PHP page or in Settings. */
   isDefault: boolean
 }
 
@@ -126,10 +126,7 @@ export const useSiteStateStore = defineStore('siteState', () => {
 
   async function loadPhpVersions() {
     try {
-      const [list, settings] = await Promise.all([
-        fetchPhpVersions(),
-        fetchSettings().catch(() => ({} as Record<string, string>)),
-      ])
+      const list = await fetchPhpVersions()
       // Several patch versions of one major.minor collapse into one entry; the active patch wins.
       const byMinor = new Map<string, { value: string; full: string; active: boolean }>()
       for (const v of list) {
@@ -138,9 +135,7 @@ export const useSiteStateStore = defineStore('siteState', () => {
         if (!seen) byMinor.set(value, { value, full: v.version, active: !!v.isActive })
         else if (v.isActive) Object.assign(seen, { full: v.version, active: true })
       }
-      const wanted = majorMinor(settings['general.defaultPhp']?.trim() ?? '')
-      const preferred = byMinor.has(wanted) ? wanted : [...byMinor.values()].find(v => v.active)?.value
-      phpVersions.value = [...byMinor.values()].map(v => ({ value: v.value, full: v.full, isDefault: v.value === preferred }))
+      phpVersions.value = [...byMinor.values()].map(v => ({ value: v.value, full: v.full, isDefault: v.active }))
     } catch { /* keep the last known list */ }
   }
 
@@ -159,7 +154,8 @@ export const useSiteStateStore = defineStore('siteState', () => {
     if (apply.applying.has(site.domain)) return { kind: 'applying' }
     const failed = apply.results[site.domain]?.steps.find(s => s.status === 'failed')
     if (failed) return { kind: 'failed', step: failed.name, detail: failed.detail ?? undefined }
-    return webServer.value === 'running' || webServer.value === 'unknown' ? { kind: 'running' } : { kind: 'waiting' }
+    if (webServer.value === 'unknown') return { kind: 'unknown' }
+    return { kind: webServer.value === 'running' ? 'running' : 'waiting' }
   }
 
   /** Czech/English name of an apply step ("Certifikát", "Virtual host", …). */

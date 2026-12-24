@@ -78,6 +78,7 @@ const explanation = computed(() => {
     }
     case 'failed': return t('siteEdit.ov.explain.failed')
     case 'applying': return t('siteEdit.ov.explain.applying')
+    case 'unknown': return t('siteEdit.ov.explain.unknown')
     default: return t('siteEdit.ov.explain.disabled')
   }
 })

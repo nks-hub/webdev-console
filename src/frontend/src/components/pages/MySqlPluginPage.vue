@@ -737,16 +737,18 @@ async function executeQuery() {
 }
 
 async function exportDatabase() {
-  if (!selectedDatabase.value) return
+  // Another database can be selected while a large dump is being made.
+  const name = selectedDatabase.value
+  if (!name) return
   exportingDatabase.value = true
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(selectedDatabase.value)}/export`, { headers: authHeaders() })
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(name)}/export`, { headers: authHeaders() })
     if (!r.ok) throw await httpError(r)
     const blob = await r.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${selectedDatabase.value}.sql`
+    a.download = `${name}.sql`
     a.click()
     URL.revokeObjectURL(url)
   } catch (e) {

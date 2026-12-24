@@ -228,7 +228,9 @@ function recoverFromStaleChunk(reason: unknown) {
   }
   sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
   bridge('warn', '[chunk] stale asset after update — reloading', reason)
-  window.location.reload()
+  // Under app:// the renderer cannot reload itself; the main process can.
+  if (window.electronAPI?.restartRenderer) void window.electronAPI.restartRenderer()
+  else window.location.reload()
 }
 
 window.addEventListener('vite:preloadError', (e) => {

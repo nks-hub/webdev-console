@@ -1150,7 +1150,8 @@
       "waiting": "Čeká na Apache",
       "failed": "Chyba: {step}",
       "applying": "Ukládá se…",
-      "disabled": "Vypnutý"
+      "disabled": "Vypnutý",
+      "unknown": "Stav neznámý"
     },
     "banner": {
       "missing": {
@@ -1742,7 +1743,8 @@
     "readOnlyHint": "WDC mění jen svůj blok (zdroj „wdc“). Nový záznam zapíše na konec souboru a potom ho změníte nebo smažete přímo v souboru hosts, stejně jako ostatní řádky mimo blok WDC.",
     "reapplied": "Záznamy webů jsou znovu zapsané do souboru hosts",
     "removeEntryAria": "Odebrat záznam {hostname}",
-    "changedElsewhere": "Soubor hosts se mezitím změnil. Načetly se aktuální řádky a vaše změny zůstaly. Zkontrolujte je a uložte znovu."
+    "changedElsewhere": "Soubor hosts se mezitím změnil. Načetly se aktuální řádky a vaše změny zůstaly. Zkontrolujte je a uložte znovu.",
+    "reapplyPartial": "U těchto webů se konfiguraci nepodařilo použít: {domains}"
   },
   "apache": {
     "title": "Apache",
@@ -2126,7 +2128,8 @@
         "failed": "Poslední použití konfigurace se nepovedlo. Podrobnosti jsou v pruhu nahoře.",
         "applying": "Konfigurace se právě ukládá a používá.",
         "disabled": "Web je vypnutý: konfigurace zůstala zachována, ale web neodpovídá. Po zapnutí se vrátí do provozu.",
-        "waitingBusy": "Apache se právě spouští nebo restartuje. Web začne odpovídat za okamžik."
+        "waitingBusy": "Apache se právě spouští nebo restartuje. Web začne odpovídat za okamžik.",
+        "unknown": "WDC teď nezná stav webového serveru, takže neví, jestli web odpovídá."
       },
       "on": "Zapnuto"
     },
@@ -2882,7 +2885,8 @@
     "autostartFailed": "Systém automatické spuštění nepovolil.",
     "crashReportsAfterRestart": "Uloženo. Hlášení o pádech se začnou odesílat po restartu aplikace.",
     "dnsFlushFailed": "DNS cache se nepodařilo vyprázdnit: {err}",
-    "signedIn": "Přihlášení proběhlo"
+    "signedIn": "Přihlášení proběhlo",
+    "sitesNotApplied": "Tyto weby se nepodařilo převzít: {domains}"
   },
   "settings": {
     "title": "Nastavení",
@@ -2932,7 +2936,8 @@
       "password": "Heslo",
       "cardTitle": "Účet",
       "refreshDevices": "Obnovit zařízení",
-      "signOut": "Odhlásit"
+      "signOut": "Odhlásit",
+      "signOutConfirm": "Odhlásit se od účtu v katalogu? Synchronizace se zastaví, dokud se znovu nepřihlásíte."
     },
     "devices": {
       "pushHere": "Poslat sem",
@@ -3002,7 +3007,8 @@
       "mysqlRootStored": "Heslo je uložené v zašifrované podobě.",
       "neverSynced": "zatím nikdy",
       "pluginSyncResult": "Pluginů v katalogu: {count}, nově staženo: {installed}",
-      "saveAndRefresh": "Uložit a obnovit"
+      "saveAndRefresh": "Uložit a obnovit",
+      "catalogUrlNotAllowed": "Tahle adresa katalogu není povolená: musí začínat https://. Nešifrované http:// jde použít jen pro tento počítač."
     },
     "language": "Jazyk",
     "languageEn": "English",
@@ -3087,9 +3093,12 @@
       "snapshotRestoreTitle": "Obnovit snímek",
       "signInFirst": "Pro synchronizaci s cloudem se nejdřív přihlaste.",
       "importInvalid": "Soubor neobsahuje nastavení NKS WebDev Console (chybí část „settings“).",
-      "snapshotRestoreConfirm": "Obnovit nastavení ze snímku z {date}? Neodeslané místní změny se přepíšou.",
+      "snapshotRestoreConfirm": "Obnovit nastavení a weby ze snímku z {date}? Neodeslané místní změny se přepíšou.",
       "goToAccount": "Přihlásit se",
-      "importTitle": "Importovat nastavení"
+      "importTitle": "Importovat nastavení",
+      "pullSource": "Zařízení, ze kterého stáhnout",
+      "thisDevice": "toto zařízení",
+      "siteCount": "{n} web | {n} weby | {n} webů"
     },
     "paths": {
       "dataDir": "Datový adresář",

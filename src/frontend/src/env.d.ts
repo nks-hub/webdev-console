@@ -77,7 +77,7 @@ interface Window {
     showOpenDialog: (options?: {
       title?: string
       defaultPath?: string
-      properties?: Array<'openFile' | 'openDirectory' | 'multiSelections' | 'showHiddenFiles'>
+      properties?: Array<'openFile' | 'openDirectory' | 'multiSelections' | 'showHiddenFiles' | 'createDirectory'>
     }) => Promise<{ canceled: boolean; filePaths: string[] }>
     onSsoCallback: (
       handler: (payload: { token: string; error: string }) => void,

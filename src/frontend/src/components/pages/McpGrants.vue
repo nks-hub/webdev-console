@@ -350,7 +350,7 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="t('mcpGrants.dialog.kindPattern')">
-          <el-select v-model="form.kindPattern" filterable>
+          <el-select v-model="form.kindPattern" filterable :placeholder="t('mcpGrants.dialog.kindInvalid')">
             <el-option :label="t('mcpGrants.dialog.anyKind')" value="*" />
             <el-option v-for="k in kindOptions" :key="k.id" :label="k.label" :value="k.id" />
           </el-select>
@@ -394,7 +394,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -753,7 +753,8 @@ const form = ref<{
 }>({
   scopeType: 'always',
   scopeValue: '',
-  kindPattern: '*',
+  // Chosen by the user: a ready-made "any action, any target" was one click away.
+  kindPattern: '',
   targetPattern: '*',
   hostPattern: '*',
   expiryMode: '30m',
@@ -819,7 +820,11 @@ onMounted(() => {
   unsubscribeGrantSse = subscribeEventsMap({
     'mcp:grant-changed': () => { void refresh() },
   })
-  // Phase 7.5+++ — McpKinds → McpGrants quick-grant deep-link.
+})
+
+// The page is kept alive, so the link can arrive on any visit, not only the first.
+onActivated(() => {
+  // Quick-grant link from the kinds tab.
   // `?createForKind=database_drop` opens the create dialog with
   // kindPattern pre-filled. Saves a click for the operator who
   // jumped here from the kinds tab to grant a specific kind.
@@ -986,6 +991,7 @@ async function submitCreate(): Promise<void> {
     ElMessage.success(t('mcpGrants.toastCreated'))
     createDialogOpen.value = false
     // Reset form for next entry
+    form.value.kindPattern = ''
     form.value.scopeValue = ''
     form.value.note = ''
     await refresh()

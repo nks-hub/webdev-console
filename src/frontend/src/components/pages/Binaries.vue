@@ -324,7 +324,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Refresh } from '@element-plus/icons-vue'
@@ -539,6 +539,8 @@ const installedModuleCount = computed(() =>
   moduleCards.value.filter(c => c.installedCount > 0).length + (composerInstalled.value ? 1 : 0))
 
 const outdatedCount = computed(() => moduleCards.value.filter(c => c.outdated).length)
+// The filter's own button goes away with the last outdated module.
+watch(outdatedCount, (n) => { if (n === 0) outdatedOnly.value = false })
 
 const filteredModules = computed(() => {
   const q = gridSearch.value.toLowerCase().trim()

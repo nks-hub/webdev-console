@@ -24,7 +24,7 @@
           <span class="mono">{{ Math.round(row.size_bytes / 1024) }} KB</span>
         </template>
       </el-table-column>
-      <el-table-column label="" width="180" align="right">
+      <el-table-column label="" width="220" align="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button size="small" plain :loading="snapshotAction === row.id" @click="emit('restore', row)">

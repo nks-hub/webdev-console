@@ -211,7 +211,7 @@ const sort = ref<{ key: SortKey; dir: 1 | -1 }>({ key: 'domain', dir: 1 })
 const expanded = ref<Set<string>>(new Set())
 
 // Problems first when sorting by state.
-const STATE_ORDER: Record<SiteState['kind'], number> = { failed: 0, applying: 1, waiting: 2, running: 3, disabled: 4 }
+const STATE_ORDER: Record<SiteState['kind'], number> = { failed: 0, applying: 1, waiting: 2, unknown: 3, running: 4, disabled: 5 }
 
 function networkLabel(site: SiteInfo): string {
   const parts: string[] = []
