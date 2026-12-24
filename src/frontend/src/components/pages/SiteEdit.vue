@@ -584,6 +584,9 @@ function draftOfStored(stored: SiteInfo): SiteInfo {
 function seedFromStore(found: SiteInfo | undefined) {
   storeBaseline.value = found ? cloneSite(found) : null
   site.value = found ? normalizedCopy(found) : null
+  // The watchers above stay silent when the stored value is the same as before.
+  nodePort.value = found?.nodeUpstreamPort || 3000
+  nodeCommand.value = found?.nodeStartCommand ?? ''
 }
 
 /**
