@@ -91,11 +91,11 @@ public sealed class MampMigratorTests : IDisposable
     [Fact]
     public void Discover_ReadsBasicHostFromProDb()
     {
-        SeedDatabase(new[] { (1L, "bim.loc", @"C:\work\htdocs\bim\www", 1L, (string?)"8.4.12") });
+        SeedDatabase(new[] { (1L, "shop.loc", @"C:\work\htdocs\shop\www", 1L, (string?)"8.4.12") });
         var result = Discover();
         var site = Assert.Single(result);
-        Assert.Equal("bim.loc", site.Domain);
-        Assert.Equal(@"C:\work\htdocs\bim\www", site.DocumentRoot);
+        Assert.Equal("shop.loc", site.Domain);
+        Assert.Equal(@"C:\work\htdocs\shop\www", site.DocumentRoot);
         Assert.Equal("8.4", site.PhpVersion); // normalized from 8.4.12
         Assert.True(site.SslEnabled);
         Assert.Empty(site.Aliases);
@@ -124,7 +124,7 @@ public sealed class MampMigratorTests : IDisposable
     [Fact]
     public void Discover_NormalizesLowercaseDriveLetterInDocumentRoot()
     {
-        SeedDatabase(new[] { (1L, "busy.loc", @"c:\work\htdocs\blury\busy\www", 0L, (string?)"8.4.12") });
+        SeedDatabase(new[] { (1L, "blog.loc", @"c:\work\htdocs\team\blog\www", 0L, (string?)"8.4.12") });
         var site = Assert.Single(Discover());
         Assert.StartsWith(@"C:\", site.DocumentRoot);
     }
@@ -151,8 +151,8 @@ public sealed class MampMigratorTests : IDisposable
         // We want the SSL one with its own PHP version.
         SeedDatabase(new[]
         {
-            (1L, "nks-is.loc", @"C:\work\sites\ads-sniffer\www", 0L, (string?)"8.4.12"),
-            (2L, "nks-is.loc", @"C:\work\sites\ads-sniffer\www", 1L, (string?)"8.1.15"),
+            (1L, "portal.loc", @"C:\work\sites\portal\www", 0L, (string?)"8.4.12"),
+            (2L, "portal.loc", @"C:\work\sites\portal\www", 1L, (string?)"8.1.15"),
         });
         var site = Assert.Single(Discover());
         Assert.True(site.SslEnabled);
@@ -163,7 +163,7 @@ public sealed class MampMigratorTests : IDisposable
     public void Discover_LoadsAliasesFromJoinTable()
     {
         SeedDatabase(
-            hosts:   new[] { (1L, "crm.loc", @"C:\work\sites\nks-crm\www", 1L, (string?)"8.4.12") },
+            hosts:   new[] { (1L, "crm.loc", @"C:\work\sites\crm\www", 1L, (string?)"8.4.12") },
             aliases: new[] { (1L, "demo.crm.loc"), (1L, "test.crm.loc") });
         var site = Assert.Single(Discover());
         Assert.Equal(2, site.Aliases.Length);

@@ -77,11 +77,11 @@ public sealed class VhostStalePortScannerTests : IDisposable
         // on port 80) while 17 others still reference the old port 8080.
         WriteConf("eshop.loc.conf", "<VirtualHost *:80>\nServerName eshop.loc\n</VirtualHost>\n");
         WriteConf("blog.loc.conf", "<VirtualHost *:8080>\nServerName blog.loc\n</VirtualHost>\n");
-        WriteConf("chatujme.loc.conf", "<VirtualHost *:8080>\nServerName chatujme.loc\n</VirtualHost>\n");
+        WriteConf("shop.loc.conf", "<VirtualHost *:8080>\nServerName shop.loc\n</VirtualHost>\n");
         var result = VhostStalePortScanner.FindStaleFiles(_dir, Ports(80, 443));
         Assert.Equal(2, result.Count);
         Assert.Contains("blog.loc.conf", result);
-        Assert.Contains("chatujme.loc.conf", result);
+        Assert.Contains("shop.loc.conf", result);
         Assert.DoesNotContain("eshop.loc.conf", result);
     }
 

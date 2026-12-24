@@ -4,7 +4,7 @@ public sealed class MySqlUserHelperTests
 {
     [Theory]
     [InlineData("app")]
-    [InlineData("chatujme_user")]
+    [InlineData("shop_user")]
     [InlineData("user-name")]
     public void ValidateUserName_AcceptsSafeNames(string userName)
     {
@@ -66,12 +66,12 @@ public sealed class MySqlUserHelperTests
 
     [Theory]
     [InlineData("none", "")]
-    [InlineData("read", "GRANT SELECT ON `chatujme`.* TO 'app'@'localhost';")]
-    [InlineData("readWrite", "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE TEMPORARY TABLES ON `chatujme`.* TO 'app'@'localhost';")]
-    [InlineData("admin", "GRANT ALL PRIVILEGES ON `chatujme`.* TO 'app'@'localhost';")]
+    [InlineData("read", "GRANT SELECT ON `shop`.* TO 'app'@'localhost';")]
+    [InlineData("readWrite", "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE TEMPORARY TABLES ON `shop`.* TO 'app'@'localhost';")]
+    [InlineData("admin", "GRANT ALL PRIVILEGES ON `shop`.* TO 'app'@'localhost';")]
     public void BuildGrantDatabaseSql_MapsPrivilegePreset(string preset, string expectedGrant)
     {
-        var sql = MySqlUserHelper.BuildGrantDatabaseSql("app", "localhost", "chatujme", preset);
+        var sql = MySqlUserHelper.BuildGrantDatabaseSql("app", "localhost", "shop", preset);
 
         if (expectedGrant.Length == 0)
             Assert.DoesNotContain("GRANT", sql);
