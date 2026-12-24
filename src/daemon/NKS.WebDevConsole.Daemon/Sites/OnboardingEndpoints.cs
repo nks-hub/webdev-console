@@ -29,9 +29,7 @@ namespace NKS.WebDevConsole.Daemon.Sites;
 internal static class OnboardingEndpoints
 {
     /// <summary>mkcert's root CA is trusted once rootCA.pem exists in its CAROOT.</summary>
-    private static bool MkcertCaInstalled() =>
-        File.Exists(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mkcert", "rootCA.pem"));
+    private static bool MkcertCaInstalled() => File.Exists(Path.Combine(SslEndpoints.MkcertCaRoot(), "rootCA.pem"));
 
     /// <summary>
     /// major.minor of the PHP version a new site starts on: the saved choice when it is installed,
@@ -97,6 +95,10 @@ internal static class OnboardingEndpoints
             Directory.CreateDirectory(Path.GetDirectoryName(flagFile)!);
             File.WriteAllText(flagFile, DateTime.UtcNow.ToString("O"));
 
+            // What happened to the localhost site: "exists", "created" or "failed",
+            // so the wizard does not announce a site that is not there.
+            var siteState = "exists";
+            string? siteError = null;
             // Seed a `localhost` site with an About page so the user gets a
             // working http://localhost/ out of the box — dashboard link that
             // doesn't 404. Skipped if they already have one (don't clobber).
@@ -153,14 +155,20 @@ internal static class OnboardingEndpoints
                         Enabled = true,
                         Aliases = new[] { "127.0.0.1" },
                     });
-                    await siteOrch.ApplyAsync(created, CancellationToken.None);
+                    siteState = "created";
+                    var applied = await siteOrch.ApplyAsync(created, CancellationToken.None);
+                    if (!applied.Success)
+                        siteError = string.Join("; ", applied.Steps
+                            .Where(s => s.Status == SiteApplyStep.Failed).Select(s => $"{s.Name}: {s.Detail}"));
                 }
             }
             catch (Exception ex)
             {
                 app.Logger.LogWarning(ex, "Failed to seed default localhost site");
+                if (siteState != "created") siteState = "failed";
+                siteError = ex.Message;
             }
-            return Results.Ok(new { completed = true });
+            return Results.Ok(new { completed = true, site = new { state = siteState, error = siteError } });
         });
     }
 }

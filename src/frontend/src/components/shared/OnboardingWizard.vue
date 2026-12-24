@@ -166,6 +166,7 @@ import { ElMessage } from 'element-plus'
 import {
   fetchOnboardingState,
   completeOnboarding,
+  type OnboardingCompletion,
   installBinary,
   fetchLatestBinary,
   fetchBinaryCatalog,
@@ -380,25 +381,24 @@ async function installCa() {
 
 // Idempotent completion: always write the local LS flag first (so we don't
 // re-open even if the daemon POST fails), then try the server-side flag with
-// retries. Returns true when both layers are persisted.
-async function markCompleted(): Promise<boolean> {
+// retries. Returns the daemon's answer, or null when it could not be reached.
+async function markCompleted(): Promise<OnboardingCompletion | null> {
   writeLocalFlag(LS_COMPLETED, true)
   if (dontShowAgain.value) writeLocalFlag(LS_DONTSHOW, true)
 
   // Two quick retries — the POST can race with daemon boot / token rotation.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await completeOnboarding()
-      return true
+      return await completeOnboarding()
     } catch (e) {
       if (attempt === 2) {
         console.warn('[onboarding] server complete failed after retries', e)
-        return false
+        return null
       }
       await new Promise(r => setTimeout(r, 400 * (attempt + 1)))
     }
   }
-  return false
+  return null
 }
 
 async function finish() {
@@ -441,12 +441,12 @@ async function createSampleSite() {
     // The daemon's /api/onboarding/complete endpoint seeds a localhost site
     // as a side-effect (idempotent — skips if "localhost" already exists),
     // so we reuse it here. User lands on /sites so they can inspect.
-    const ok = await markCompleted()
-    if (!ok) {
-      ElMessage.warning(t('onboarding.sampleSiteWarn'))
-    } else {
-      ElMessage.success(t('onboarding.sampleSiteOk'))
-    }
+    const site = (await markCompleted())?.site
+    try { await sitesStore.load() } catch { /* the Sites page shows its own load error */ }
+    if (!site) ElMessage.warning(t('onboarding.sampleSiteWarn'))
+    else if (site.state === 'failed') ElMessage.error(t('onboarding.sampleSiteFailed', { err: site.error ?? '' }))
+    else if (site.error) ElMessage.warning(t('onboarding.sampleSitePartial', { err: site.error }))
+    else ElMessage.success(t(site.state === 'exists' ? 'onboarding.sampleSiteExists' : 'onboarding.sampleSiteOk'))
     visible.value = false
     void router.push({ path: '/sites' })
   } finally {
