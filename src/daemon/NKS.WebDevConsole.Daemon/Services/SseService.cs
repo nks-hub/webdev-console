@@ -31,6 +31,32 @@ public sealed class SseService
         return id;
     }
 
+    /// <summary>
+    /// Registers a client and sends it the <c>connected</c> event first. The client is registered
+    /// with its write lock held, so a broadcast in between waits instead of mixing into the response.
+    /// </summary>
+    public async Task<string> ConnectClientAsync(HttpResponse response, CancellationToken ct)
+    {
+        var client = new SseClient(Guid.NewGuid().ToString("N"), response);
+        await client.WriteLock.WaitAsync(ct);
+        _clients[client.Id] = client;
+        try
+        {
+            await response.WriteAsync($"event: connected\ndata: {{\"clientId\":\"{client.Id}\"}}\n\n", ct);
+            await response.Body.FlushAsync(ct);
+            return client.Id;
+        }
+        catch
+        {
+            RemoveClient(client.Id);
+            throw;
+        }
+        finally
+        {
+            client.WriteLock.Release();
+        }
+    }
+
     public void RemoveClient(string id)
     {
         if (_clients.TryRemove(id, out var client))

@@ -96,4 +96,16 @@ public class ServicePortSettingsTests
         Assert.Contains(("ports.mailpitSmtp", "MailSmtpPort"), ServicePortSettings.For("php"));
         Assert.Contains(("ports.mailpitSmtp", "SmtpPort"), ServicePortSettings.For("mailpit"));
     }
+
+    [Theory]
+    [InlineData("ports.mysql", "3307", true)]
+    [InlineData("ports.mysql", "", true)]
+    [InlineData("ports.mysql", "0", false)]
+    [InlineData("ports.mysql", "65536", false)]
+    [InlineData("ports.mysql", "abc", false)]
+    [InlineData("ports.http", "443", false)]
+    [InlineData("ports.https", "80", false)]
+    [InlineData("daemon.interval", "0", true)]
+    public void Problem_NamesAPortThatCannotBeUsed(string key, string value, bool accepted) =>
+        Assert.Equal(accepted, ServicePortSettings.Problem([key], k => k == key ? value : null) is null);
 }

@@ -374,7 +374,7 @@ internal static class SiteEndpoints
         // windows beyond the 5-minute client-side ring buffer.
         //
         // Range is parsed as ISO-8601 minutes-back (default 60). Returns up to
-        // `limit` samples newest-first, each with cumulative request_count + the
+        // `limit` newest samples, oldest first, each with cumulative request_count + the
         // pre-computed delta-from-previous so charts can render rate without a
         // second pass on the client.
         app.MapGet("/api/sites/{domain}/metrics/history", (string domain, int? minutes, int? limit, Database db) =>
@@ -394,17 +394,7 @@ internal static class SiteEndpoints
             {
                 var cutoff = DateTime.UtcNow.AddMinutes(-clampedMinutes).ToString("o");
                 using var conn = db.CreateConnection();
-                // Pull samples ascending so the rate calculation can walk a sliding
-                // pair window. Then reverse before returning if needed.
-                var rows = conn.Query<(string sampled_at, long request_count, long size_bytes, string? last_write_utc)>(
-                    "SELECT sampled_at, request_count, size_bytes, last_write_utc " +
-                    "FROM metrics_history " +
-                    "WHERE domain = @Domain AND sampled_at >= @Cutoff " +
-                    "ORDER BY sampled_at ASC " +
-                    "LIMIT @Limit",
-                    new { Domain = domain, Cutoff = cutoff, Limit = clampedLimit }
-                ).Select(r => new MetricsHistoryAggregator.RawRow(
-                    r.sampled_at, r.request_count, r.size_bytes, r.last_write_utc));
+                var rows = MetricsHistoryAggregator.ReadNewest(conn, domain, cutoff, clampedLimit);
 
                 var samples = MetricsHistoryAggregator.ComputeDeltas(rows)
                     .Select(s => (object)new

@@ -114,4 +114,38 @@ public class SseServiceTests
             await broadcast; // must not throw ObjectDisposedException
         }
     }
+
+    [Fact]
+    public async Task ConnectClientAsync_SendsConnectedBeforeABroadcastThatRunsMeanwhile()
+    {
+        var body = new GatedStream();
+        var context = new DefaultHttpContext();
+        context.Response.Body = body;
+
+        var connecting = _service.ConnectClientAsync(context.Response, CancellationToken.None);
+        var broadcast = _service.BroadcastAsync("service", new { id = "apache" });
+        body.Open.SetResult();
+        var id = await connecting;
+        await broadcast;
+
+        var text = System.Text.Encoding.UTF8.GetString(body.ToArray());
+        Assert.StartsWith($"event: connected\ndata: {{\"clientId\":\"{id}\"}}\n\nevent: service\n", text);
+    }
+
+    private sealed class GatedStream : MemoryStream
+    {
+        public TaskCompletionSource Open { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await Open.Task;
+            await base.WriteAsync(buffer, ct);
+        }
+
+        public override async Task FlushAsync(CancellationToken ct)
+        {
+            await Open.Task;
+            await base.FlushAsync(ct);
+        }
+    }
 }

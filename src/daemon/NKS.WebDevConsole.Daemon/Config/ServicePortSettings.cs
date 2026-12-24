@@ -38,6 +38,31 @@ internal static class ServicePortSettings
         || key.Equals("ports.phpFpmBase", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// What is wrong with the changed <c>ports.*</c> values, or null. A blank value stands for the
+    /// default. <paramref name="current"/> reads a setting as it will be after the save.
+    /// </summary>
+    public static string? Problem(IEnumerable<string> changedKeys, Func<string, string?> current)
+    {
+        var keys = changedKeys.Where(k => k.StartsWith("ports.", StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var key in keys)
+        {
+            var value = current(key);
+            if (!string.IsNullOrWhiteSpace(value)
+                && !(int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535))
+                return $"{key} must be a number from 1 to 65535, not '{value}'";
+        }
+
+        if (!keys.Any(k => k.Equals("ports.http", StringComparison.OrdinalIgnoreCase) || k.Equals("ports.https", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return PortOr("ports.http", 80) == PortOr("ports.https", 443)
+            ? "ports.http and ports.https must be different"
+            : null;
+
+        int PortOr(string key, int fallback) =>
+            int.TryParse(current(key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) ? port : fallback;
+    }
+
+    /// <summary>
     /// Sets the module config's int properties from <paramref name="read"/>,
     /// which returns null for keys to leave alone. Values that are not a
     /// positive integer and properties an older plugin build lacks are skipped.

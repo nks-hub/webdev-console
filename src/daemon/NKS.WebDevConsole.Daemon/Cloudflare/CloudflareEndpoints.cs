@@ -42,6 +42,15 @@ internal static class CloudflareEndpoints
         return sp.GetService(t);
     }
 
+    /// <summary>Newer plugin builds take more parameters; reflection does not fill in their defaults.</summary>
+    internal static object NewRule(System.Reflection.ConstructorInfo ctor, string hostname, string service) =>
+        ctor.Invoke(ctor.GetParameters().Select((p, i) => i switch
+        {
+            0 => hostname,
+            1 => service,
+            _ => p.HasDefaultValue ? p.DefaultValue : null,
+        }).ToArray());
+
     public static void MapCloudflareEndpoints(this WebApplication app, PluginLoader pluginLoader)
     {
         object? ResolveCloudflareServiceOrNull(IServiceProvider sp, string typeName)
@@ -455,7 +464,7 @@ internal static class CloudflareEndpoints
                 var hostname = el.TryGetProperty("hostname", out var h) ? h.GetString() ?? "" : "";
                 var service = el.TryGetProperty("service", out var s) ? s.GetString() ?? "" : "";
                 if (string.IsNullOrEmpty(hostname) || string.IsNullOrEmpty(service)) continue;
-                ruleList.Add(ruleCtor.Invoke(new object[] { hostname, service }));
+                ruleList.Add(NewRule(ruleCtor, hostname, service));
             }
 
             var method = api.GetType().GetMethod("UpdateTunnelIngressAsync");

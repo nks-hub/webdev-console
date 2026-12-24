@@ -1,4 +1,6 @@
+using System.Data;
 using System.Globalization;
+using Dapper;
 
 namespace NKS.WebDevConsole.Daemon.Services;
 
@@ -36,6 +38,20 @@ public static class MetricsHistoryAggregator
         long SizeBytes,
         string? LastWriteUtc,
         double RequestsPerMin);
+
+    /// <summary>The newest samples since <paramref name="cutoff"/>, oldest first as <see cref="ComputeDeltas"/> needs them.</summary>
+    public static IEnumerable<RawRow> ReadNewest(IDbConnection conn, string domain, string cutoff, int limit) =>
+        conn.Query<(string sampled_at, long request_count, long size_bytes, string? last_write_utc)>(
+            """
+            SELECT sampled_at, request_count, size_bytes, last_write_utc FROM (
+                SELECT sampled_at, request_count, size_bytes, last_write_utc
+                FROM metrics_history
+                WHERE domain = @domain AND sampled_at >= @cutoff
+                ORDER BY sampled_at DESC
+                LIMIT @limit)
+            ORDER BY sampled_at ASC
+            """, new { domain, cutoff, limit })
+            .Select(r => new RawRow(r.sampled_at, r.request_count, r.size_bytes, r.last_write_utc));
 
     public static IReadOnlyList<HistorySample> ComputeDeltas(IEnumerable<RawRow> rows)
     {

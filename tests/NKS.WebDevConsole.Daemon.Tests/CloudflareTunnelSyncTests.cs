@@ -67,6 +67,11 @@ namespace NKS.WebDevConsole.Daemon.Tests
             CloudflareTunnelSync.RunAsync(api, "tunnel-1", sites, (80, 443), CancellationToken.None);
 
         [Fact]
+        public void A_rule_from_the_configuration_route_leaves_the_other_parameters_at_their_defaults() =>
+            Assert.Equal(new TunnelIngressRule("blog.example.com", "http://localhost:80", null, null, false),
+                CloudflareEndpoints.NewRule(typeof(TunnelIngressRule).GetConstructors()[0], "blog.example.com", "http://localhost:80"));
+
+        [Fact]
         public async Task TunnelTurnedOff_DeletesOurRecordButNotOnePointedElsewhere()
         {
             var api = new FakeApi();

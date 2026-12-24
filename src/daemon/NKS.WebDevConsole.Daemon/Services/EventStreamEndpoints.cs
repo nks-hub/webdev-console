@@ -75,11 +75,7 @@ internal static class EventStreamEndpoints
             ctx.Response.Headers.CacheControl = "no-cache";
             ctx.Response.Headers.Connection = "keep-alive";
 
-            var clientId = sse.AddClient(ctx.Response);
-
-            // Send initial connected event
-            await ctx.Response.WriteAsync($"event: connected\ndata: {{\"clientId\":\"{clientId}\"}}\n\n");
-            await ctx.Response.Body.FlushAsync();
+            var clientId = await sse.ConnectClientAsync(ctx.Response, ctx.RequestAborted);
 
             // Keep connection alive until client disconnects
             try

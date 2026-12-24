@@ -88,10 +88,10 @@ public sealed class SettingsStore : IWdcSettings
             // to the public default so Binaries pages stop showing an
             // empty 3-release fixture to end users.
             if (!string.IsNullOrWhiteSpace(stored) && !IsLoopbackCatalogUrl(stored))
-                return stored;
+                return stored.Trim();
             var env = Environment.GetEnvironmentVariable("NKS_WDC_CATALOG_URL");
             if (!string.IsNullOrWhiteSpace(env) && !IsLoopbackCatalogUrl(env) && IsAcceptableCatalogUrl(env))
-                return env;
+                return env.Trim();
             return "https://wdc.nks-hub.cz";
         }
     }

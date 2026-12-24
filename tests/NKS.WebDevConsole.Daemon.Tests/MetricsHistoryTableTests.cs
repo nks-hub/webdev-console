@@ -53,6 +53,19 @@ public sealed class MetricsHistoryTableTests
     }
 
     [Fact]
+    public void ReadNewest_CutsTheOldEndOfTheRange_AndKeepsTimeOrder()
+    {
+        using var conn = NewDb();
+        for (var minute = 0; minute < 5; minute++)
+            conn.Execute("INSERT INTO metrics_history (domain, sampled_at, request_count, size_bytes) VALUES ('myapp.loc', @t, @minute, 0)",
+                new { t = $"2026-01-01T00:0{minute}:00Z", minute });
+
+        var rows = NKS.WebDevConsole.Daemon.Services.MetricsHistoryAggregator.ReadNewest(conn, "myapp.loc", "2026-01-01T00:01:00Z", 3);
+
+        Assert.Equal([2L, 3L, 4L], rows.Select(r => r.RequestCount));
+    }
+
+    [Fact]
     public void Insert_AndQuery_RoundTrip()
     {
         using var conn = NewDb();

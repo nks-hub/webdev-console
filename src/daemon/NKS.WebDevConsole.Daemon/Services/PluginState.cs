@@ -61,12 +61,12 @@ public sealed class PluginState
             _uninstalled.Clear();
             if (File.Exists(StateFilePath))
             {
-                try
-                {
-                    var ids = JsonSerializer.Deserialize<string[]>(File.ReadAllText(StateFilePath));
-                    if (ids != null) foreach (var id in ids) _disabled.Add(id);
-                }
-                catch { /* corrupted → empty */ }
+                string[]? ids = null;
+                try { ids = JsonSerializer.Deserialize<string[]>(File.ReadAllText(StateFilePath)); }
+                catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { }
+                // An unreadable list must not enable three web servers at once. The file stays as it
+                // is until the user toggles a plugin.
+                foreach (var id in ids ?? DefaultDisabledPluginIds) _disabled.Add(id);
             }
             else
             {

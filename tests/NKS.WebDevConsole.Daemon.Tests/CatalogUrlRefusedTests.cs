@@ -80,6 +80,17 @@ public sealed class CatalogUrlRefusedTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_port_nothing_can_listen_on_is_refused_before_anything_is_stored()
+    {
+        var response = await _client.PutAsJsonAsync("/api/settings",
+            new Dictionary<string, object> { ["ports.mysql"] = 70000, ["deploy.enabled"] = false });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "port_not_allowed"), (response.StatusCode, await CodeOf(response)));
+        Assert.Null(_settings.GetString("ports", "mysql"));
+        Assert.Null(_settings.GetString("deploy", "enabled"));
+    }
+
+    [Fact]
     public async Task One_stored_by_an_older_version_does_not_block_saving_other_settings()
     {
         _settings.Set("daemon", "catalogUrl", "http://catalog.example.com");

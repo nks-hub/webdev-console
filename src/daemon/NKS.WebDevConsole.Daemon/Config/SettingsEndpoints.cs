@@ -111,6 +111,11 @@ internal static class SettingsEndpoints
                     tx.Rollback();
                     return Results.BadRequest(new { error = problem, code = "catalog_url_not_allowed" });
                 }
+                if (ServicePortSettings.Problem(changed, key => settings.GetValueOrDefault(key) ?? stored.GetValueOrDefault(key)) is { } portProblem)
+                {
+                    tx.Rollback();
+                    return Results.BadRequest(new { error = portProblem, code = "port_not_allowed" });
+                }
 
                 foreach (var (compositeKey, value) in settings)
                 {
