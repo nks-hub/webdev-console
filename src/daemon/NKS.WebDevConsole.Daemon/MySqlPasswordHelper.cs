@@ -30,6 +30,15 @@ internal static class MySqlPasswordHelper
         return null;
     }
 
+    /// <summary>
+    /// Validates the password of a request body. No password at all needs <c>"passwordless": "true"</c>
+    /// next to it, so a field left empty by mistake never opens the account.
+    /// </summary>
+    public static string? ValidateRequested(IReadOnlyDictionary<string, string>? body, string password) =>
+        password.Length == 0 && !bool.TrueString.Equals(GetPayloadValue(body, "passwordless"), StringComparison.OrdinalIgnoreCase)
+            ? "Enter a password, or ask for an account without one with passwordless: \"true\"."
+            : ValidatePassword(password);
+
     public static string GetPayloadValue(
         IReadOnlyDictionary<string, string>? body,
         params string[] names)

@@ -775,7 +775,7 @@ internal static class DatabaseEndpoints
             var currentPwd = MySqlPasswordHelper.GetPayloadValue(body, "currentPwd", "currentPassword");
             var newPwd = MySqlPasswordHelper.GetPayloadValue(body, "newPwd", "newPassword");
 
-            var validationError = MySqlPasswordHelper.ValidatePassword(newPwd);
+            var validationError = MySqlPasswordHelper.ValidateRequested(body, newPwd);
             if (validationError is not null)
                 return Results.BadRequest(new { success = false, error = validationError });
 
@@ -872,7 +872,7 @@ internal static class DatabaseEndpoints
             var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, string>>(caseInsensitiveJson);
             var newPwd = MySqlPasswordHelper.GetPayloadValue(body, "newPwd", "newPassword");
 
-            var validationError = MySqlPasswordHelper.ValidatePassword(newPwd);
+            var validationError = MySqlPasswordHelper.ValidateRequested(body, newPwd);
             if (validationError is not null)
                 return Results.BadRequest(new { success = false, error = validationError });
 
@@ -1130,7 +1130,7 @@ internal static class DatabaseEndpoints
                 return Results.BadRequest(new { success = false, error = userError });
             if (MySqlUserHelper.ValidateHost(host) is { } hostError)
                 return Results.BadRequest(new { success = false, error = hostError });
-            if (MySqlPasswordHelper.ValidatePassword(password) is { } passwordError)
+            if (MySqlPasswordHelper.ValidateRequested(body, password) is { } passwordError)
                 return Results.BadRequest(new { success = false, error = passwordError });
             if (!string.IsNullOrWhiteSpace(database) && MySqlUserHelper.ValidateDatabaseName(database) is { } dbError)
                 return Results.BadRequest(new { success = false, error = dbError });
@@ -1185,7 +1185,7 @@ internal static class DatabaseEndpoints
                 return Results.BadRequest(new { success = false, error = userError });
             if (MySqlUserHelper.ValidateHost(host) is { } hostError)
                 return Results.BadRequest(new { success = false, error = hostError });
-            if (MySqlPasswordHelper.ValidatePassword(password) is { } passwordError)
+            if (MySqlPasswordHelper.ValidateRequested(body, password) is { } passwordError)
                 return Results.BadRequest(new { success = false, error = passwordError });
 
             // Setting another account's password is an account takeover: the

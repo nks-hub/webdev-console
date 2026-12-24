@@ -313,6 +313,7 @@
                 <el-button
                   type="danger"
                   :loading="resettingPwd"
+                  :disabled="!canResetPassword"
                   @click="resetPassword"
                 >
                   {{ $t('mysqlPlugin.resetPasswordBtn') }}
@@ -345,7 +346,7 @@
       </el-form>
       <template #footer>
         <el-button @click="passwordDialog.visible = false">{{ $t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="updatingUserPassword" @click="updateUserPassword">
+        <el-button type="primary" :loading="updatingUserPassword" :disabled="!canSetUserPassword" @click="updateUserPassword">
           {{ $t('common.save') }}
         </el-button>
       </template>
@@ -494,6 +495,11 @@ const droppingDatabase = ref(false)
 const state = computed(() => stateOf(daemonStore.services.find(s => s.id === 'mysql')))
 const installed = computed(() => state.value !== 'notInstalled')
 const running = computed(() => state.value === 'running')
+// The daemon refuses an empty password unless it is asked for by name; its body is a string map.
+const passwordlessField = (on: boolean) => (on ? { passwordless: 'true' } : {})
+const canResetPassword = computed(() => resetPwd.passwordless || resetPwd.newPwd.length > 0)
+const canSetUserPassword = computed(() => passwordDialog.passwordless || passwordDialog.password.length > 0)
+
 const canChangePassword = computed(() =>
   (changePwd.passwordless || (changePwd.newPwd.length > 0 && changePwd.newPwd === changePwd.confirm))
 )
@@ -547,7 +553,7 @@ async function changePassword() {
     const r = await fetch(`${daemonBaseUrl()}${endpoint}`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ currentPassword: changePwd.current, newPassword: changePwd.newPwd }),
+      body: JSON.stringify({ currentPassword: changePwd.current, newPassword: changePwd.newPwd, ...passwordlessField(changePwd.passwordless) }),
     })
     if (!r.ok) {
       throw await httpError(r)
@@ -586,7 +592,7 @@ async function resetPassword() {
     const r = await fetch(`${daemonBaseUrl()}/api/plugins/mysql/reset-password`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ newPassword: resetPwd.newPwd }),
+      body: JSON.stringify({ newPassword: resetPwd.newPwd, ...passwordlessField(resetPwd.passwordless) }),
     })
     if (!r.ok) {
       const err: { error?: string } = await r.json().catch(() => ({}))
@@ -791,6 +797,7 @@ async function createUser() {
       userName: userForm.userName.trim(),
       host: userForm.host.trim(),
       password: userForm.passwordless ? '' : userForm.password,
+      ...passwordlessField(userForm.passwordless),
       database: userForm.database,
       privileges: userForm.privileges,
     }
@@ -843,6 +850,7 @@ async function updateUserPassword() {
         userName: passwordDialog.userName,
         host: passwordDialog.host,
         password: passwordDialog.passwordless ? '' : passwordDialog.password,
+        ...passwordlessField(passwordDialog.passwordless),
       }),
     })
     if (!r.ok) {

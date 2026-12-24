@@ -37,9 +37,17 @@ const MySqlPasswordSchema = z
   .string()
   .max(255)
   .describe(
-    'Password for the MySQL account. Empty string is allowed when the daemon ' +
-      'permits passwordless accounts; the daemon validates final acceptability.',
+    'Password for the MySQL account. An empty string is accepted only together ' +
+      'with passwordless: true; the daemon validates final acceptability.',
   )
+
+const PasswordlessSchema = z
+  .boolean()
+  .optional()
+  .describe('Set to true, with an empty password, to leave the account without a password')
+
+// The daemon reads this body as a string map.
+const passwordlessField = (passwordless?: boolean) => (passwordless ? { passwordless: 'true' } : {})
 
 const MySqlPrivilegePresetSchema = z
   .enum(['none', 'read', 'readWrite', 'admin'])
@@ -93,7 +101,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         'Args:\n' +
         '  userName: Account name (max 64 chars, [A-Za-z0-9_.-]).\n' +
         "  host: Account host ('localhost', '127.0.0.1', '%', etc.).\n" +
-        '  password: Password (empty allowed if daemon permits passwordless).\n' +
+        '  password: Password (empty only with passwordless: true).\n' +
         '  database: Optional database to grant on after creation.\n' +
         "  privileges: Privilege preset for the optional grant. Defaults to 'readWrite'.\n" +
         '  intentToken: Approved mysql_user_admin intent, when needed.\n\n' +
@@ -102,6 +110,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         userName: MySqlUserNameSchema,
         host: MySqlHostSchema,
         password: MySqlPasswordSchema,
+        passwordless: PasswordlessSchema,
         database: DatabaseNameSchema.optional(),
         privileges: MySqlPrivilegePresetSchema.optional(),
         intentToken: IntentTokenSchema,
@@ -113,7 +122,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         openWorldHint: false,
       },
     },
-    async ({ userName, host, password, database, privileges, intentToken }) =>
+    async ({ userName, host, password, passwordless, database, privileges, intentToken }) =>
       safe(() =>
         daemonClient.post(
           '/api/plugins/mysql/users',
@@ -121,6 +130,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
             userName,
             host,
             password,
+            ...passwordlessField(passwordless),
             ...(database ? { database } : {}),
             ...(privileges ? { privileges } : {}),
           },
@@ -145,6 +155,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         userName: MySqlUserNameSchema,
         host: MySqlHostSchema,
         password: MySqlPasswordSchema,
+        passwordless: PasswordlessSchema,
         intentToken: IntentTokenSchema,
       },
       annotations: {
@@ -154,11 +165,11 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         openWorldHint: false,
       },
     },
-    async ({ userName, host, password, intentToken }) =>
+    async ({ userName, host, password, passwordless, intentToken }) =>
       safe(() =>
         daemonClient.post(
           '/api/plugins/mysql/users/password',
-          { userName, host, password },
+          { userName, host, password, ...passwordlessField(passwordless) },
           intentHeaders(intentToken),
         ),
       ),
@@ -242,6 +253,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
       inputSchema: {
         currentPwd: z.string().describe('Current root password (empty string for passwordless)'),
         newPwd: MySqlPasswordSchema,
+        passwordless: PasswordlessSchema,
         intentToken: IntentTokenSchema,
       },
       annotations: {
@@ -251,9 +263,9 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         openWorldHint: false,
       },
     },
-    async ({ currentPwd, newPwd, intentToken }) =>
+    async ({ currentPwd, newPwd, passwordless, intentToken }) =>
       safe(() =>
-        daemonClient.post('/api/plugins/mysql/change-password', { currentPwd, newPwd }, intentHeaders(intentToken)),
+        daemonClient.post('/api/plugins/mysql/change-password', { currentPwd, newPwd, ...passwordlessField(passwordless) }, intentHeaders(intentToken)),
       ),
   )
 
@@ -271,6 +283,7 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         '  intentToken: Approved intent from wdc_request_confirmation.',
       inputSchema: {
         newPwd: MySqlPasswordSchema,
+        passwordless: PasswordlessSchema,
         confirm: ConfirmYesSchema,
         intentToken: IntentTokenSchema,
       },
@@ -281,7 +294,13 @@ export function registerMysqlUsersTools(server: McpServer, opts: RegisterOptions
         openWorldHint: false,
       },
     },
-    async ({ newPwd, intentToken }) =>
-      safe(() => daemonClient.post('/api/plugins/mysql/reset-password', { newPwd }, intentHeaders(intentToken))),
+    async ({ newPwd, passwordless, intentToken }) =>
+      safe(() =>
+        daemonClient.post(
+          '/api/plugins/mysql/reset-password',
+          { newPwd, ...passwordlessField(passwordless) },
+          intentHeaders(intentToken),
+        ),
+      ),
   )
 }

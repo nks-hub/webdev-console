@@ -240,4 +240,22 @@ public sealed class MySqlPasswordHelperTests
             dir.Delete(recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData("", null, false)]
+    [InlineData("", "false", false)]
+    [InlineData("", "true", true)]
+    [InlineData("longenough", null, true)]
+    [InlineData("short", "true", false)]
+    public void ValidateRequested_TakesAnEmptyPasswordOnlyWhenAskedFor(string password, string? passwordless, bool accepted)
+    {
+        var body = new Dictionary<string, string> { ["newPassword"] = password };
+        if (passwordless is not null) body["passwordless"] = passwordless;
+
+        Assert.Equal(accepted, MySqlPasswordHelper.ValidateRequested(body, password) is null);
+    }
+
+    [Fact]
+    public void ValidateRequested_RejectsARequestWithoutBody() =>
+        Assert.NotNull(MySqlPasswordHelper.ValidateRequested(null, ""));
 }

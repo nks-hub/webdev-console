@@ -273,6 +273,18 @@ describe('registerMysqlUsersTools — handler routing', () => {
     }, undefined)
   })
 
+  it.each([
+    ['wdc_reset_mysql_root_password', { newPwd: '', confirm: 'YES' }],
+    ['wdc_change_mysql_root_password', { currentPwd: 'old', newPwd: '' }],
+    ['wdc_create_mysql_user', { userName: 'app', host: 'localhost', password: '' }],
+    ['wdc_set_mysql_user_password', { userName: 'app', host: 'localhost', password: '' }],
+  ] as const)('%s asks for a passwordless account explicitly', async (name, args) => {
+    const tool = build().find(t => t.name === name)!
+    expect(tool.schema.inputSchema.passwordless).toBeDefined()
+    await tool.handler({ ...args, passwordless: true })
+    expect(mockPost).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ passwordless: 'true' }), undefined)
+  })
+
   it('wdc_reset_mysql_root_password forwards the approved intent as X-Intent-Token', async () => {
     const tools = build()
     const tool = tools.find(t => t.name === 'wdc_reset_mysql_root_password')!
