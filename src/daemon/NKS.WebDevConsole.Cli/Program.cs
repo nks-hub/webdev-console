@@ -2980,6 +2980,12 @@ uninstallCommand.SetAction(async (parseResult, ct) =>
         var backup = result.TryGetProperty("safetyBackup", out var b) ? b.GetString() : null;
         AnsiConsole.MarkupLine(dryRun ? $"[yellow]⚠[/] {Markup.Escape(msg ?? "")}" : $"[green]✓[/] {Markup.Escape(msg ?? "")}");
         if (!string.IsNullOrEmpty(backup)) AnsiConsole.MarkupLine($"[dim]Safety backup: {Markup.Escape(backup)}[/]");
+        if (result.TryGetProperty("leftovers", out var left) && left.ValueKind == System.Text.Json.JsonValueKind.Array && left.GetArrayLength() > 0)
+        {
+            AnsiConsole.MarkupLine("[yellow]Not deleted:[/]");
+            foreach (var path in left.EnumerateArray())
+                AnsiConsole.MarkupLine($"  • {Markup.Escape(path.GetString() ?? "")}");
+        }
 
         if (result.TryGetProperty("plan", out var planEl) && planEl.ValueKind == System.Text.Json.JsonValueKind.Array)
         {

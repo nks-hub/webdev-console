@@ -153,4 +153,18 @@ public class ShutdownCoordinatorTests
 
         healthyModule.Verify(x => x.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    [Fact]
+    public async Task StopAllAsync_StopsAServiceThatIsStillStarting()
+    {
+        var starting = new Mock<IServiceModule>();
+        starting.SetupGet(x => x.ServiceId).Returns("mysql");
+        starting.Setup(x => x.GetStatusAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServiceStatus("mysql", "MySQL", ServiceState.Starting, 7, 0, 0, null));
+
+        await new ShutdownCoordinator(_loggerMock.Object).StopAllAsync([starting.Object], [],
+            Path.Combine(Path.GetTempPath(), $"nks-wdc-shutdown-{Guid.NewGuid():N}.port"), CancellationToken.None);
+
+        starting.Verify(x => x.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
 }

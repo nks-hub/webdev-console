@@ -63,6 +63,7 @@ internal static class ServiceEndpoints
             try
             {
                 tracker.MarkStartRequested(module.ServiceId);
+                await ModuleBinary.RefreshAsync(module, sp);
                 await module.StartAsync(CancellationToken.None);
                 var status = await module.GetStatusAsync(CancellationToken.None);
                 return Results.Ok(ServiceInfoProjection.Build(status, bm.ListInstalled(), tracker, module));
@@ -114,7 +115,8 @@ internal static class ServiceEndpoints
 
             try
             {
-                await module.StopAsync(CancellationToken.None);
+                await module.StopCleanlyAsync(CancellationToken.None, lf.CreateLogger("ServiceControl"));
+                tracker.MarkStopped(module.ServiceId);
                 var status = await module.GetStatusAsync(CancellationToken.None);
                 return Results.Ok(ServiceInfoProjection.Build(status, bm.ListInstalled(), tracker, module));
             }
@@ -161,8 +163,9 @@ internal static class ServiceEndpoints
 
             try
             {
-                await module.StopAsync(CancellationToken.None);
+                await module.StopCleanlyAsync(CancellationToken.None, lf.CreateLogger("ServiceControl"));
                 tracker.MarkStartRequested(module.ServiceId);
+                await ModuleBinary.RefreshAsync(module, sp);
                 await module.StartAsync(CancellationToken.None);
                 var status = await module.GetStatusAsync(CancellationToken.None);
                 return Results.Ok(ServiceInfoProjection.Build(status, bm.ListInstalled(), tracker, module));

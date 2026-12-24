@@ -155,4 +155,19 @@ public class ServiceInfoProjectionTests
 
         Assert.Equal(ServiceRunTracker.StartFailed, tracker.CrashKind(Status("apache", ServiceState.Crashed)));
     }
+
+    [Fact]
+    public void Build_DropsUptimeOfAStoppedService_AndTheStartErrorOnceTheUserStoppedIt()
+    {
+        var tracker = new ServiceRunTracker();
+        var stopped = new ServiceStatus("mysql", "MySQL", ServiceState.Stopped, null, 0, 0, TimeSpan.FromHours(3));
+
+        tracker.RecordStartFailure("mysql", "port in use");
+        Assert.NotNull(tracker.StartError("mysql"));
+
+        tracker.MarkStopped("mysql");
+
+        Assert.Null(tracker.StartError("mysql"));
+        Assert.Null(ServiceInfoProjection.Build(stopped, [], tracker).UptimeSeconds);
+    }
 }

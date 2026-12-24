@@ -876,7 +876,7 @@ internal static class DatabaseEndpoints
                 log.LogInformation("reset-password: stopping managed mysqld");
                 if (mysqlModule is not null)
                 {
-                    try { await mysqlModule.StopAsync(CancellationToken.None); }
+                    try { await mysqlModule.StopCleanlyAsync(CancellationToken.None, log); }
                     catch (Exception ex) { log.LogWarning(ex, "reset-password: StopAsync threw (continuing)"); }
                 }
                 await StopResidualMySqlProcessesAsync(mysqldPath, steps, log);

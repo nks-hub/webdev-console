@@ -30,6 +30,12 @@ internal static class ServicePortChange
             PhpExtensionIni.Reapply(new PhpExtensionOverrides(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
             return;
         }
+        await DetectAsync(module);
+    }
+
+    /// <summary>Makes the module look for its installed binaries again, which also writes its config files.</summary>
+    public static async Task DetectAsync(IServiceModule module)
+    {
         var initialize = module.GetType().GetMethod("InitializeAsync", [typeof(CancellationToken)]);
         if (initialize?.Invoke(module, [CancellationToken.None]) is Task task) await task;
     }
@@ -43,7 +49,7 @@ internal static class ServicePortChange
         // The move is finished even when the client goes away; it would leave the service stopped.
         var ct = CancellationToken.None;
         var running = (await module.GetStatusAsync(ct)).State is ServiceState.Running or ServiceState.Starting;
-        if (running && !IsPhp(module)) await module.StopAsync(ct);
+        if (running && !IsPhp(module)) await module.StopCleanlyAsync(ct);
 
         if (ConfigOf(module) is { } config) ServicePortSettings.Apply(config, module.ServiceId, read);
         string? error = null;

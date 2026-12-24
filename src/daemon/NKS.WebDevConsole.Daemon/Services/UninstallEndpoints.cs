@@ -89,7 +89,7 @@ internal static class UninstallEndpoints
                     {
                         var status = await m.GetStatusAsync(CancellationToken.None);
                         if (status.State != ServiceState.Stopped)
-                            await m.StopAsync(CancellationToken.None);
+                            await m.StopCleanlyAsync(CancellationToken.None, log);
                     }
                     catch (Exception ex) { log.LogWarning(ex, "Stop {Service} during uninstall", m.ServiceId); }
                 }
@@ -151,6 +151,10 @@ internal static class UninstallEndpoints
                 }
             }
 
+            // Pooled connections keep state.db open, and Windows does not delete an open file.
+            if (!dryRun) Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+            var leftovers = new List<string>();
             foreach (var path in subpathsToRemove)
             {
                 if (File.Exists(path))
@@ -158,7 +162,7 @@ internal static class UninstallEndpoints
                     plan.Add($"delete {path}");
                     if (dryRun) continue;
                     try { File.Delete(path); }
-                    catch (Exception ex) { log.LogWarning(ex, "Failed to delete {Path}", path); }
+                    catch (Exception ex) { log.LogWarning(ex, "Failed to delete {Path}", path); leftovers.Add(path); }
                     continue;
                 }
                 if (!Directory.Exists(path)) continue;
@@ -166,7 +170,7 @@ internal static class UninstallEndpoints
                 if (!dryRun)
                 {
                     try { Directory.Delete(path, recursive: true); }
-                    catch (Exception ex) { log.LogWarning(ex, "Failed to delete {Path}", path); }
+                    catch (Exception ex) { log.LogWarning(ex, "Failed to delete {Path}", path); leftovers.Add(path); }
                 }
             }
 
@@ -178,8 +182,11 @@ internal static class UninstallEndpoints
                 removeHostsBlock,
                 safetyBackup = safetyBackupPath,
                 plan,
+                leftovers,
                 message = dryRun
                     ? "Dry run — no changes made. Re-send with confirm: \"YES-UNINSTALL\" to execute."
+                    : leftovers.Count > 0
+                    ? "Uninstall finished, but some files are still in use. Stop the daemon, then delete them and the wdc-cli binary."
                     : "Uninstall complete. Stop the daemon and delete the wdc-cli binary to fully remove.",
             });
         });

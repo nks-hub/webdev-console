@@ -131,6 +131,42 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         return output;
     }
 
+    private sealed class StopConfig
+    {
+        public string? MysqladminPath { get; init; }
+        public int Port { get; init; }
+    }
+
+    /// <summary>Stops like the MySQL plugin: only waits for the server, then gives up.</summary>
+    private sealed class WaitingModule(StopConfig config, Process server) : IServiceModule
+    {
+        private readonly StopConfig _config = config;
+        public StopConfig Config => _config;
+        public string ServiceId => "mysql";
+        public string DisplayName => "MySQL";
+        public Core.Models.ServiceType Type => Core.Models.ServiceType.Database;
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => server.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        public Task ReloadAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<Core.Models.ServiceStatus> GetStatusAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Core.Models.ValidationResult> ValidateConfigAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<IReadOnlyList<string>> GetLogsAsync(int lines, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [MySqlLiveFact]
+    public async Task A_server_with_a_root_password_is_asked_to_shut_down_and_ends_by_itself()
+    {
+        await Sql("ALTER USER 'root'@'localhost' IDENTIFIED BY 'stop-me'");
+        MySqlRootPassword.SetPlaintext("stop-me");
+        var exe = OperatingSystem.IsWindows() ? "mysqladmin.exe" : "mysqladmin";
+        var module = new WaitingModule(new StopConfig { MysqladminPath = Path.Combine(_bin, exe), Port = _port }, _server!);
+
+        await module.StopCleanlyAsync(CancellationToken.None);
+
+        Assert.True(_server!.HasExited);
+        Assert.Equal(0, _server.ExitCode);
+    }
+
     private Task<string> Sql(string sql, string password = "") => password.Length == 0
         ? Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", "-N", "-B", "-r", "-e", sql)
         : Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", $"-p{password}", "-N", "-B", "-r", "-e", sql);

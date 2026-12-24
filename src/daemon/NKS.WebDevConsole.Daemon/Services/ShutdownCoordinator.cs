@@ -9,11 +9,14 @@ public sealed class ShutdownCoordinator
 {
     private readonly ILogger<ShutdownCoordinator> _logger;
     private readonly TimeSpan _stopTimeout;
+    private readonly TimeSpan _databaseStopTimeout;
 
     public ShutdownCoordinator(ILogger<ShutdownCoordinator> logger, TimeSpan? stopTimeout = null)
     {
         _logger = logger;
         _stopTimeout = stopTimeout ?? TimeSpan.FromSeconds(15);
+        // A server flushing its buffers must not be killed; the plugins wait 30 s for it.
+        _databaseStopTimeout = stopTimeout ?? TimeSpan.FromSeconds(30);
     }
 
     public async Task StopAllAsync(
@@ -37,11 +40,12 @@ public sealed class ShutdownCoordinator
             try
             {
                 var status = await module.GetStatusAsync(ct);
-                if (status.State == ServiceState.Running)
+                if (status.State is ServiceState.Running or ServiceState.Starting)
                 {
+                    var limit = module.Type == ServiceType.Database ? _databaseStopTimeout : _stopTimeout;
                     using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    stopCts.CancelAfter(_stopTimeout);
-                    await module.StopAsync(stopCts.Token).WaitAsync(_stopTimeout, ct);
+                    stopCts.CancelAfter(limit);
+                    await module.StopCleanlyAsync(stopCts.Token, _logger).WaitAsync(limit, ct);
                     Console.WriteLine($"[shutdown] {module.ServiceId}: stopped");
                 }
             }

@@ -241,7 +241,7 @@ internal static class AdminEndpoints
                     try
                     {
                         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                        await mod.StopAsync(cts.Token);
+                        await mod.StopCleanlyAsync(cts.Token, resetLogger);
                         resetLogger.LogInformation("[factory-reset] {Service} stopped", mod.ServiceId);
                     }
                     catch (Exception ex)

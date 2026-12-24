@@ -73,6 +73,9 @@ public sealed class ServiceRunTracker
         _startErrors.TryRemove(serviceId, out _);
     }
 
+    /// <summary>Call after the user stopped the service: the last failed start is no longer news.</summary>
+    public void MarkStopped(string serviceId) => _startErrors.TryRemove(serviceId, out _);
+
     /// <summary>Call when a start or restart threw or timed out.</summary>
     public void RecordStartFailure(string serviceId, string message) => _startErrors[serviceId] = message;
 
@@ -156,11 +159,13 @@ public static class ServiceInfoProjection
             : ports.TryGetValue("smtp", out p) ? p
             : null;
 
+        // Modules keep counting from the last start after the process has ended.
+        var uptime = status.State is ServiceState.Running or ServiceState.Stopping ? status.Uptime : null;
         return new ServiceInfoDto(
             status.Id, status.DisplayName, status.State, status.Pid,
-            status.CpuPercent, status.MemoryBytes, status.Uptime,
+            status.CpuPercent, status.MemoryBytes, uptime,
             isInstalled, version, app, tracker.CrashKind(status),
-            status.Uptime is { } up ? (long)up.TotalSeconds : null,
+            uptime is { } up ? (long)up.TotalSeconds : null,
             port, ports,
             // Auto-start also tries plugins whose binary is missing; "executable
             // not found" next to "not installed" is noise, not a failure.

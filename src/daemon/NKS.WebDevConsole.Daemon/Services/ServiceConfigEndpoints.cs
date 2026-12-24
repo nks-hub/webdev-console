@@ -48,7 +48,8 @@ internal static class ServiceConfigEndpoints
             {
                 return Results.BadRequest(new { error = $"Invalid JSON body: {ex.Message}" });
             }
-            var version = body?.GetValueOrDefault("version") ?? "";
+            var version = body?.GetValueOrDefault("version")?.Trim() ?? "";
+            if (version.Length == 0) return Results.BadRequest(new { error = "version is required" });
             // For PHP: check if the version exists in detected installations.
             // Reflection wraps target exceptions, so catch and unwrap to surface
             // the real cause instead of a 500 stack trace through auth middleware.
@@ -77,7 +78,7 @@ internal static class ServiceConfigEndpoints
                         $"Failed to enumerate PHP versions: {ex.InnerException?.Message ?? ex.Message}");
                 }
             }
-            return Results.Ok(new { valid = !string.IsNullOrEmpty(version), version });
+            return Results.Ok(new { valid = true, version });
         });
 
         // Service logs
@@ -162,6 +163,9 @@ internal static class ServiceConfigEndpoints
             // that follows would leave the service down.
             await configManager.SaveAsync(id, body.Path, body.Content ?? string.Empty, CancellationToken.None);
 
+            if (!ServiceConfigManager.ReadsConfigFiles(id))
+                return Results.Ok(new { saved = true, applied = false, restarted = false, message = "The file is saved, but this service does not read it." });
+
             var modules = sp.GetServices<IServiceModule>();
             var module = modules.FirstOrDefault(m => m.ServiceId.Equals(id, StringComparison.OrdinalIgnoreCase)
                 || m.Type.ToString().Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -174,7 +178,7 @@ internal static class ServiceConfigEndpoints
 
             try
             {
-                await module.StopAsync(CancellationToken.None);
+                await module.StopCleanlyAsync(CancellationToken.None);
                 await module.StartAsync(CancellationToken.None);
                 return Results.Ok(new { saved = true, applied = true, restarted = true, message = "Configuration saved and service restarted." });
             }

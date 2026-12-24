@@ -602,9 +602,9 @@ function portAcceptsConnections(port: number): Promise<boolean> {
   })
 }
 
-// The daemon gives its services 15 s and its plugins another 15 s to stop
+// The daemon gives its databases 30 s and its plugins another 15 s to stop
 // (ShutdownCoordinator). Killing it earlier takes the databases down with it.
-const DAEMON_STOP_MS = 40_000
+const DAEMON_STOP_MS = 50_000
 const BUSY_DAEMON_WAIT_MS = 30_000
 
 /** Resolves once `child` has exited, or after `timeoutMs`. */
