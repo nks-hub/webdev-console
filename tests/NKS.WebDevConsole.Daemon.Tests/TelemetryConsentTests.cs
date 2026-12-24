@@ -9,6 +9,7 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 /// without affecting the developer's real consent state — the Revoke()
 /// call at the end of each test restores the clean "no consent" default.
 /// </summary>
+[Collection("TelemetryConsent")]
 public class TelemetryConsentTests
 {
     [Fact]

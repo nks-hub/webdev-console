@@ -30,11 +30,7 @@ internal static class TelemetryEndpoints
 {
     public static void MapTelemetryEndpoints(this WebApplication app)
     {
-        // Telemetry consent — Phase 7 plan item.
-        // NKS WDC sends NO telemetry by default. This endpoint lets the Settings page
-        // read the current consent state and update it. No actual Sentry/metrics
-        // transport is wired yet — this iteration establishes the consent gate and
-        // persistence so the wire-up can be a small future commit.
+        // Nothing is sent by default; the Settings page reads and changes the consent here.
         app.MapGet("/api/telemetry/consent", (TelemetryConsent consent) =>
         {
             consent.Load(); // pick up manual edits to the file
@@ -64,6 +60,7 @@ internal static class TelemetryEndpoints
             try
             {
                 consent.Save(enabled, crashReports, usageMetrics);
+                CrashReporting.StopIfWithdrawn(consent);
             }
             catch (Exception ex)
             {
@@ -83,6 +80,7 @@ internal static class TelemetryEndpoints
             try
             {
                 consent.Revoke();
+                CrashReporting.StopIfWithdrawn(consent);
                 return Results.NoContent();
             }
             catch (Exception ex)
