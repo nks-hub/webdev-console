@@ -64,10 +64,10 @@ public sealed class AtomicWriter
 
     /// <summary>
     /// Writes <paramref name="content"/> to <paramref name="targetPath"/> atomically.
-    /// Archives the previous version in a <c>history/</c> subdirectory, keeping at most
-    /// <paramref name="maxHistory"/> backups.
+    /// Archives the previous version in <paramref name="historyDir"/>, by default a <c>history/</c>
+    /// folder next to the file, keeping at most <paramref name="maxHistory"/> backups.
     /// </summary>
-    public async Task WriteAsync(string targetPath, string content, int maxHistory = 5)
+    public async Task WriteAsync(string targetPath, string content, int maxHistory = 5, string? historyDir = null)
     {
         var dir = Path.GetDirectoryName(targetPath) ?? ".";
         var tmpPath = TempPathFor(targetPath);
@@ -94,7 +94,7 @@ public sealed class AtomicWriter
             // Archive current version if it exists
             if (File.Exists(targetPath))
             {
-                var historyDir = Path.Combine(dir, "history");
+                historyDir ??= Path.Combine(dir, "history");
                 Directory.CreateDirectory(historyDir);
                 // Millisecond resolution: two saves within the same second
                 // used to overwrite each other's history entry.

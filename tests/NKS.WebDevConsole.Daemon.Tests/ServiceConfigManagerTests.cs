@@ -94,4 +94,54 @@ public sealed class ServiceConfigManagerTests : IDisposable
         Assert.Equal(path, file.Path);
         Assert.Equal("new", await File.ReadAllTextAsync(path));
     }
+
+    [Theory]
+    [InlineData("mysql")]
+    [InlineData("mariadb")]
+    public async Task SaveAsync_KeepsHistoryOutOfTheDatabaseFolder(string engine)
+    {
+        var data = Path.Combine(_tempDir, "data", engine);
+        Directory.CreateDirectory(data);
+        var path = Path.Combine(data, "my.ini");
+        await File.WriteAllTextAsync(path, "[mysqld]");
+
+        await _manager.SaveAsync(engine, path, "[mysqld]\nport=3307");
+
+        Assert.Empty(Directory.GetDirectories(data));
+        Assert.Single(Directory.GetFiles(Path.Combine(_tempDir, "data", "config-history", engine), "my.ini.*"));
+    }
+
+    [Fact]
+    public void MoveHistoryOutOfDatabases_TakesConfigCopies_AndLeavesARealDatabaseAlone()
+    {
+        var ours = Path.Combine(_tempDir, "data", "mysql", "history");
+        var real = Path.Combine(_tempDir, "data", "mariadb", "history");
+        Directory.CreateDirectory(ours);
+        Directory.CreateDirectory(real);
+        File.WriteAllText(Path.Combine(ours, "my.ini.20260101_000000_000"), "a");
+        File.WriteAllText(Path.Combine(real, "my.cnf.20260101_000000_000"), "b");
+        File.WriteAllText(Path.Combine(real, "orders.ibd"), "rows");
+
+        _manager.MoveHistoryOutOfDatabases();
+
+        Assert.False(Directory.Exists(ours));
+        Assert.Equal(["orders.ibd"], Directory.GetFiles(real).Select(Path.GetFileName));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(_tempDir, "data", "config-history"), "my.*", SearchOption.AllDirectories).Length);
+    }
+
+    [Fact]
+    public async Task GetFilesAsync_OffersTheHighestVersion_AndMarksAFileRedisNeverReads()
+    {
+        foreach (var version in new[] { "7.9.0", "7.10.0" })
+        {
+            var dir = Path.Combine(_tempDir, "binaries", "redis", version);
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(Path.Combine(dir, "redis.conf"), "");
+        }
+
+        var file = Assert.Single(await _manager.GetFilesAsync("redis"));
+
+        Assert.Contains("7.10.0", file.Path);
+        Assert.False(file.UsedByService);
+    }
 }

@@ -1,8 +1,10 @@
+using NKS.WebDevConsole.Core.Services;
 using NKS.WebDevConsole.Daemon.Config;
 
 namespace NKS.WebDevConsole.Daemon.Services;
 
-public sealed record ServiceConfigFile(string Name, string Path, string Content);
+/// <param name="UsedByService">False when the service never reads the file, so editing it changes nothing.</param>
+public sealed record ServiceConfigFile(string Name, string Path, string Content, bool UsedByService = true);
 
 public sealed class ServiceConfigManager
 {
@@ -19,9 +21,16 @@ public sealed class ServiceConfigManager
     {
         var files = new List<ServiceConfigFile>();
         foreach (var (name, path) in ManagedFiles(serviceId))
-            files.Add(new ServiceConfigFile(name, path, await File.ReadAllTextAsync(path)));
+            files.Add(new ServiceConfigFile(name, path, await File.ReadAllTextAsync(path), ReadsConfigFiles(serviceId)));
         return files;
     }
+
+    /// <summary>
+    /// The Redis plugin starts the server with command line arguments only and never passes it
+    /// redis.conf, so Redis runs with its built-in defaults for everything else.
+    /// </summary>
+    public static bool ReadsConfigFiles(string serviceId) =>
+        !serviceId.Equals("redis", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Existing config files the editor offers for a service. The same list
@@ -143,7 +152,39 @@ public sealed class ServiceConfigManager
             throw new InvalidOperationException(error);
 
         ct.ThrowIfCancellationRequested();
-        await _writer.WriteAsync(normalizedPath, content);
+        await _writer.WriteAsync(normalizedPath, content, historyDir: HistoryDirFor(serviceId, normalizedPath));
+    }
+
+    /// <summary>
+    /// MySQL and MariaDB show every folder in their data directory as a database, so the history of
+    /// a config file kept there goes elsewhere. Null means the default place next to the file.
+    /// </summary>
+    private string? HistoryDirFor(string serviceId, string path)
+    {
+        var dataDir = Path.Combine(_wdcRoot, "data", serviceId.ToLowerInvariant());
+        return serviceId.ToLowerInvariant() is "mysql" or "mariadb" && PathContainment.IsUnder(dataDir, path)
+            ? Path.Combine(_wdcRoot, "data", "config-history", serviceId.ToLowerInvariant())
+            : null;
+    }
+
+    /// <summary>
+    /// Moves config history that older versions left in a database data directory. A real database
+    /// named "history" keeps its files; only copies of my.ini and my.cnf are taken.
+    /// </summary>
+    public void MoveHistoryOutOfDatabases()
+    {
+        foreach (var engine in new[] { "mysql", "mariadb" })
+        {
+            var old = Path.Combine(_wdcRoot, "data", engine, "history");
+            if (!Directory.Exists(old)) continue;
+            var target = Path.Combine(_wdcRoot, "data", "config-history", engine);
+            foreach (var file in Directory.GetFiles(old, "my.ini.*").Concat(Directory.GetFiles(old, "my.cnf.*")))
+            {
+                Directory.CreateDirectory(target);
+                File.Move(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
+            }
+            if (!Directory.EnumerateFileSystemEntries(old).Any()) Directory.Delete(old);
+        }
     }
 
     public async Task<string> WriteDraftAsync(string serviceId, string configPath, string content, CancellationToken ct = default)
@@ -158,14 +199,14 @@ public sealed class ServiceConfigManager
         return tempPath;
     }
 
-    /// <summary>Installed versions of a binary, newest name first.</summary>
+    /// <summary>Installed versions of a binary, newest first.</summary>
     private IEnumerable<string> VersionDirs(string app)
     {
         var root = Path.Combine(_wdcRoot, "binaries", app);
         return Directory.Exists(root)
             ? Directory.GetDirectories(root)
                 .Where(d => !Path.GetFileName(d).StartsWith('.'))
-                .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(d => Path.GetFileName(d), SemverVersionComparer.Instance)
             : [];
     }
 
