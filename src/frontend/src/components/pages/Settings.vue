@@ -1112,6 +1112,7 @@ import { applySyncPayload, buildSyncPayload, ensureDeviceId, pushConfig, registe
 import { appDisplayName } from '../../utils/binaries'
 import { shortServiceName } from '../../utils/serviceState'
 import { useAppVersion } from '../../utils/appVersion'
+import { resetOnboarding } from '../../utils/onboarding'
 
 const versionRef = useAppVersion()
 const appVersion = computed(() => versionRef.value.full)
@@ -1560,6 +1561,8 @@ async function doReset(scope: 'settings' | 'factory'): Promise<boolean> {
     throw new Error(body || `HTTP ${r.status}`)
   }
   ElMessage.success({ message: t('settings.danger.restarting'), duration: 3500 })
+  authStore.setToken('')
+  resetOnboarding()
   // Wait for the new daemon (the old one stops its services first), then ask the main process to force-reload the renderer. Main-side
   // reloadIgnoringCache bypasses cases where `window.location.reload()` in
   // the `app://` scheme kept Pinia state alive and the UI stayed stale
@@ -2114,10 +2117,8 @@ function openCatalogAdmin() {
 // the same store. The old `nks-wdc-catalog-jwt` key is migrated on load
 // so users who signed in via password before this fix aren't logged out.
 const _legacyJwt = localStorage.getItem('nks-wdc-catalog-jwt') || ''
-if (_legacyJwt && !authStore.token) {
-  authStore.setToken(_legacyJwt)
-  localStorage.removeItem('nks-wdc-catalog-jwt')
-}
+localStorage.removeItem('nks-wdc-catalog-jwt')
+if (_legacyJwt && !authStore.token) authStore.setToken(_legacyJwt)
 const accountToken = computed({
   get: () => authStore.token,
   set: (v: string) => { authStore.setToken(v) },

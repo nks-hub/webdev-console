@@ -28,6 +28,9 @@ namespace NKS.WebDevConsole.Daemon.Sites;
 /// </summary>
 internal static class OnboardingEndpoints
 {
+    /// <summary>Exists once the welcome wizard was finished; without it the app opens the wizard.</summary>
+    internal static string CompletedFlag => Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.DataRoot, "onboarding-complete.flag");
+
     /// <summary>mkcert's root CA is trusted once rootCA.pem exists in its CAROOT.</summary>
     private static bool MkcertCaInstalled() => File.Exists(Path.Combine(SslEndpoints.MkcertCaRoot(), "rootCA.pem"));
 
@@ -54,7 +57,7 @@ internal static class OnboardingEndpoints
         // can skip ahead past any steps the user has already completed manually.
         app.MapGet("/api/onboarding/state", (BinaryManager bm) =>
         {
-            var flagFile = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.DataRoot, "onboarding-complete.flag");
+            var flagFile = CompletedFlag;
 
             var installed = bm.ListInstalled();
             var hasApache = installed.Any(b => b.App.Equals("apache", StringComparison.OrdinalIgnoreCase));
@@ -91,7 +94,7 @@ internal static class OnboardingEndpoints
 
         app.MapPost("/api/onboarding/complete", async (SiteManager siteManager, SiteOrchestrator siteOrch, BinaryManager bm, SettingsStore settings) =>
         {
-            var flagFile = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.DataRoot, "onboarding-complete.flag");
+            var flagFile = CompletedFlag;
             Directory.CreateDirectory(Path.GetDirectoryName(flagFile)!);
             File.WriteAllText(flagFile, DateTime.UtcNow.ToString("O"));
 

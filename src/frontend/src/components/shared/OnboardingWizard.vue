@@ -180,7 +180,9 @@ import { compareSemver } from '../../utils/semver'
 import { installErrorDetail, installErrorMessage } from '../../utils/binaries'
 import { useSitesStore } from '../../stores/sites'
 import { useDaemonStore } from '../../stores/daemon'
-import { OPEN_ONBOARDING_EVENT } from '../../utils/onboarding'
+import {
+  ONBOARDING_COMPLETED_KEY as LS_COMPLETED, ONBOARDING_DONT_SHOW_KEY as LS_DONTSHOW, OPEN_ONBOARDING_EVENT,
+} from '../../utils/onboarding'
 
 const sitesStore = useSitesStore()
 const daemonStore = useDaemonStore()
@@ -192,8 +194,6 @@ const router = useRouter()
 // ~/.wdc/data/onboarding-complete.flag. If the daemon's DataRoot is wiped
 // (dev resets, portable-mode dir moved, etc.) we still remember that the
 // user dismissed the wizard and don't re-prompt on every boot.
-const LS_COMPLETED = 'wdc.onboarding.completed'
-const LS_DONTSHOW = 'wdc.onboarding.dontShowAgain'
 
 // Programs offered in step 1, each with a version picker.
 type PickableApp = 'apache' | 'php' | 'mysql'

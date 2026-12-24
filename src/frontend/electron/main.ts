@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, protocol, net, ipcMain, clipboard, screen } from 'electron'
+import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, protocol, net, ipcMain, clipboard, screen, session } from 'electron'
 import { basename, dirname, join, resolve, sep } from 'path'
 import { pathToFileURL } from 'node:url'
 import { spawn, execFile, ChildProcess } from 'child_process'
@@ -147,6 +147,8 @@ function startSentryIfConsented(): void {
     maxBreadcrumbs: 100,
     // Strip anything identifying. Runtime env can still override per-call
     // via Sentry.setUser if the user explicitly opts in.
+    // The console carries the daemon's whole log, with site domains and paths.
+    beforeBreadcrumb: (crumb) => (crumb.category === 'console' ? null : crumb),
     beforeSend(event) {
       if (!hasCrashReportConsent()) return null
       if (event.user) event.user = { id: undefined, email: undefined, username: undefined, ip_address: undefined }
@@ -1810,7 +1812,11 @@ async function performFactoryWipe() {
   const wdcRoot = process.env.WDC_DATA_DIR || join(homedir(), '.wdc')
   wipeContents(wdcRoot, ['binaries', 'backups'], 'daemon data root')
 
-  // 2. Electron userData — wipe the whole dir so the `@nks-hub/` parent
+  // 2. Electron userData. Sign-in and page settings go through Chromium first: it holds those
+  //    files open, and on Windows an open file cannot be deleted.
+  await session.defaultSession.clearStorageData().catch((err) => console.warn('[factory-reset] page storage:', err))
+  await session.defaultSession.clearCache().catch(() => undefined)
+  //    Then wipe the dir so the `@nks-hub/` parent
   //    wrapper also goes (user complained "v application support je stale
   //    @nks-hub"). We nuke the parent one level up, which gets @nks-hub/
   //    AND any sibling WDC-related trees Electron might have created.
@@ -1820,8 +1826,8 @@ async function performFactoryWipe() {
   try {
     const userData = app.getPath('userData')           // .../Application Support/@nks-hub/webdev-console
     // A portable copy has the daemon data root inside userData.
-    if (portableWdcDir) wipeContents(userData, [basename(portableWdcDir)], 'Electron userData')
-    else safeRm(userData, 'Electron userData')
+    wipeContents(userData, portableWdcDir ? [basename(portableWdcDir)] : [], 'Electron userData')
+    if (!portableWdcDir) safeRm(userData, 'Electron userData')
     // Also nuke the @nks-hub parent wrapper if it's now empty so the user
     // doesn't see a stray `@nks-hub/` folder in Application Support. We
     // resolve the parent dynamically — on macOS it's the @org wrapper;

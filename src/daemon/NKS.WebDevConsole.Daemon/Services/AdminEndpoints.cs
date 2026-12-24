@@ -173,8 +173,8 @@ internal static class AdminEndpoints
         });
 
         // POST /api/admin/reset?scope=settings|factory — destructive reset.
-        //   scope=settings → wipes only the `settings` table (ports, paths, catalog
-        //     URL, autoStart flags, sync tokens). Sites/databases/binaries are kept.
+        //   scope=settings → wipes the `settings` table (ports, paths, catalog URL,
+        //     autoStart flags, sync tokens) and opens the welcome wizard again. Sites/databases/binaries are kept.
         //   scope=factory  → TRUE factory reset. Stops every service (Apache, MySQL,
         //     MariaDB, PHP-FPM, Redis, …), signals Electron that WDC_DATA_DIR and
         //     the renderer's Electron userData (localStorage with accountToken,
@@ -260,6 +260,7 @@ internal static class AdminEndpoints
                 await conn.ExecuteAsync("DELETE FROM config_history WHERE entity_type = 'setting'", transaction: tx);
                 tx.Commit();
                 conn.Close();  // Release SQLite handle so the file can be unlinked below.
+                File.Delete(OnboardingEndpoints.CompletedFlag);
             }
             catch (Exception ex)
             {
