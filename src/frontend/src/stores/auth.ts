@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { catalogMe, type CatalogMeResponse } from '../api/daemon'
+import { catalogMe, saveSettings, type CatalogMeResponse } from '../api/daemon'
 
 /**
  * F83 SSO store. Holds the catalog-api session token obtained via the
@@ -58,6 +58,8 @@ function decodeJwtClaims(jwt: string): SsoIdentity | null {
   } catch { return null }
 }
 
+// Set while the daemon may still hold an older token than this window.
+const UNSYNCED_KEY = 'nks-wdc-sso-token-unsynced'
 // F91.9: persist the catalog-fetched profile so a page reload can show
 // "Signed in as …" before the network round-trip completes.
 const PROFILE_KEY = 'nks-wdc-sso-profile'
@@ -98,16 +100,44 @@ export const useAuthStore = defineStore('auth', () => {
     return i.email || i.name || i.sub || ''
   })
 
+  /** Every change of the session goes through here, so the daemon's copy is updated with it. */
   function setToken(newToken: string) {
+    if (newToken !== token.value) setProfile(null)
     token.value = newToken
     if (newToken) localStorage.setItem(TOKEN_KEY, newToken)
     else localStorage.removeItem(TOKEN_KEY)
+    localStorage.setItem(UNSYNCED_KEY, '1')
+    void syncToDaemon()
   }
 
   function setProfile(p: CatalogMeResponse | null) {
+    const emailChanged = !!p && p.email !== profile.value?.email
     profile.value = p
     if (p) localStorage.setItem(PROFILE_KEY, JSON.stringify(p))
     else localStorage.removeItem(PROFILE_KEY)
+    if (emailChanged) void syncToDaemon()
+  }
+
+  let syncing: Promise<void> = Promise.resolve()
+
+  /**
+   * Copies the session to the daemon, which uses it for heartbeats and for `wdc sync`. Called on
+   * every change and when the daemon connects, so a sign-out made while it was down still arrives.
+   * Writes run one after another; each sends the session as it is at that moment.
+   */
+  function syncToDaemon(): Promise<void> {
+    if (!token.value && !localStorage.getItem(UNSYNCED_KEY)) return Promise.resolve()
+    syncing = syncing.then(async () => {
+      const sent = token.value
+      try {
+        await saveSettings({
+          'sync.accountToken': sent,
+          'sync.accountEmail': sent ? profile.value?.email || identity.value?.email || '' : '',
+        })
+        if (sent === token.value) localStorage.removeItem(UNSYNCED_KEY)
+      } catch { /* daemon not reachable: sent again when it connects */ }
+    })
+    return syncing
   }
 
   /**
@@ -224,6 +254,6 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     token, loginError, loginPending, isAuthenticated, identity, displayName,
     profile,
-    login, cancelLogin, logout, setToken, setProfile, refreshProfile, authHeader,
+    login, cancelLogin, logout, setToken, setProfile, refreshProfile, syncToDaemon, authHeader,
   }
 })

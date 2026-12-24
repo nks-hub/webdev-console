@@ -200,7 +200,7 @@
             :login-pending="authStore.loginPending"
             :login-error="authStore.loginError"
             @login="ssoLogin"
-            @logout="authStore.logout()"
+            @logout="doLogout"
           />
           <AccountPasswordCard
             v-if="!accountToken"
@@ -787,7 +787,7 @@
               :login-pending="authStore.loginPending"
               :login-error="authStore.loginError"
               @login="ssoLogin"
-              @logout="authStore.logout()"
+              @logout="doLogout"
             />
             <!-- F91.15: password login restored alongside SSO. The two
                  paths write to the same authStore (token + displayName),
@@ -2184,9 +2184,10 @@ async function saveDeviceName(row: CatalogDeviceInfo) {
   if (newName === (row.name || '')) return
   try {
     const url = getCatalogUrl()
-    const r = await fetch(`${url}/api/v1/devices/${row.device_id}?name=${encodeURIComponent(newName)}`, {
+    const r = await fetch(`${url}/api/v1/devices/${encodeURIComponent(row.device_id)}`, {
       method: 'PUT',
-      headers: { Authorization: `Bearer ${accountToken.value}` },
+      headers: { Authorization: `Bearer ${accountToken.value}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: newName }),
     })
     if (!r.ok) {
       // Surface catalog-api's detail body so auth/validation failures
@@ -2215,15 +2216,6 @@ async function doLogin() {
     // so the sidebar + /sync endpoints all see the same session.
     authStore.setToken(result.token)
     localStorage.setItem('nks-wdc-catalog-email', result.email)
-    // Mirror the token into daemon SettingsStore so the background
-    // CatalogHeartbeatService (C#) can keep last_seen_at fresh between
-    // manual pushes — without this, daemon's GetString("sync","accountToken")
-    // returns null and the heartbeat loop is a no-op even though the
-    // renderer is authenticated.
-    await saveSettings({
-      'sync.accountToken': result.token,
-      'sync.accountEmail': result.email,
-    })
     await authStore.refreshProfile(getCatalogUrl())
     authPassword.value = ''
     ElMessage.success(t('settingsToast.signedInAs', { email: result.email }))
@@ -2293,19 +2285,13 @@ async function doRegister() {
   }
 }
 
-async function doLogout() {
+function doLogout() {
   // F91.15b: single-source logout — authStore.logout() clears token +
   // profile; legacy localStorage keys are best-effort swept too.
   authStore.logout()
   localStorage.removeItem('nks-wdc-catalog-jwt')
   localStorage.removeItem('nks-wdc-catalog-email')
   accountDevices.value = []
-  // Clear the daemon-side mirror so CatalogHeartbeatService stops
-  // pinging the catalog with a now-invalid token. saveSettings with an
-  // empty string is treated as "unset" by the daemon's GetString guard.
-  try {
-    await saveSettings({ 'sync.accountToken': '', 'sync.accountEmail': '' })
-  } catch { /* daemon unreachable, heartbeat will just retry 401 once */ }
   ElMessage.success(t('settingsToast.signedOut'))
 }
 
