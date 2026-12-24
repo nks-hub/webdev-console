@@ -10,7 +10,7 @@
         <p class="page-sub">{{ t('services.title') }}</p>
       </div>
       <div v-if="files.length > 0" class="header-actions">
-        <el-button size="small" :loading="loading" @click="reload">
+        <el-button size="small" :loading="loading" :disabled="saving" @click="reload">
           <el-icon aria-hidden="true"><Refresh /></el-icon>
           <span>{{ t('services.reload') }}</span>
         </el-button>
@@ -103,6 +103,7 @@
             :path="activeFile.path"
             :language="fileFormat"
             :aria-label="editorLabel"
+            :read-only="saving"
             @save="saveCurrent"
           />
         </div>
@@ -125,7 +126,7 @@
             <span v-else-if="dirty" class="val-dirty">{{ t('serviceConfig.unsavedHint') }}</span>
           </div>
           <div class="val-right">
-            <el-button size="small" :disabled="!dirty" @click="revert">
+            <el-button size="small" :disabled="!dirty || saving" @click="revert">
               {{ t('serviceConfig.revert') }}
             </el-button>
             <el-button size="small" @click="validateOnly" :loading="validation.state === 'validating'">
@@ -139,7 +140,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh, Document } from '@element-plus/icons-vue'
@@ -342,24 +343,35 @@ async function validateOnly() {
 
 async function saveCurrent() {
   if (!activeFile.value || !dirty.value || saving.value) return
+  // The tab can change while the file is checked and the service restarts.
+  const id = serviceId.value
+  const name = displayName.value
+  const { path } = activeFile.value
+  const content = editingContent.value
   saving.value = true
   try {
-    const validationResult = await validateServiceConfig(serviceId.value, activeFile.value.path, editingContent.value)
+    const validationResult = await validateServiceConfig(id, path, content)
     if (!validationResult.isValid) {
-      validation.state = 'failed'
-      validation.error = validationResult.output || ''
+      if (serviceId.value === id) {
+        activeFilePath.value = path
+        // onTabChange clears the validation box; fill it once the tab has switched.
+        await nextTick()
+        validation.state = 'failed'
+        validation.error = validationResult.output || ''
+      }
       return
     }
 
-    const result = await saveServiceConfig(serviceId.value, activeFile.value.path, editingContent.value)
-    originalContents[activeFile.value.path] = editingContent.value
-    editedContents[activeFile.value.path] = editingContent.value
-    dirtyFiles.delete(activeFile.value.path)
-    validation.state = 'idle'
-    validation.error = ''
-    await load()
-    if (result.applied) ElMessage.success(t('serviceConfig.savedApplied', { name: displayName.value }))
-    else ElMessage.warning(t('serviceConfig.savedNotApplied', { name: displayName.value, msg: result.message }))
+    const result = await saveServiceConfig(id, path, content)
+    // Only this file changed on disk; edits in the other tabs stay as they are.
+    if (serviceId.value === id && path in originalContents) {
+      originalContents[path] = content
+      editedContents[path] = content
+      dirtyFiles.delete(path)
+      if (activeFilePath.value === path) onTabChange()
+    }
+    if (result.applied) ElMessage.success(t('serviceConfig.savedApplied', { name }))
+    else ElMessage.warning(t('serviceConfig.savedNotApplied', { name, msg: result.message }))
   } catch (err: unknown) {
     ElMessage.error(t('serviceConfig.saveFailed', { err: cleanError(err) }))
   } finally {

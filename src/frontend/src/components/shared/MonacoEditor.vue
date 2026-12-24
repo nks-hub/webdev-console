@@ -4,7 +4,10 @@
 
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as monaco from './monaco'
+
+const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
   modelValue: string
@@ -33,6 +36,7 @@ const emit = defineEmits<{
 
 const containerRef = ref<HTMLDivElement | null>(null)
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
+let saveAction: monaco.IDisposable | null = null
 let suppressChange = false
 // Models this editor created per path; disposed with the editor.
 const models = new Map<string, monaco.editor.ITextModel>()
@@ -127,7 +131,13 @@ onMounted(() => {
     const v = editor?.getValue() ?? ''
     emit('update:modelValue', v)
   })
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => emit('save'))
+  // addCommand would register the shortcut for every editor in the app, the last one winning.
+  saveAction = editor.addAction({
+    id: 'wdc.save',
+    label: t('common.save'),
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: () => emit('save'),
+  })
 
   emit('ready', editor)
 })
@@ -159,6 +169,7 @@ watch(() => props.readOnly, (v) => {
 })
 
 onBeforeUnmount(() => {
+  saveAction?.dispose()
   editor?.dispose()
   editor = null
   for (const model of models.values()) model.dispose()

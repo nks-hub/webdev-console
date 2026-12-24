@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { startService, stopService, restartService } from '../api/daemon'
 import { i18n } from '../i18n'
+import { isRunning } from '../utils/serviceState'
 import { cleanError } from '../utils/services'
 import { useDaemonStore } from './daemon'
 
@@ -10,9 +11,21 @@ export type ServiceOp = 'start' | 'stop' | 'restart'
 
 export const useServicesStore = defineStore('services', () => {
   const busy = ref<Set<string>>(new Set())
-  // Last failed start/stop/restart per service, cleared by the next success,
-  // so the error stays readable after its toast is gone.
+  // Last failed start/stop/restart per service, so the error stays readable after its
+  // toast is gone. Cleared by the next success, or when anything else gets the service running.
   const lastError = ref<Record<string, string>>({})
+
+  function clearError(id: string) {
+    if (!lastError.value[id]) return
+    const next = { ...lastError.value }
+    delete next[id]
+    lastError.value = next
+  }
+
+  const daemonStore = useDaemonStore()
+  watch(() => daemonStore.services.filter(isRunning).map(s => s.id), (running, before) => {
+    for (const id of running) if (!before.includes(id)) clearError(id)
+  })
 
   function isBusy(id: string) {
     return busy.value.has(id)
@@ -25,9 +38,10 @@ export const useServicesStore = defineStore('services', () => {
     busy.value.add(id)
     try {
       await action(id)
+      clearError(id)
     } finally {
       busy.value.delete(id)
-      await useDaemonStore().poll()
+      await daemonStore.poll()
     }
   }
 
@@ -40,11 +54,6 @@ export const useServicesStore = defineStore('services', () => {
     const { t } = i18n.global
     try {
       await (op === 'start' ? start : op === 'stop' ? stop : restart)(id)
-      if (lastError.value[id]) {
-        const next = { ...lastError.value }
-        delete next[id]
-        lastError.value = next
-      }
       ElMessage.success(t(`servicesPage.toast.${op}`, { name }))
       return true
     } catch (e) {
