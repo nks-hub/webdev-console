@@ -75,6 +75,7 @@ import { useFeatureFlagsStore } from '../../stores/featureFlags'
 import { usePluginsStore } from '../../stores/plugins'
 import { isRunning, serviceViewState, shortServiceName } from '../../utils/serviceState'
 import { runServiceAction, runServiceBatch } from '../../utils/serviceActions'
+import { openUrl, siteUrl } from '../../utils/siteUrl'
 import { openMailpit } from '../../utils/mailpit'
 import { manageRouteOf } from '../../utils/services'
 
@@ -177,20 +178,13 @@ const navigation = computed<Command[]>(() => {
   return nav.filter(c => !c.route || pluginsStore.isRouteVisible(c.route))
 })
 
-function siteUrl(site: { domain: string; sslEnabled?: boolean; httpPort?: number; httpsPort?: number }): string {
-  const proto = site.sslEnabled ? 'https' : 'http'
-  const port = site.sslEnabled ? (site.httpsPort || 443) : (site.httpPort || 80)
-  const suffix = (site.sslEnabled && port === 443) || (!site.sslEnabled && port === 80) ? '' : `:${port}`
-  return `${proto}://${site.domain}${suffix}`
-}
-
 const siteCommands = computed<Command[]>(() => sitesStore.sites.flatMap(site => [
   {
     id: `open-site:${site.domain}`,
     group: 'sites' as const,
     label: t('commandPalette.openSite', { domain: site.domain }),
     icon: Link,
-    action: () => { window.open(siteUrl(site), '_blank') },
+    action: () => { openUrl(siteUrl(site)) },
   },
   {
     id: `edit-site:${site.domain}`,

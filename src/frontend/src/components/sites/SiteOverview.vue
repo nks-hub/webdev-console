@@ -43,6 +43,7 @@
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SiteInfo } from '../../api/types'
+import { useDaemonStore } from '../../stores/daemon'
 import { useSiteStateStore } from '../../stores/siteState'
 import { useUiModeStore } from '../../stores/uiMode'
 import { displayPath, openUrl, siteUrl } from '../../utils/siteUrl'
@@ -58,6 +59,7 @@ const props = defineProps<{ site: SiteInfo; toggling?: boolean }>()
 const emit = defineEmits<{ (e: 'change', section: string): void; (e: 'toggle'): void }>()
 
 const { t } = useI18n()
+const daemonStore = useDaemonStore()
 const siteState = useSiteStateStore()
 const uiMode = useUiModeStore()
 const uid = useId()
@@ -95,7 +97,7 @@ const rows = computed<Row[]>(() => {
     out.push({
       section: 'network',
       label: t('siteEdit.ov.network'),
-      value: `${binds === '*' ? t('siteEdit.ov.allAddresses') : binds} · HTTP ${s.httpPort || 80}${s.sslEnabled ? ` · HTTPS ${s.httpsPort || 443}` : ''}`,
+      value: `${binds === '*' ? t('siteEdit.ov.allAddresses') : binds} · HTTP ${daemonStore.webPorts.http}${s.sslEnabled ? ` · HTTPS ${daemonStore.webPorts.https}` : ''}`,
     })
     if (s.framework) out.push({ section: 'framework', label: t('sites.framework'), value: s.framework })
   }

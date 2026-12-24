@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { fetchStatus, fetchServices, subscribeEvents } from '../api/daemon'
+import { fetchStatus, fetchServices, onEventStreamReopened, subscribeEvents } from '../api/daemon'
 import type { StatusResponse, ServiceInfo, ValidationUpdate } from '../api/types'
 import { isRunning } from '../utils/serviceState'
 import { needsAttention } from '../utils/services'
@@ -39,6 +39,7 @@ export const useDaemonStore = defineStore('daemon', () => {
   const validation = ref<Record<string, ValidationUpdate>>({})
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let sseCleanup: (() => void) | null = null
+  let reopenedCleanup: (() => void) | null = null
 
   // Rolling metrics history (60 samples = 5 min at 5s interval)
   const MAX_HISTORY = 60
@@ -58,6 +59,12 @@ export const useDaemonStore = defineStore('daemon', () => {
   // A failed start of something that is not installed is "not installed", not a fault.
   const problemServices = computed(() => visibleServices.value.filter(s => s.installed !== false && needsAttention(s)))
 
+  // Every site is served on the web server's ports; the ones in a site record are not used by it.
+  const webPorts = computed(() => {
+    const server = services.value.find(s => ['apache', 'httpd', 'nginx', 'caddy'].includes(s.id.toLowerCase()))
+    return { http: server?.ports?.http ?? 80, https: server?.ports?.https ?? 443 }
+  })
+
   const allRunning = computed(() =>
     visibleServices.value.length > 0 && visibleServices.value.every(isRunning)
   )
@@ -72,6 +79,12 @@ export const useDaemonStore = defineStore('daemon', () => {
   // failure, then the fast-retry cascade setting it back to true ~300ms
   // later, producing a visible Offline flash on every heartbeat blip.
   const OFFLINE_THRESHOLD = 3
+
+  function notifyConnected() {
+    for (const l of onConnectListeners) {
+      try { void l() } catch { /* ignore listener failures */ }
+    }
+  }
 
   async function poll() {
     if (bootStartedAt.value === null) bootStartedAt.value = Date.now()
@@ -90,9 +103,7 @@ export const useDaemonStore = defineStore('daemon', () => {
       // OR on any transition from offline→online (daemon restart scenario).
       if (!hasEverConnected.value || !wasConnected) {
         hasEverConnected.value = true
-        for (const l of onConnectListeners) {
-          try { void l() } catch { /* ignore listener failures */ }
-        }
+        notifyConnected()
       }
       // Clear any pending fast retry — we're back online
       if (fastRetryTimer) { clearTimeout(fastRetryTimer); fastRetryTimer = null }
@@ -168,6 +179,9 @@ export const useDaemonStore = defineStore('daemon', () => {
       void poll()
     }, 5000)
 
+    // A quick daemon restart never reaches OFFLINE_THRESHOLD, because polls wait for the new
+    // port file and then succeed. Events sent while the stream was down are lost, so reload.
+    reopenedCleanup = onEventStreamReopened(() => { if (connected.value) notifyConnected() })
     sseCleanup = subscribeEvents(
       (service) => {
         const idx = services.value.findIndex(s => s.id === service.id)
@@ -190,6 +204,7 @@ export const useDaemonStore = defineStore('daemon', () => {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
     if (fastRetryTimer) { clearTimeout(fastRetryTimer); fastRetryTimer = null }
     sseCleanup?.()
+    reopenedCleanup?.()
   }
 
   /** Register a callback fired on first connect + every reconnect.
@@ -238,7 +253,7 @@ export const useDaemonStore = defineStore('daemon', () => {
 
   return {
     status, services, connected, hasEverConnected, validation,
-    visibleServices, runningServices, problemServices, allRunning, cpuHistory, ramHistory,
+    visibleServices, runningServices, problemServices, webPorts, allRunning, cpuHistory, ramHistory,
     bootStartedAt, pollAttempts, bootFailed,
     consecutiveFailures: consecutiveFailuresPublic, lastErrorKind,
     isReloading, reloadReason, beginReload, endReload,

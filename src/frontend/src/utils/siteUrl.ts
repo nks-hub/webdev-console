@@ -1,9 +1,11 @@
 import type { SiteInfo } from '../api/types'
+import { useDaemonStore } from '../stores/daemon'
 
-/** Full address of a site, e.g. `https://shop.loc` or `http://shop.loc:8080`. */
-export function siteUrl(site: Pick<SiteInfo, 'domain' | 'sslEnabled' | 'httpPort' | 'httpsPort'>): string {
+/** Full address of a site on the web server's ports, e.g. `https://shop.loc` or `http://shop.loc:8080`. */
+export function siteUrl(site: Pick<SiteInfo, 'domain' | 'sslEnabled'>): string {
   const https = !!site.sslEnabled
-  const port = https ? (site.httpsPort || 443) : (site.httpPort || 80)
+  const ports = useDaemonStore().webPorts
+  const port = https ? ports.https : ports.http
   const suffix = port === (https ? 443 : 80) ? '' : `:${port}`
   return `${https ? 'https' : 'http'}://${site.domain}${suffix}`
 }

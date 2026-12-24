@@ -215,8 +215,6 @@ const STATE_ORDER: Record<SiteState['kind'], number> = { failed: 0, applying: 1,
 
 function networkLabel(site: SiteInfo): string {
   const parts: string[] = []
-  if ((site.httpPort || 80) !== 80) parts.push(`:${site.httpPort}`)
-  if (site.sslEnabled && (site.httpsPort || 443) !== 443) parts.push(`:${site.httpsPort}`)
   const binds = (site.bindAddresses?.length ? site.bindAddresses : [site.bindAddress || '*']).filter(b => b && b !== '*')
   if (binds.length) parts.push(binds.length > 2 ? `${binds[0]} +${binds.length - 1}` : binds.join(', '))
   return parts.join(' ')
