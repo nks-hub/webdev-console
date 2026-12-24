@@ -470,7 +470,7 @@ async function useAltPort() {
 async function loadTables(db: string) {
   loadingTables.add(db)
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${db}/tables`, { headers: authHeaders() })
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(db)}/tables`, { headers: authHeaders() })
     if (r.ok) {
       const data = await r.json() as { tables: TableSummary[] }
       dbTables[db] = data.tables ?? []
@@ -486,7 +486,28 @@ async function loadTables(db: string) {
 }
 
 // ── Selection
+/** Drops everything that belongs to the table shown so far, requests under way included. */
+function resetTableView() {
+  browseRequestSeq++
+  structureRequestSeq++
+  browseLoading.value = false
+  structureLoading.value = false
+  browseColumns.value = []
+  browseRows.value = []
+  browseTotalRows.value = null
+  browsePage.value = 1
+  browseFilter.value = ''
+  browseOrderBy.value = null
+  browseOrderDir.value = null
+  browseExecutionTimeMs.value = null
+  browseError.value = ''
+  structureColumns.value = []
+  structureIndexes.value = []
+}
+
 function onTreeSelect({ db, table }: { db: string; table?: string }) {
+  // Before anything loads: the request is built from the page, filter and sort reset here.
+  if (selectedDb.value !== db || selectedTable.value !== (table ?? '')) resetTableView()
   if (selectedDb.value !== db) {
     selectedDb.value = db
     if (!dbTables[db]) void loadTables(db)
@@ -525,7 +546,7 @@ async function loadTableData() {
     if (browseFilter.value) params.set('where', browseFilter.value)
 
     const r = await fetch(
-      `${daemonBaseUrl()}/api/databases/v2/${selectedDb.value}/tables/${selectedTable.value}/data?${params.toString()}`,
+      `${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/tables/${encodeURIComponent(selectedTable.value)}/data?${params.toString()}`,
       { headers: authHeaders() })
     if (!r.ok) throw await httpError(r)
     const data = await r.json() as BrowseResult & { error?: string }
@@ -564,26 +585,26 @@ function onBrowseFilter(value: string) {
 }
 
 // ── Structure
+let structureRequestSeq = 0
+
 async function loadStructure() {
   if (!selectedDb.value || !selectedTable.value) return
+  const seq = ++structureRequestSeq
   structureLoading.value = true
   try {
     const [colsRes, idxRes] = await Promise.all([
-      fetch(`${daemonBaseUrl()}/api/databases/v2/${selectedDb.value}/tables/${selectedTable.value}/columns`, { headers: authHeaders() }),
-      fetch(`${daemonBaseUrl()}/api/databases/v2/${selectedDb.value}/tables/${selectedTable.value}/indexes`, { headers: authHeaders() }),
+      fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/tables/${encodeURIComponent(selectedTable.value)}/columns`, { headers: authHeaders() }),
+      fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/tables/${encodeURIComponent(selectedTable.value)}/indexes`, { headers: authHeaders() }),
     ])
-    if (colsRes.ok) {
-      const data = await colsRes.json() as { columns: ColumnInfo[] }
-      structureColumns.value = data.columns
-    }
-    if (idxRes.ok) {
-      const data = await idxRes.json() as { indexes: IndexInfo[] }
-      structureIndexes.value = data.indexes
-    }
+    const columns = colsRes.ok ? (await colsRes.json() as { columns: ColumnInfo[] }).columns : []
+    const indexes = idxRes.ok ? (await idxRes.json() as { indexes: IndexInfo[] }).indexes : []
+    if (seq !== structureRequestSeq) return
+    structureColumns.value = columns
+    structureIndexes.value = indexes
   } catch (e) {
-    ElMessage.error(`${t('databases.loadStructureFailed')}: ${errorMessage(e)}`)
+    if (seq === structureRequestSeq) ElMessage.error(`${t('databases.loadStructureFailed')}: ${errorMessage(e)}`)
   } finally {
-    structureLoading.value = false
+    if (seq === structureRequestSeq) structureLoading.value = false
   }
 }
 
@@ -598,7 +619,7 @@ async function executeQuery(sql: string) {
   consoleResults.value = []
   consoleSql.value = sql
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${selectedDb.value}/query`, {
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/query`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ sql }),
@@ -629,21 +650,6 @@ watch(activeTab, async (v) => {
   } else if (v === 'browse' && selectedTable.value && browseColumns.value.length === 0) {
     await loadTableData()
   }
-})
-
-// Reset browse/structure state when the table changes
-watch(selectedTable, () => {
-  browseColumns.value = []
-  browseRows.value = []
-  browseTotalRows.value = null
-  browsePage.value = 1
-  browseFilter.value = ''
-  browseOrderBy.value = null
-  browseOrderDir.value = null
-  browseExecutionTimeMs.value = null
-  browseError.value = ''
-  structureColumns.value = []
-  structureIndexes.value = []
 })
 
 // ── Create / drop / import / export
@@ -687,7 +693,7 @@ async function confirmDrop(db: string) {
       })
   } catch { return }
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${db}`, { method: 'DELETE', headers: authHeaders() })
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(db)}`, { method: 'DELETE', headers: authHeaders() })
     if (!r.ok) {
       const err = await httpError(r)
       ElMessage.error(`${t('databases.dropFailed')}: ${err.message}`)
@@ -695,6 +701,7 @@ async function confirmDrop(db: string) {
     }
     ElMessage.success(t('databases.droppedToast', { name: db }))
     if (selectedDb.value === db) {
+      resetTableView()
       selectedDb.value = ''
       selectedTable.value = ''
       activeTab.value = 'overview'
@@ -715,7 +722,7 @@ async function handleImportFile(e: Event) {
   importing.value = true
   try {
     ElMessage.info(t('databases.importingToast', { file: file.name, db: selectedDb.value }))
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${selectedDb.value}/import`, {
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(selectedDb.value)}/import`, {
       method: 'POST',
       headers: { Authorization: authHeaders()['Authorization'] },
       body: formData,
@@ -738,7 +745,7 @@ async function exportDb() {
   }
   exporting.value = true
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${selectedDb.value}/export`, { headers: authHeaders() })
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(selectedDb.value)}/export`, { headers: authHeaders() })
     if (!r.ok) throw await httpError(r)
     const blob = await r.blob()
     const url = URL.createObjectURL(blob)
