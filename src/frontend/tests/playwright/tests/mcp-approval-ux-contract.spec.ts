@@ -85,7 +85,9 @@ test.describe('MCP approval UX contract', () => {
     const app = read('App.vue')
     const onConnect = app.match(/daemonStore\.onConnect\(\(\) => \{([\s\S]*?)\n  \}\)/)
     expect(onConnect, 'onConnect callback').not.toBeNull()
-    expect(onConnect![1]).toContain('mcpConfirmStore.loadPending()')
+    // Once the feature flags are known: the endpoint answers 404 while MCP is off.
+    expect(onConnect![1]).toContain('featureFlagsStore.load().then(syncMcpQueue)')
+    expect(app).toMatch(/function syncMcpQueue[\s\S]*?if \(featureFlagsStore\.showMcpSurface\) void mcpConfirmStore\.loadPending\(\)/)
 
     const store = read('stores', 'mcpConfirm.ts')
     expect(store).toMatch(/async function loadPending[\s\S]*?fetchPendingIntents\(\)/)

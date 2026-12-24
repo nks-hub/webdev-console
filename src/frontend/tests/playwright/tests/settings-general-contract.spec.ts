@@ -46,7 +46,7 @@ test.describe('Settings General contract', () => {
     expect(main).toContain("wipeContents(wdcRoot, ['binaries', 'backups'], 'daemon data root')")
     expect(main).not.toContain('safeRm(wdcRoot')
     // The portable data root lies inside userData.
-    expect(main).toMatch(/if \(portableWdcDir\) wipeContents\(userData, \[basename\(portableWdcDir\)\]/)
+    expect(main).toMatch(/wipeContents\(userData, portableWdcDir \? \[basename\(portableWdcDir\)\] : \[\]/)
     const danger = (lang: string) => JSON.parse(read('src', 'locales', `${lang}.json`)).settings.danger
     expect(danger('en').factoryConfirm).toContain('Backups and binaries stay')
     expect(danger('cs').factoryConfirm).toContain('Zálohy a binárky zůstanou')

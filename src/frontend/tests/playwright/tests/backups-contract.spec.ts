@@ -40,7 +40,7 @@ test.describe('Backups contract', () => {
     expect(s).toMatch(/databases: restoreDatabases\.value && restoreDbNames\.value\.length > 0,/)
     expect(s).toMatch(/siteFiles: restoreSiteFiles\.value && restoreSites\.value\.length > 0,/)
     // What was left out is shown before the window reloads.
-    expect(s).toMatch(/if \(data\.skipped\?\.length\) \{[\s\S]*?await ElMessageBox\.alert\([\s\S]*?restartDaemon\(\)/)
+    expect(s).toMatch(/const leftOut = \[\.\.\.\(data\.skipped \?\? \[\]\)[\s\S]*?if \(leftOut\.length\) \{[\s\S]*?await ElMessageBox\.alert\([\s\S]*?restartDaemon\(\)/)
     const endpoint = read('..', 'daemon', 'NKS.WebDevConsole.Daemon', 'Backup', 'BackupEndpoints.cs')
     expect(endpoint).toMatch(/record RestoreRequest\(string\? Path = null, bool Databases = false, bool SiteFiles = false\)/)
     expect(endpoint).toMatch(/new\s*\{\s*path = b\.Path, size = b\.Size, createdUtc = b\.Created, contentFlags = b\.ContentFlags\.ToString\(\),\s*readable = b\.Readable,\s*databases = b\.Databases,/)

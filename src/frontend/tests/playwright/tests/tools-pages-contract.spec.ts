@@ -138,14 +138,15 @@ test.describe('Tool pages — source contract', () => {
 
   test('databases page reloads its list every time it is shown, not only on first mount', () => {
     const vue = page('Databases.vue')
-    expect(vue).toContain('onActivated(() => { void loadDatabases() })')
+    expect(vue).toContain('onActivated(() => { void refreshAll() })')
+    expect(vue).toMatch(/async function refreshAll\(\)[^{]*\{[\s\S]{0,300}?loadDatabases\(\)/)
     expect(vue).not.toMatch(/onMounted\(/)
   })
 
   test('php page toggles zend extensions by bare name and sets the active version', () => {
     const vue = page('PhpManager.vue')
     expect(vue).not.toContain('[zend] ')
-    expect(vue).toContain("zend: match[2] === 'zend_extension'")
+    expect(readFileSync(join(srcRoot, 'utils', 'phpIni.ts'), 'utf-8')).toContain("zend: match[2] === 'zend_extension'")
     expect(vue).toContain('isActive(ver)')
     const endpoint = daemon('Services/PhpEndpoints.cs')
     expect(endpoint).toContain('app.MapPut("/api/php/default"')
