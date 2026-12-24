@@ -5,6 +5,7 @@ import {
   appLaunch,
   claudeCodeCommand,
   cursorLaunch,
+  forInstance,
   mcpServerEntryJson,
   mcpServersJson,
   nodeLaunch,
@@ -39,7 +40,7 @@ test.describe('MCP connect contract', () => {
   test('main resolves the server path and preload exposes it', () => {
     const main = read('electron', 'main.ts')
     expect(main).toMatch(/join\(process\.resourcesPath, 'mcp-server', 'index\.js'\)/)
-    expect(main).toMatch(/ipcMain\.handle\('mcp-server-info'[\s\S]*?nks-wdc-mcp\.port/)
+    expect(main).toMatch(/ipcMain\.handle\('mcp-server-info'[\s\S]*?nks-wdc-mcp\$\{instanceSuffix\}\.port/)
     const preload = read('electron', 'preload.ts')
     expect(preload).toMatch(/getMcpServerInfo: \([\s\S]*?ipcRenderer\.invoke\('mcp-server-info'\)/)
     expect(readFileSync(join(srcRoot, 'env.d.ts'), 'utf-8')).toContain('getMcpServerInfo?: () => Promise<McpServerInfo>')
@@ -55,6 +56,10 @@ test.describe('MCP connect contract', () => {
     // The entry alone pastes into an existing mcpServers object.
     expect(JSON.parse(`{${mcpServerEntryJson(nodeLaunch(server))}}`))
       .toEqual({ 'nks-wdc': { command: 'node', args: [server] } })
+    // A portable copy is reached by its own port file.
+    expect(claudeCodeCommand(forInstance(nodeLaunch(server), 'ab12cd34')))
+      .toBe(`claude mcp add -e WDC_INSTANCE=ab12cd34 --scope user nks-wdc -- node "${server}"`)
+    expect(forInstance(nodeLaunch(server), null)).toEqual(nodeLaunch(server))
     // Cursor gets the 39-tool set: it leaves out tools above 40.
     expect(JSON.parse(mcpServersJson(cursorLaunch(nodeLaunch(server)))).mcpServers['nks-wdc'].args)
       .toEqual([server, '--modules=essential'])

@@ -61,6 +61,21 @@ public static class WdcPaths
     /// </summary>
     public static bool IsPortableMode { get; private set; }
 
+    /// <summary>Port and GUI token of the running daemon, in the temp folder.</summary>
+    public static string PortFile => InstanceFile("nks-wdc-daemon");
+
+    /// <summary>Port and MCP token of the running daemon, in the temp folder.</summary>
+    public static string McpPortFile => InstanceFile("nks-wdc-mcp");
+
+    // A portable copy sets WDC_INSTANCE, so that it does not attach to the daemon
+    // of an installed copy, or the other way round.
+    private static string InstanceFile(string name)
+    {
+        var instance = Environment.GetEnvironmentVariable("WDC_INSTANCE") ?? "";
+        var valid = instance.Length is > 0 and <= 32 && instance.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
+        return Path.Combine(Path.GetTempPath(), valid ? $"{name}-{instance}.port" : $"{name}.port");
+    }
+
     private static string ResolveRoot()
     {
         var envOverride = Environment.GetEnvironmentVariable("WDC_DATA_DIR");

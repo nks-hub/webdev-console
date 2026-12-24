@@ -73,4 +73,20 @@ public sealed class WdcPathsAdditionalTests
         };
         Assert.Equal(paths.Length, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
+
+    [Theory]
+    [InlineData(null, "nks-wdc-daemon.port", "nks-wdc-mcp.port")]
+    [InlineData("ab12cd34", "nks-wdc-daemon-ab12cd34.port", "nks-wdc-mcp-ab12cd34.port")]
+    [InlineData("../evil", "nks-wdc-daemon.port", "nks-wdc-mcp.port")]
+    public void PortFiles_AreNamedAfterTheInstance(string? instance, string daemonFile, string mcpFile)
+    {
+        var before = Environment.GetEnvironmentVariable("WDC_INSTANCE");
+        try
+        {
+            Environment.SetEnvironmentVariable("WDC_INSTANCE", instance);
+            Assert.Equal(Path.Combine(Path.GetTempPath(), daemonFile), WdcPaths.PortFile);
+            Assert.Equal(Path.Combine(Path.GetTempPath(), mcpFile), WdcPaths.McpPortFile);
+        }
+        finally { Environment.SetEnvironmentVariable("WDC_INSTANCE", before); }
+    }
 }

@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using NKS.WebDevConsole.Core.Services;
 
 namespace NKS.WebDevConsole.Cli;
 
@@ -21,7 +22,7 @@ public sealed class DaemonClient : IDisposable
 
     public bool Connect()
     {
-        var portFile = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
+        var portFile = WdcPaths.PortFile;
         if (!File.Exists(portFile)) return false;
         // On Unix the daemon creates this file 0600 in the shared temp dir. A
         // file that group/others can access was not written by our daemon

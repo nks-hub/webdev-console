@@ -1563,6 +1563,7 @@ async function doReset(scope: 'settings' | 'factory'): Promise<boolean> {
   ElMessage.success({ message: t('settings.danger.restarting'), duration: 3500 })
   authStore.setToken('')
   resetOnboarding()
+  if (scope === 'factory') void window.electronAPI?.finishFactoryReset?.()
   // Wait for the new daemon (the old one stops its services first), then ask the main process to force-reload the renderer. Main-side
   // reloadIgnoringCache bypasses cases where `window.location.reload()` in
   // the `app://` scheme kept Pinia state alive and the UI stayed stale

@@ -204,7 +204,10 @@ export class DaemonClient {
     // with it must present GUI-confirmed intents for destructive operations
     // and cannot approve intents themselves. The GUI port file
     // (nks-wdc-daemon.port) is deliberately never read: its token can approve.
-    const candidates = this.portFiles ?? [join(tmpdir(), 'nks-wdc-mcp.port')]
+    // A portable copy of WDC adds its WDC_INSTANCE to the name.
+    const instance = process.env.WDC_INSTANCE ?? ''
+    const suffix = /^[A-Za-z0-9-]{1,32}$/.test(instance) ? `-${instance}` : ''
+    const candidates = this.portFiles ?? [join(tmpdir(), `nks-wdc-mcp${suffix}.port`)]
     for (const path of candidates) {
       if (!existsSync(path)) continue
       // In the shared temp dir another local user could pre-create this file

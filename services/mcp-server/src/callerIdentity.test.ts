@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
+import { DaemonClient } from './daemonClient.js'
 import { startTestDaemon } from './testing/daemonServer.js'
 
 import {
@@ -108,5 +109,23 @@ describe('daemonClient identity headers', () => {
     expect(headers['x-mcp-session-id']).toBe(SESSION_ID)
     expect(headers['x-mcp-instance-id']).toBeTruthy()
     expect(headers['x-mcp-api-key-id']).toBe('client:claude-code')
+  })
+
+  it('reads the port file of the WDC copy it was registered for', async () => {
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, dir)
+    vi.stubEnv('WDC_INSTANCE', 'ab12cd34')
+    const installed = await startTestDaemon(() => ({}))
+    const portable = await startTestDaemon(() => ({}))
+    writeFileSync(join(dir, 'nks-wdc-mcp.port'), `${installed.port}\ninstalled\n`, { mode: 0o600 })
+    writeFileSync(join(dir, 'nks-wdc-mcp-ab12cd34.port'), `${portable.port}\nportable\n`, { mode: 0o600 })
+
+    try {
+      await new DaemonClient().get('/api/status')
+    } finally {
+      await Promise.all([installed.close(), portable.close()])
+    }
+
+    expect(installed.seen).toHaveLength(0)
+    expect(portable.seen[0]!.headers.authorization).toBe('Bearer portable')
   })
 })

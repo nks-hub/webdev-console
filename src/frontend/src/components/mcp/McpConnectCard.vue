@@ -118,6 +118,7 @@ import {
   appLaunch,
   claudeCodeCommand,
   cursorLaunch,
+  forInstance,
   mcpServerEntryJson,
   mcpServersJson,
   nodeLaunch,
@@ -152,9 +153,9 @@ const serverPath = computed(() => serverInfo.value?.serverPath ?? MCP_SERVER_PAT
 const runtime = ref<'node' | 'app'>('node')
 const runtimePicked = ref(false)
 
-const launch = computed(() => runtime.value === 'app' && serverInfo.value
+const launch = computed(() => forInstance(runtime.value === 'app' && serverInfo.value
   ? appLaunch(serverInfo.value.appRuntimePath, serverPath.value, serverInfo.value.platform)
-  : nodeLaunch(serverPath.value))
+  : nodeLaunch(serverPath.value), serverInfo.value?.instance))
 
 const snippets = computed(() => [
   { id: 'claudeCode', text: claudeCodeCommand(launch.value), entry: '' },

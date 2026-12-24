@@ -211,7 +211,7 @@ logsCommand.SetAction(async (parseResult, ct) =>
     if (follow)
     {
         // Read port+token from the same port file DaemonClient uses
-        var portFile = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
+        var portFile = WdcPaths.PortFile;
         var pf = File.ReadAllLines(portFile);
         var port = pf[0];
         var token = pf.Length > 1 ? pf[1] : "";
@@ -1543,7 +1543,7 @@ configCommand.SetAction((parseResult, ct) =>
         backups = WdcPaths.BackupsRoot,
         cache = WdcPaths.CacheRoot,
         portable = WdcPaths.IsPortableMode,
-        portFile = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port"),
+        portFile = WdcPaths.PortFile,
     };
     if (json) { PrintJson(paths); return Task.CompletedTask; }
     if (Console.IsOutputRedirected)
@@ -1676,7 +1676,7 @@ doctorCommand.SetAction(async (parseResult, ct) =>
     var checks = new List<(string name, bool ok, string detail)>();
 
     // 1. Port file exists
-    var portFile = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
+    var portFile = WdcPaths.PortFile;
     checks.Add(("Port file", File.Exists(portFile), File.Exists(portFile) ? portFile : "Missing"));
 
     // 2. Daemon reachable

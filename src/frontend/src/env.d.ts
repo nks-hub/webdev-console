@@ -39,6 +39,8 @@ interface McpServerInfo {
   packaged: boolean
   /** The daemon wrote nks-wdc-mcp.port (the MCP token the server reads). */
   portFilePresent: boolean
+  /** WDC_INSTANCE of a portable copy, which the server needs to find its daemon. */
+  instance: string | null
   /** `node --version` from PATH, null when Node.js is not installed. */
   nodeVersion: string | null
   /** WDC's own binary, which runs the server with ELECTRON_RUN_AS_NODE=1 when there is no Node.js. */
@@ -74,6 +76,8 @@ interface Window {
     /** Returns true if the URL was allowlisted + opened, false on rejection. */
     openExternal: (url: string) => Promise<boolean>
     restartApp?: () => Promise<boolean>
+    /** Wipes the state after a factory reset of a daemon the app did not start. */
+    finishFactoryReset?: () => Promise<boolean>
     showOpenDialog: (options?: {
       title?: string
       defaultPath?: string

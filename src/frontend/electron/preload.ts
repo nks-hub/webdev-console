@@ -70,6 +70,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   // Relaunch the whole app (and with it the daemon) from the boot-failure splash.
   restartApp: () => ipcRenderer.invoke('restart-app'),
+  // Wipes the state after a factory reset of a daemon this app did not start.
+  finishFactoryReset: () => ipcRenderer.invoke('finish-factory-reset'),
 
   // Show a native file/directory picker. Returns { canceled, filePaths }.
   // Pass { properties: ['openDirectory'] } for folder picker (F79 path

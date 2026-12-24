@@ -2,6 +2,7 @@ import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, protocol, n
 import { basename, dirname, join, resolve, sep } from 'path'
 import { pathToFileURL } from 'node:url'
 import { spawn, execFile, ChildProcess } from 'child_process'
+import { createHash } from 'crypto'
 import { readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, readdirSync, lstatSync, readlinkSync, statSync, copyFileSync, mkdirSync } from 'fs'
 import { tmpdir, homedir } from 'os'
 import http from 'http'
@@ -319,6 +320,9 @@ if (isPortable) {
   app.setPath('userData', portableDir)
   portableWdcDir = join(portableDir, 'wdc')
   process.env.WDC_DATA_DIR = portableWdcDir
+  // A portable copy runs next to an installed one with its own data, so its port
+  // files need their own name; the daemon, CLI and MCP server inherit this.
+  process.env.WDC_INSTANCE = createHash('sha1').update(portableWdcDir.toLowerCase()).digest('hex').slice(0, 8)
   console.log('[portable] mode enabled')
   console.log('[portable]   electron userData:', portableDir)
   console.log('[portable]   daemon WDC_DATA_DIR:', portableWdcDir)
@@ -332,7 +336,9 @@ startSentryIfConsented()
 configureNotificationIdentity()
 setNotificationWindowProvider(() => win)
 
-const PORT_FILE = join(tmpdir(), 'nks-wdc-daemon.port')
+// Same names as WdcPaths.PortFile / McpPortFile in the daemon.
+const instanceSuffix = /^[A-Za-z0-9-]{1,32}$/.test(process.env.WDC_INSTANCE ?? '') ? `-${process.env.WDC_INSTANCE}` : ''
+const PORT_FILE = join(tmpdir(), `nks-wdc-daemon${instanceSuffix}.port`)
 // No keep-alive for the daemon: the default agent drops idle sockets after 5 s,
 // exactly the health-probe interval, so every few probes reused a socket that
 // was being closed, failed, and flipped the tray to "Daemon unavailable".
@@ -596,6 +602,11 @@ function portAcceptsConnections(port: number): Promise<boolean> {
   })
 }
 
+// The daemon gives its services 15 s and its plugins another 15 s to stop
+// (ShutdownCoordinator). Killing it earlier takes the databases down with it.
+const DAEMON_STOP_MS = 40_000
+const BUSY_DAEMON_WAIT_MS = 30_000
+
 /** Resolves once `child` has exited, or after `timeoutMs`. */
 function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
@@ -605,7 +616,38 @@ function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boole
   })
 }
 
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+
+/** Waits until nothing listens on the port any more. */
+async function waitForPortClosed(port: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (await portAcceptsConnections(port)) {
+    if (Date.now() >= deadline) return false
+    await sleep(500)
+  }
+  return true
+}
+
+/**
+ * A daemon rewriting its sites can miss the 2 s /healthz budget. It still owns
+ * Apache and MySQL, so give it time before concluding that a new one is needed.
+ */
 async function isDaemonAlive(): Promise<boolean> {
+  const deadline = Date.now() + BUSY_DAEMON_WAIT_MS
+  for (;;) {
+    const alive = await checkDaemon()
+    if (alive !== 'no answer') return alive
+    const port = readPortFile()?.port
+    if (isQuitting || !port || !await portAcceptsConnections(port)) return false
+    if (Date.now() >= deadline) {
+      log.warn(`[daemon] port ${port} accepts connections but /healthz did not answer for ${BUSY_DAEMON_WAIT_MS / 1000} s`)
+      return false
+    }
+    await sleep(1000)
+  }
+}
+
+async function checkDaemon(): Promise<boolean | 'no answer'> {
   const info = readPortFile()
   if (!info) return false
   try {
@@ -655,8 +697,8 @@ async function isDaemonAlive(): Promise<boolean> {
             req.setTimeout(2000, () => { req.destroy(); resolve() })
             req.end()
           })
-          // Give the old daemon a moment to release the port file
-          await new Promise(r => setTimeout(r, 1500))
+          // It stops its services before it closes the port.
+          await waitForPortClosed(info.port, DAEMON_STOP_MS)
         } catch { /* fall through — the spawn loop will pick a new port anyway */ }
         return false
       }
@@ -666,7 +708,7 @@ async function isDaemonAlive(): Promise<boolean> {
       return false
     }
   } catch {
-    return false
+    return 'no answer'
   }
 }
 
@@ -762,6 +804,12 @@ async function spawnDaemonInner() {
   })
   daemon.on('error', (err) => {
     console.error('[daemon] process error:', err.message)
+    // A process that never started reports only this, no 'exit'.
+    if (daemon !== child || child.pid !== undefined) return
+    daemon = null
+    daemonConnected = false
+    void updateTray()
+    if (!isQuitting) scheduleCrashRestart(`daemon could not be started: ${err.message}`)
   })
   daemon.on('exit', (code, signal) => {
     console.log(`[daemon] exited code=${code} signal=${signal}`)
@@ -935,8 +983,19 @@ async function createWindow() {
     win?.maximize()
   })
 
+  // Minimize to tray on close instead of quitting. Registered before the wait
+  // below: the tray can already show the window while the daemon starts.
+  const created = win
+  created.on('close', (e) => {
+    if (isQuitting) return
+    e.preventDefault()
+    created.hide()
+  })
+  created.once('closed', () => { if (win === created) win = null })
+
   // Wait for daemon port file before loading renderer
   const info = await waitForPortFile()
+  if (win !== created) return
 
   if (process.env.ELECTRON_RENDERER_URL) {
     const params = new URLSearchParams()
@@ -1039,14 +1098,6 @@ async function createWindow() {
     win?.show()
   })
 
-  // Minimize to tray on close instead of quitting
-  win.on('close', (e) => {
-    if (!isQuitting) {
-      e.preventDefault()
-      win?.hide()
-    }
-  })
-
   // Persist window state on resize/move/close so next launch restores the
   // exact same footprint. Debounced via a trailing timer so we don't thrash
   // the disk while the user is actively dragging / resizing.
@@ -1055,7 +1106,8 @@ async function createWindow() {
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = setTimeout(() => {
       if (!win || win.isDestroyed()) return
-      const bounds = win.getBounds()
+      // getBounds() of a maximized window is the whole screen.
+      const bounds = win.getNormalBounds()
       saveWindowState({
         width: bounds.width,
         height: bounds.height,
@@ -1201,7 +1253,12 @@ function trayIconColor(snapshot: TraySnapshot): TrayIconColor {
 }
 
 function showMainWindow(route?: string) {
-  if (!win || win.isDestroyed()) return
+  if (isQuitting) return
+  if (!win || win.isDestroyed()) {
+    startedAtLogin = false
+    void createWindow()
+    return
+  }
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
@@ -1527,8 +1584,7 @@ function createTray() {
       win.hide()
     } else {
       log.info('[tray] click → show window')
-      win?.show()
-      win?.focus()
+      showMainWindow()
     }
     updateTray()
   })
@@ -1544,7 +1600,7 @@ async function checkForAppUpdates(showNoUpdateDialog = false) {
   try {
     const autoUpdater = electronAutoUpdater
     const result = await autoUpdater.checkForUpdates()
-    if (!result?.updateInfo?.version) {
+    if (!result?.isUpdateAvailable) {
       setUpdaterStatus('none')
       if (showNoUpdateDialog) {
         await dialog.showMessageBox({
@@ -1558,7 +1614,7 @@ async function checkForAppUpdates(showNoUpdateDialog = false) {
     setUpdaterStatus('checkFailed')
     const message = error instanceof Error ? error.message : String(error)
     console.error('[updater] check failed:', message)
-    setUpdaterState({ status: 'error', error: message, errorCode: (error as { code?: string } | null)?.code ?? null })
+    if (!updateDownloaded) setUpdaterState({ status: 'error', error: message, errorCode: (error as { code?: string } | null)?.code ?? null })
     if (showNoUpdateDialog) {
       await dialog.showMessageBox({
         type: 'error',
@@ -1616,6 +1672,8 @@ async function installUpdateAndRestart() {
 // Tells build/installer.nsh that the update runs because the user quit the app,
 // so it must not open the app again. The installer inherits the environment.
 const INSTALL_ON_QUIT_ENV = 'WDC_UPDATE_ON_QUIT'
+
+const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
 async function setupAutoUpdater() {
   if (!app.isPackaged || isPortable) {
@@ -1707,12 +1765,15 @@ async function setupAutoUpdater() {
       setUpdaterStatus('error')
       // Shown in Settings → Update; before, a broken latest.yml or a missing
       // installer only reached the log and updates failed silently.
-      setUpdaterState({ status: 'error', error: error?.message ?? String(error), errorCode: (error as { code?: string } | null)?.code ?? null })
+      if (!updateDownloaded) setUpdaterState({ status: 'error', error: error?.message ?? String(error), errorCode: (error as { code?: string } | null)?.code ?? null })
       updateTray()
       console.error('[updater] error:', error?.message ?? error)
     })
 
     void checkForAppUpdates(false)
+    // The app stays in the tray for days, and the first check may run offline.
+    // A finished download would only be announced again.
+    setInterval(() => { if (!updateDownloaded && !isQuitting) void checkForAppUpdates(false) }, UPDATE_CHECK_INTERVAL_MS)
   } catch (error) {
     setUpdaterStatus('unavailable')
     setUpdaterState({ status: 'error', error: error instanceof Error ? error.message : String(error) })
@@ -1720,6 +1781,19 @@ async function setupAutoUpdater() {
     console.warn('[updater] electron-updater unavailable:', error)
   }
 }
+
+// The user started the app again while it was still stopping its services.
+let openAgainAfterQuit = false
+
+function relaunchApp() {
+  // An AppImage and the portable .exe run from an unpacked copy that is gone after
+  // the exit, so the file itself has to be started.
+  const packedFile = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE
+  app.relaunch(app.isPackaged && packedFile ? { execPath: packedFile, args: process.argv.slice(1) } : undefined)
+}
+
+// macOS: a click on the Dock icon while the window sits in the tray.
+app.on('activate', () => showMainWindow())
 
 app.on('before-quit', async (event) => {
   if (!isQuitting) {
@@ -1729,8 +1803,12 @@ app.on('before-quit', async (event) => {
     // that'd still hold ports + files; next launch would attach to it
     // and inherit its state instead of starting clean.
     isQuitting = true
+    openAgainAfterQuit = false
     event.preventDefault()
+    // Stopping the databases can take a while; the window is no use meanwhile.
+    for (const w of BrowserWindow.getAllWindows()) w.hide()
     await shutdownDaemon()
+    if (openAgainAfterQuit) relaunchApp()
     app.quit()
   }
 })
@@ -1927,21 +2005,24 @@ async function shutdownDaemon() {
   expectedDaemonExit = true
   if (crashRestartTimer) { clearTimeout(crashRestartTimer); crashRestartTimer = null }
   const child = daemon
-  try { await daemonPost('/api/admin/shutdown') } catch { /* already dead or unreachable */ }
+  const port = readPortFile()?.port
+  const deadline = Date.now() + DAEMON_STOP_MS
+  let asked = false
+  // A daemon that is still starting has no port file yet; ask as soon as it does.
+  const ask = async () => {
+    if (!asked) asked = await daemonPost('/api/admin/shutdown').then(() => true, () => false)
+  }
+  await ask()
   if (child) {
-    // Give the daemon time to stop services and flush SQLite before the
-    // hard kill — the installer and the next launch both need its files.
-    const exited = await waitForChildExit(child, 8000)
-    if (!exited) {
+    while (!await waitForChildExit(child, 500) && Date.now() < deadline) await ask()
+    if (child.exitCode === null && child.signalCode === null) {
       log.warn('[daemon] graceful shutdown timed out — killing')
       try { child.kill() } catch { /* already dead */ }
       await waitForChildExit(child, 2000)
     }
-  } else {
-    // Adopted/elevated daemon: wait until it stops answering.
-    for (let i = 0; i < 16 && await probeDaemonHealth(); i++) {
-      await new Promise(r => setTimeout(r, 500))
-    }
+  } else if (port && asked) {
+    // Adopted/elevated daemon: it closes its port once the services are stopped.
+    await waitForPortClosed(port, DAEMON_STOP_MS)
   }
   daemon = null
   daemonConnected = false
@@ -1987,7 +2068,26 @@ if (!gotSingleInstance) {
       app.setAsDefaultProtocolClient('wdc', process.execPath, [appPath])
     }
   } else {
+    if (process.env.APPIMAGE) registerAppImage(process.env.APPIMAGE)
     app.setAsDefaultProtocolClient('wdc')
+  }
+}
+
+/**
+ * An AppImage installs no desktop entry, and Linux hands wdc:// links only to an
+ * application that has one. Electron registers the entry named in CHROME_DESKTOP.
+ */
+function registerAppImage(file: string) {
+  try {
+    const dir = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications')
+    const name = 'nks-webdev-console-appimage.desktop'
+    const exec = file.replace(/["`$\\]/g, '\\$&').replace(/\\/g, '\\\\').replace(/%/g, '%%')
+    const entry = `[Desktop Entry]\nType=Application\nName=NKS WebDev Console\nExec="${exec}" %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/wdc;\n`
+    mkdirSync(dir, { recursive: true })
+    if (!existsSync(join(dir, name)) || readFileSync(join(dir, name), 'utf-8') !== entry) writeFileSync(join(dir, name), entry)
+    process.env.CHROME_DESKTOP = name
+  } catch (err) {
+    log.warn('[sso] could not register the wdc:// links', err)
   }
 }
 
@@ -2050,14 +2150,14 @@ app.on('second-instance', (_evt, argv) => {
   // whether a wdc:// element was present.
   const deepLink = argv.find(a => a.startsWith('wdc://'))
   console.log('[sso] second-instance argv (len=%d, wdc=%s)', argv.length, Boolean(deepLink))
-  if (deepLink) forwardSsoCallback(deepLink)
-  if (win) {
-    if (win.isMinimized()) win.restore()
-    // A second launch while the window sits in the tray (after closing it,
-    // or after a login-item start) should bring it back.
-    win.show()
-    win.focus()
+  if (isQuitting) {
+    openAgainAfterQuit = true
+    return
   }
+  if (deepLink) forwardSsoCallback(deepLink)
+  // A second launch while the window sits in the tray (after closing it,
+  // or after a login-item start) should bring it back.
+  showMainWindow()
 })
 
 // macOS delivers custom-scheme launches via 'open-url'; Windows/Linux
@@ -2153,15 +2253,16 @@ const RENDERER_LOG_REDACT_PATTERNS = [
 function safeRendererLogArg(arg: unknown): unknown {
   let serialized: string
   try {
-    serialized = typeof arg === 'string' ? arg : JSON.stringify(arg)
+    // undefined, functions and symbols have no JSON form.
+    serialized = typeof arg === 'string' ? arg : JSON.stringify(arg) ?? String(arg)
   } catch {
     return '[unserializable]'
   }
-  if (serialized.length > RENDERER_LOG_MAX_BYTES) {
-    return `${serialized.slice(0, RENDERER_LOG_MAX_BYTES)}…[truncated ${serialized.length - RENDERER_LOG_MAX_BYTES}B]`
-  }
   for (const pat of RENDERER_LOG_REDACT_PATTERNS) {
     if (pat.test(serialized)) return '[redacted: contained credential-like pattern]'
+  }
+  if (serialized.length > RENDERER_LOG_MAX_BYTES) {
+    return `${serialized.slice(0, RENDERER_LOG_MAX_BYTES)}…[truncated ${serialized.length - RENDERER_LOG_MAX_BYTES}B]`
   }
   return arg
 }
@@ -2230,11 +2331,23 @@ ipcMain.handle('restart-app', async () => {
   log.info('[restart-app] relaunching')
   isQuitting = true
   await shutdownDaemon()
-  // An AppImage and the portable .exe run from an unpacked copy that is gone after
-  // the exit, so the file itself has to be started.
-  const packedFile = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE
-  app.relaunch(app.isPackaged && packedFile ? { execPath: packedFile, args: process.argv.slice(1) } : undefined)
+  relaunchApp()
   app.exit(0)
+  return true
+})
+
+// A factory reset ends with exit code 98, which only our own child reports. For a
+// daemon started elsewhere (elevated, CLI) the renderer asks for the wipe here.
+ipcMain.handle('finish-factory-reset', async () => {
+  if (daemon) return false
+  const port = readPortFile()?.port
+  monitorPausedUntil = Date.now() + DAEMON_STOP_MS + FACTORY_WIPE_GRACE_MS
+  if (port && !await waitForPortClosed(port, DAEMON_STOP_MS)) {
+    log.error('[factory-reset] the daemon is still running, nothing was wiped')
+    return false
+  }
+  await performFactoryWipe()
+  await spawnDaemon()
   return true
 })
 
@@ -2243,25 +2356,14 @@ ipcMain.handle('elevate-daemon', async () => {
     return { ok: false, error: 'Self-elevation is only supported on Windows' }
   }
   try {
-    log.info('[elevate-daemon] requested — killing current daemon pid=' + (daemon?.pid ?? 'none'))
+    log.info('[elevate-daemon] requested — stopping current daemon pid=' + (daemon?.pid ?? 'none'))
     // The elevated daemon is launched by PowerShell, so we never get a
     // handle to it; the health monitor watches it instead and starts a
     // normal daemon if the UAC prompt is declined.
-    monitorPausedUntil = Date.now() + ELEVATION_GRACE_MS
+    monitorPausedUntil = Date.now() + DAEMON_STOP_MS + ELEVATION_GRACE_MS
     healthFailures = 0
-    if (crashRestartTimer) { clearTimeout(crashRestartTimer); crashRestartTimer = null }
-    if (daemon && !daemon.killed) {
-      expectedDaemonExit = true
-      const old = daemon
-      daemon = null
-      daemonConnected = false
-      try { old.kill() } catch (e) { log.warn('[elevate-daemon] kill failed', e) }
-    }
-    // Best-effort port-file wipe so the renderer doesn't latch onto the
-    // stale token while the elevated daemon comes up.
-    try {
-      if (existsSync(PORT_FILE)) unlinkSync(PORT_FILE)
-    } catch (e) { log.warn('[elevate-daemon] port-file unlink failed', e) }
+    await shutdownDaemon()
+    monitorPausedUntil = Date.now() + ELEVATION_GRACE_MS
 
     let psArgs: string
     // Re-derive isDev here — the const on line 336 lives inside another
@@ -2387,12 +2489,13 @@ function mcpAppRuntimeEnv(): NodeJS.ProcessEnv {
 
 ipcMain.handle('mcp-server-info', async () => {
   const entry = findMcpServerEntry()
-  const portFile = join(tmpdir(), 'nks-wdc-mcp.port')
+  const portFile = join(tmpdir(), `nks-wdc-mcp${instanceSuffix}.port`)
   return {
     serverPath: entry.path,
     serverExists: entry.exists,
     packaged: app.isPackaged,
     portFilePresent: existsSync(portFile),
+    instance: instanceSuffix.slice(1) || null,
     nodeVersion: await detectNodeVersion(),
     appRuntimePath: mcpAppRuntimePath(),
     platform: process.platform,
@@ -2529,13 +2632,15 @@ app.whenReady().then(async () => {
   })
   // Catalog source is the public NKS catalog at https://wdc.nks-hub.cz
   // (SettingsStore default). No local sidecar — daemon fetches directly.
-  try {
-    await spawnDaemon()
-  } catch (e) {
+  // Not awaited: a busy daemon from an earlier run can take a while to answer.
+  void spawnDaemon().catch((e) => {
     log.error('[daemon] initial start failed', e)
     scheduleCrashRestart('initial start failed')
-  }
+  })
   startHealthMonitor()
+  // An AI client starts the copied server on its own, so an updated AppImage
+  // refreshes the copy even when nobody opens the MCP page.
+  if (existsSync(join(homedir(), '.wdc', 'mcp-server', 'index.js'))) findMcpServerEntry()
   createWindow()
   createTray()
   // The renderer reports the UI language after it loads and on every change.

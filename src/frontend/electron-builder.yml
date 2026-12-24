@@ -36,6 +36,13 @@ extraResources:
       - "icon-tray-*.png"
       - "icon.png"
 
+# The catalog sign-in returns through a wdc:// link: CFBundleURLTypes on macOS,
+# MimeType in the Linux desktop entry. Windows registers it at run time.
+protocols:
+  - name: NKS WebDev Console
+    schemes:
+      - wdc
+
 # No spaces in artifact names: latest*.yml names the file with dashes, while
 # a GitHub release upload turns spaces into dots, so the updater got a 404.
 artifactName: "NKS-WebDev-Console-${version}-${os}-${arch}.${ext}"

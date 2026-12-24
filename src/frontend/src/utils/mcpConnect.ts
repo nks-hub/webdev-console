@@ -35,6 +35,11 @@ export function appLaunch(appPath: string, serverPath: string, platform: string)
   return { command: appPath, args: [serverPath], env }
 }
 
+/** A portable copy has its own port files; the server finds them by this name. */
+export function forInstance(launch: McpLaunch, instance: string | null | undefined): McpLaunch {
+  return instance ? { ...launch, env: { ...launch.env, WDC_INSTANCE: instance } } : launch
+}
+
 // Double quotes keep paths with spaces ("Program Files") intact in cmd,
 // PowerShell and POSIX shells. Backslashes are left alone: they are path
 // separators on Windows and literal inside double quotes elsewhere.

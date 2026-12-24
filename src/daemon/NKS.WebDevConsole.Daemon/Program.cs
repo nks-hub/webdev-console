@@ -592,13 +592,13 @@ foreach (var p in pluginLoader.Plugins)
 }
 
 // Auth token generated early so middleware can reference it
-var portFile = Path.Combine(Path.GetTempPath(), "nks-wdc-daemon.port");
+var portFile = WdcPaths.PortFile;
 var authToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 // Separate token for the MCP server (AI agents), written to its own port
 // file. Requests with it are marked McpCallerContext.IsMcpToken: destructive
 // routes then require a GUI-confirmed intent, and intent approval, grants,
 // admin routes and trust-related settings are refused.
-var mcpPortFile = Path.Combine(Path.GetTempPath(), "nks-wdc-mcp.port");
+var mcpPortFile = WdcPaths.McpPortFile;
 var mcpToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 // Rewrites a port file that went missing under a live daemon; see ApplicationStarted.
 System.Threading.Timer? portFileWatchdog = null;
