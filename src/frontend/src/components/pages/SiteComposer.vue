@@ -373,9 +373,10 @@
       width="480px"
       :close-on-click-modal="!running"
     >
-      <el-form @submit.prevent="runRequire">
-        <el-form-item :label="$t('sites.composer.packageName')">
+      <el-form @submit.prevent>
+        <el-form-item :label="$t('sites.composer.packageName')" @keydown.enter.capture="onPackageEnter">
           <el-autocomplete
+            ref="packageInput"
             v-model="requirePackage"
             :fetch-suggestions="searchPackagist"
             :placeholder="$t('sites.composer.packageNameHint')"
@@ -384,7 +385,6 @@
             :debounce="300"
             autofocus
             @select="onSelectPackage"
-            @keyup.enter="runRequire"
           >
             <template #default="{ item }">
               <div class="suggestion-row">
@@ -430,11 +430,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { Check, Warning, Refresh, WarningFilled, Delete, Loading } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { compareSemver } from '../../utils/semver'
 import { composerErrorMessage, isComposerNotInstalled } from '../../utils/composerError'
 import { composerStatus, composerInstall, composerRequire, composerRemove, composerOutdated, composerInit, composerDiagnose } from '../../api/daemon'
 import type { ComposerStatus, ComposerCommandResult } from '../../api/types'
@@ -630,7 +631,25 @@ async function searchPackagist(query: string, cb: (items: PackagistSuggestion[])
   cb([])
 }
 
+const packageInput = ref<{ activated: boolean; highlightedIndex: number }>()
+
+/** Enter takes the highlighted suggestion; only without one it installs what is typed. */
+function onPackageEnter(e: KeyboardEvent): void {
+  if (e.isComposing) return
+  if (packageInput.value?.activated && packageInput.value.highlightedIndex >= 0) return
+  void runRequire()
+}
+
+// The offered versions belong to the package they were read for.
+watch(requirePackage, (name) => {
+  if (name === versionsOf) return
+  availableVersions.value = []
+  selectedVersion.value = ''
+})
+let versionsOf = ''
+
 async function onSelectPackage(item: PackagistSuggestion): Promise<void> {
+  versionsOf = item.value
   requirePackage.value = item.value
   availableVersions.value = []
   selectedVersion.value = ''
@@ -639,9 +658,11 @@ async function onSelectPackage(item: PackagistSuggestion): Promise<void> {
     if (r.ok) {
       const d = await r.json()
       const versions = Object.keys(d.package?.versions || {})
-        .filter(v => !v.startsWith('dev-') && !/-(alpha|beta|rc)\d*$/i.test(v))
-        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+        // Stable tags only, "v3.7.0" and "3.7.0" alike; branches read "3.x-dev".
+        .filter(v => /^v?\d+(\.\d+)*(-?(p|pl|patch)\d*)?$/i.test(v))
+        .sort((a, b) => compareSemver(b.replace(/^v/i, ''), a.replace(/^v/i, '')))
         .slice(0, 8)
+      if (requirePackage.value !== item.value) return
       availableVersions.value = versions
       selectedVersion.value = versions[0] ?? ''
     }
@@ -689,7 +710,7 @@ async function runInstall(): Promise<void> {
 
 async function runRequire(): Promise<void> {
   const basePkg = requirePackage.value.trim()
-  if (!basePkg) return
+  if (!basePkg || running.value) return
 
   const pkg = selectedVersion.value
     ? `${basePkg}:^${selectedVersion.value}`

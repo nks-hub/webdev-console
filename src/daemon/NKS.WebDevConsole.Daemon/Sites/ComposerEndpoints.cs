@@ -150,6 +150,29 @@ internal static class ComposerEndpoints
     internal static bool OutdatedHasNothingToCheck(string composerRoot, bool? composerAvailable) =>
         !File.Exists(Path.Combine(composerRoot, "composer.json")) || composerAvailable == false;
 
+    /// <summary>
+    /// What keeps <c>composer install --dry-run</c> from working: the reasons Composer lists under
+    /// "Problem N", or the end of its output when it failed for something else.
+    /// </summary>
+    internal static (List<string> Warnings, List<string> Errors) InstallProblems(int exitCode, string output)
+    {
+        // The command synopsis that follows an exception says nothing about the project.
+        var lines = output.Split('\n').Select(l => l.Trim())
+            .Where(l => l.Length > 0 && !l.StartsWith("install [", StringComparison.Ordinal)).ToList();
+        var warnings = lines.Where(l => l.StartsWith("Warning: The lock file", StringComparison.Ordinal)).ToList();
+        if (exitCode == 0) return (warnings, []);
+
+        var firstProblem = lines.FindIndex(l => l.StartsWith("Problem ", StringComparison.Ordinal));
+        var errors = firstProblem < 0
+            ? []
+            : lines.Skip(firstProblem).Where(l => l.StartsWith("- ", StringComparison.Ordinal))
+                .TakeWhile(l => !l.EndsWith("php.ini", StringComparison.OrdinalIgnoreCase)).Select(l => l[2..]).ToList();
+        if (errors.Count == 0)
+            errors = lines.Where(l => !l.StartsWith("Warning: ", StringComparison.Ordinal)).TakeLast(8).ToList();
+        if (errors.Count == 0) errors.Add($"composer install failed with exit code {exitCode}");
+        return (warnings, errors);
+    }
+
     public static void MapComposerEndpoints(this WebApplication app, PluginLoader pluginLoader)
     {
         // ── Composer endpoints ────────────────────────────────────────────────────────
@@ -404,9 +427,10 @@ internal static class ComposerEndpoints
             var invoker = ResolveComposerInvoker(sp, pluginLoader);
             if (invoker is null) return Results.Problem(title: "Composer plugin not loaded", statusCode: 503);
             if (ComposerNotInstalled(invoker) is { } notInstalled) return notInstalled;
+            // composer init --no-interaction replaces an existing file without asking.
             var composerRoot = ResolveComposerRoot(site.DocumentRoot);
-            if (!File.Exists(Path.Combine(composerRoot, "composer.json")))
-                composerRoot = site.DocumentRoot;
+            if (File.Exists(Path.Combine(composerRoot, "composer.json")))
+                return Results.Json(new { error = $"composer.json already exists in {composerRoot}", code = "composer_json_exists" }, statusCode: 409);
             var name = body?.GetValueOrDefault("name") ?? $"local/{domain.Replace('.', '-')}";
             var description = body?.GetValueOrDefault("description") ?? "";
             var type = body?.GetValueOrDefault("type") ?? "project";
@@ -435,16 +459,10 @@ internal static class ComposerEndpoints
             try
             {
                 var phpOverride = ResolveSitePhpBinary(site);
-                var (_, _, stdout, _) = await InvokeComposerAsync(invoker, "RunAsync",
-                    [composerRoot, new[] { "diagnose", "--no-ansi" }, phpOverride, ct]);
-                var warnings = new List<string>();
-                var errors = new List<string>();
-                foreach (var line in (stdout ?? "").Split('\n'))
-                {
-                    var trimmed = line.Trim();
-                    if (trimmed.StartsWith("WARNING", StringComparison.OrdinalIgnoreCase)) warnings.Add(trimmed);
-                    else if (trimmed.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase)) errors.Add(trimmed);
-                }
+                // Resolves the packages as an install would, without writing anything or running project code.
+                var (_, exitCode, stdout, stderr) = await InvokeComposerAsync(invoker, "RunAsync",
+                    [composerRoot, new[] { "install", "--dry-run", "--no-scripts", "--no-plugins", "--no-progress", "--no-ansi" }, phpOverride, ct]);
+                var (warnings, errors) = InstallProblems(exitCode, $"{stdout}\n{stderr}");
                 return Results.Ok(new { warnings, errors });
             }
             catch (Exception ex) { return ComposerFailed(ex, invoker, "composer diagnose failed"); }

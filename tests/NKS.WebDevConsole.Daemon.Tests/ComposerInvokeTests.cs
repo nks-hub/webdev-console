@@ -83,4 +83,54 @@ public sealed class ComposerInvokeTests
         Assert.Equal("boom", stderr);
         Assert.Equal(["C:/php/7.4/php.exe", "C:/php/8.1/php.exe", "C:/php/8.4/php.exe"], invoker.PhpSeen);
     }
+
+    [Fact]
+    public void Conflicts_are_the_reasons_composer_lists()
+    {
+        // Composer 2.10, "composer install --dry-run" of a project that cannot be installed.
+        const string output = """
+            No composer.lock file present. Updating dependencies to latest instead of installing from lock file.
+            Loading composer repositories with package information
+            Updating dependencies
+            Your requirements could not be resolved to an installable set of packages.
+
+              Problem 1
+                - Root composer.json requires php <8.0 but your php version (8.4.27) does not satisfy that requirement.
+              Problem 2
+                - Root composer.json requires PHP extension ext-nosuch * but it is missing from your system.
+
+            To enable extensions, verify that they are enabled in your .ini files:
+                - C:\php\php.ini
+            You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
+            """;
+
+        var (warnings, errors) = ComposerEndpoints.InstallProblems(2, output);
+
+        Assert.Empty(warnings);
+        Assert.Equal(
+        [
+            "Root composer.json requires php <8.0 but your php version (8.4.27) does not satisfy that requirement.",
+            "Root composer.json requires PHP extension ext-nosuch * but it is missing from your system.",
+        ], errors);
+    }
+
+    [Fact]
+    public void A_failure_without_listed_problems_shows_the_end_of_the_output()
+    {
+        var (_, errors) = ComposerEndpoints.InstallProblems(1,
+            "In JsonFile.php line 398:\n\n  \"./composer.json\" does not contain valid JSON  \n\ninstall [--prefer-source] [--dry-run]\n");
+
+        Assert.Equal(["In JsonFile.php line 398:", "\"./composer.json\" does not contain valid JSON"], errors);
+        Assert.Equal(["composer install failed with exit code 1"], ComposerEndpoints.InstallProblems(1, "").Errors);
+    }
+
+    [Fact]
+    public void An_outdated_lock_file_is_a_warning()
+    {
+        var (warnings, errors) = ComposerEndpoints.InstallProblems(0,
+            "Installing dependencies from lock file\nWarning: The lock file is not up to date with the latest changes in composer.json.\nNothing to install");
+
+        Assert.Single(warnings);
+        Assert.Empty(errors);
+    }
 }

@@ -587,6 +587,7 @@ function seedFromStore(found: SiteInfo | undefined) {
   // The watchers above stay silent when the stored value is the same as before.
   nodePort.value = found?.nodeUpstreamPort || 3000
   nodeCommand.value = found?.nodeStartCommand ?? ''
+  phpWanted.value = false
 }
 
 /**
@@ -671,10 +672,19 @@ function removeAlias(a: string) {
 
 // ── Runtime ────────────────────────────────────────────────────────────
 type Runtime = 'static' | 'php' | 'node'
+// PHP was chosen before there was a version to choose: none installed, or the list still loading.
+const phpWanted = ref(false)
+const defaultPhp = () => {
+  const list = siteState.phpVersions ?? []
+  return (list.find(p => p.isDefault) ?? list[0])?.value ?? ''
+}
+watch(() => siteState.phpVersions, () => {
+  if (site.value && phpWanted.value && selectedRuntime.value === 'php') site.value.phpVersion ||= defaultPhp()
+})
 const selectedRuntime = computed<Runtime>(() => {
   if (site.value?.nodeUpstreamPort && site.value.nodeUpstreamPort > 0) return 'node'
   if (site.value?.phpVersion && site.value.phpVersion !== 'none') return 'php'
-  return 'static'
+  return phpWanted.value ? 'php' : 'static'
 })
 const runtimeChoices = computed(() => [
   { id: 'php' as const, title: 'PHP', desc: t('siteEdit.phpDesc') },
@@ -685,12 +695,12 @@ const runtimeChoices = computed(() => [
 function selectRuntime(rt: Runtime) {
   const s = site.value
   if (!s || rt === selectedRuntime.value) return
+  phpWanted.value = rt === 'php'
   if (rt === 'static') {
     s.phpVersion = 'none'
     s.nodeUpstreamPort = 0
   } else if (rt === 'php') {
-    const list = siteState.phpVersions ?? []
-    s.phpVersion = (list.find(p => p.isDefault) ?? list[0])?.value ?? ''
+    s.phpVersion = defaultPhp()
     s.nodeUpstreamPort = 0
   } else {
     s.phpVersion = 'none'
@@ -867,6 +877,15 @@ function onPluginSiteUpdate(updated: Partial<SiteInfo>) {
 // ── Load / save ────────────────────────────────────────────────────────
 const history = ref<Array<{ timestamp: string; createdAt?: string; label?: string }>>([])
 
+async function loadHistory() {
+  const of = domain.value
+  try {
+    const res = await fetch(`${daemonBaseUrl()}/api/sites/${encodeURIComponent(of)}/history`, { headers: sitesStore.authHeaders() })
+    const entries = res.ok ? await res.json() as typeof history.value : null
+    if (entries && of === domain.value) history.value = entries
+  } catch { /* optional */ }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -876,10 +895,7 @@ async function load() {
     void siteState.refresh()
     void loadBindOptions()
 
-    try {
-      const res = await fetch(`${daemonBaseUrl()}/api/sites/${encodeURIComponent(domain.value)}/history`, { headers: sitesStore.authHeaders() })
-      if (res.ok) history.value = await res.json() as typeof history.value
-    } catch { /* optional */ }
+    await loadHistory()
 
     fetchDockerComposeStatus(domain.value)
       .then(s => { composeInfo.value = s.hasCompose ? s : null })
@@ -912,6 +928,7 @@ async function save() {
     // The daemon's bind-IP / NIC warnings: Apache would fail to bind at the next start.
     for (const w of sitesStore.lastUpdateWarnings) ElMessage.warning({ message: w, duration: 8000, showClose: true })
     void refreshNodeStatus()
+    void loadHistory()
   } catch (e) {
     ElMessage.error(t('siteEditToast.updateFailed', { err: errorMessage(e) }))
   } finally {

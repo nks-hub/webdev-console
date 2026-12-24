@@ -59,7 +59,8 @@ internal static class SiteEndpoints
             });
         });
 
-        // Docker Compose lifecycle — up/down/restart/ps/logs for sites with compose files.
+        // Docker Compose lifecycle for sites with compose files. A compose command that ran and
+        // failed is a 200 with ok=false: its output says why, and both clients show it.
         app.MapPost("/api/sites/{domain}/docker-compose/up", async (string domain, SiteManager sm) =>
         {
             var site = sm.Get(domain);
@@ -67,8 +68,7 @@ internal static class SiteEndpoints
             if (!DockerComposeDetector.HasCompose(site.DocumentRoot))
                 return Results.BadRequest(new { error = "No compose file in document root" });
             var result = await DockerComposeRunner.UpAsync(site.DocumentRoot);
-            return result.Success ? Results.Ok(new { ok = true, output = result.Output })
-                : Results.Json(new { ok = false, exitCode = result.ExitCode, output = result.Output }, statusCode: 500);
+            return Results.Ok(new { ok = result.Success, exitCode = result.ExitCode, output = result.Output });
         });
 
         app.MapPost("/api/sites/{domain}/docker-compose/down", async (string domain, SiteManager sm) =>
@@ -78,8 +78,7 @@ internal static class SiteEndpoints
             if (!DockerComposeDetector.HasCompose(site.DocumentRoot))
                 return Results.BadRequest(new { error = "No compose file in document root" });
             var result = await DockerComposeRunner.DownAsync(site.DocumentRoot);
-            return result.Success ? Results.Ok(new { ok = true, output = result.Output })
-                : Results.Json(new { ok = false, exitCode = result.ExitCode, output = result.Output }, statusCode: 500);
+            return Results.Ok(new { ok = result.Success, exitCode = result.ExitCode, output = result.Output });
         });
 
         app.MapPost("/api/sites/{domain}/docker-compose/restart", async (string domain, SiteManager sm) =>
@@ -89,8 +88,7 @@ internal static class SiteEndpoints
             if (!DockerComposeDetector.HasCompose(site.DocumentRoot))
                 return Results.BadRequest(new { error = "No compose file in document root" });
             var result = await DockerComposeRunner.RestartAsync(site.DocumentRoot);
-            return result.Success ? Results.Ok(new { ok = true, output = result.Output })
-                : Results.Json(new { ok = false, exitCode = result.ExitCode, output = result.Output }, statusCode: 500);
+            return Results.Ok(new { ok = result.Success, exitCode = result.ExitCode, output = result.Output });
         });
 
         app.MapGet("/api/sites/{domain}/docker-compose/ps", async (string domain, SiteManager sm) =>
