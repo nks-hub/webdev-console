@@ -79,7 +79,7 @@
         :selected-db="selectedDb"
         :selected-table="selectedTable"
         :loading="loading"
-        @refresh="loadDatabases"
+        @refresh="refreshAll"
         @expand="loadTables"
         @select="onTreeSelect"
       />
@@ -228,7 +228,9 @@
             :results="consoleResults"
             :running="consoleRunning"
             :error="consoleError"
-            :initial-sql="consoleSql"
+            :truncated-at="CONSOLE_MAX_ROWS"
+            :result-database="consoleResultDb"
+            v-model:sql="consoleSql"
             @execute="executeQuery"
           />
         </div>
@@ -389,7 +391,10 @@ const structureIndexes = ref<IndexInfo[]>([])
 const structureLoading = ref(false)
 
 // ── Console state
+// More rows would take the page down with them; the console says when it cut a result.
+const CONSOLE_MAX_ROWS = 1000
 const consoleSql = ref('')
+const consoleResultDb = ref('')
 const consoleResults = ref<QueryResultSet[]>([])
 const consoleRunning = ref(false)
 const consoleError = ref('')
@@ -474,6 +479,11 @@ async function loadTables(db: string) {
     if (r.ok) {
       const data = await r.json() as { tables: TableSummary[] }
       dbTables[db] = data.tables ?? []
+      if (selectedDb.value === db && selectedTable.value && !dbTables[db].some(tb => tb.name === selectedTable.value)) {
+        resetTableView()
+        selectedTable.value = ''
+        if (activeTab.value !== 'console') activeTab.value = 'overview'
+      }
     } else {
       const err = await httpError(r)
       ElMessage.error(`${t('databases.loadTablesFailed')}: ${err.message}`)
@@ -485,7 +495,25 @@ async function loadTables(db: string) {
   }
 }
 
+/** Reads the databases again, with the tables of those already opened. */
+async function refreshAll() {
+  await loadDatabases()
+  if (error.value) return
+  const names = new Set(databases.value.map(d => d.name))
+  const loaded = Object.keys(dbTables)
+  for (const db of loaded) if (!names.has(db)) delete dbTables[db]
+  if (selectedDb.value && !names.has(selectedDb.value)) clearSelection()
+  await Promise.all(loaded.filter(db => names.has(db)).map(loadTables))
+}
+
 // ── Selection
+function clearSelection() {
+  resetTableView()
+  selectedDb.value = ''
+  selectedTable.value = ''
+  activeTab.value = 'overview'
+}
+
 /** Drops everything that belongs to the table shown so far, requests under way included. */
 function resetTableView() {
   browseRequestSeq++
@@ -610,19 +638,20 @@ async function loadStructure() {
 
 // ── SQL console
 async function executeQuery(sql: string) {
-  if (!selectedDb.value) {
+  const db = selectedDb.value
+  if (!db) {
     ElMessage.warning(t('databases.selectFirst'))
     return
   }
   consoleRunning.value = true
   consoleError.value = ''
   consoleResults.value = []
-  consoleSql.value = sql
+  consoleResultDb.value = db
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/query`, {
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(db)}/query`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ sql }),
+      body: JSON.stringify({ sql, maxRows: String(CONSOLE_MAX_ROWS) }),
     })
     if (!r.ok) {
       const err = await httpError(r)
@@ -635,6 +664,8 @@ async function executeQuery(sql: string) {
       return
     }
     consoleResults.value = data.results ?? []
+    // Anything but a SELECT may have added, dropped or renamed a table.
+    if (consoleResults.value.some(res => res.columns.length === 0)) void refreshAll()
   } catch (e) {
     consoleError.value = errorMessage(e)
   } finally {
@@ -696,12 +727,8 @@ async function confirmDrop(db: string) {
       return
     }
     ElMessage.success(t('databases.droppedToast', { name: db }))
-    if (selectedDb.value === db) {
-      resetTableView()
-      selectedDb.value = ''
-      selectedTable.value = ''
-      activeTab.value = 'overview'
-    }
+    if (selectedDb.value === db) clearSelection()
+    delete dbTables[db]
     await loadDatabases()
   } catch (e) {
     ElMessage.error(`${t('databases.dropFailed')}: ${errorMessage(e)}`)
@@ -712,20 +739,21 @@ function triggerImport() { importFileRef.value?.click() }
 
 async function handleImportFile(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0]
-  if (!file || !selectedDb.value) return
+  const db = selectedDb.value
+  if (!file || !db) return
   const formData = new FormData()
   formData.append('file', file)
   importing.value = true
   try {
-    ElMessage.info(t('databases.importingToast', { file: file.name, db: selectedDb.value }))
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(selectedDb.value)}/import`, {
+    ElMessage.info(t('databases.importingToast', { file: file.name, db }))
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(db)}/import`, {
       method: 'POST',
       headers: { Authorization: authHeaders()['Authorization'] },
       body: formData,
     })
     if (!r.ok) throw await httpError(r)
     ElMessage.success(t('databases.importedToast', { file: file.name }))
-    await loadTables(selectedDb.value)
+    await loadTables(db)
   } catch (err) {
     ElMessage.error(`${t('databases.importFailed')}: ${errorMessage(err)}`)
   } finally {
@@ -735,22 +763,23 @@ async function handleImportFile(e: Event) {
 }
 
 async function exportDb() {
-  if (!selectedDb.value) {
+  const db = selectedDb.value
+  if (!db) {
     ElMessage.warning(t('databases.selectFirst'))
     return
   }
   exporting.value = true
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(selectedDb.value)}/export`, { headers: authHeaders() })
+    const r = await fetch(`${daemonBaseUrl()}/api/databases/${encodeURIComponent(db)}/export`, { headers: authHeaders() })
     if (!r.ok) throw await httpError(r)
     const blob = await r.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${selectedDb.value}.sql`
+    a.download = `${db}.sql`
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success(t('databases.exportedToast', { name: selectedDb.value }))
+    ElMessage.success(t('databases.exportedToast', { name: db }))
   } catch (e) {
     ElMessage.error(`${t('databases.exportFailed')}: ${errorMessage(e)}`)
   } finally {
@@ -760,7 +789,7 @@ async function exportDb() {
 
 // Also runs on first mount: the page lives inside <keep-alive>, and databases created
 // elsewhere (MCP, a new site, the CLI) must show up when the user comes back.
-onActivated(() => { void loadDatabases() })
+onActivated(() => { void refreshAll() })
 </script>
 
 <style scoped>

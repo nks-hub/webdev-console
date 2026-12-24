@@ -1400,6 +1400,8 @@
       "history": "Historie ({count})",
       "clearHistory": "Vymazat historii",
       "runHint": "Napište SQL nahoře a spusťte ho klávesami Ctrl+Enter. Více příkazů oddělte středníkem.",
+      "resultFrom": "Tento výsledek je z databáze {db}.",
+      "truncated": "Zobrazeno je prvních {n} řádků. Další načtete přes LIMIT a OFFSET.",
       "affected": "Ovlivněné řádky: {count}",
       "tabAffected": "#{n}: ovlivněno ({count})",
       "tabRows": "#{n}: řádky ({count})",

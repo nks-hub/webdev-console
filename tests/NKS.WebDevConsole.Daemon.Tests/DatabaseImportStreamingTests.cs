@@ -111,6 +111,52 @@ public sealed class DatabaseImportStreamingTests : IDisposable
         Assert.Equal(Encoding.UTF8.GetBytes(text), await File.ReadAllBytesAsync(_dest));
     }
 
+    private static byte[] Gzip(byte[] content)
+    {
+        using var packed = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest))
+            gzip.Write(content);
+        return packed.ToArray();
+    }
+
+    [Fact]
+    public async Task A_gzip_dump_is_unpacked()
+    {
+        var sql = Encoding.UTF8.GetBytes("INSERT INTO t VALUES ('Příliš žluťoučký kůň');\n" + new string('a', 100_000));
+        Assert.Null(await DatabaseEndpoints.ReceiveImportAsync(MultipartRequest(Gzip(sql), "dump.sql.gz"), _dest, 200_000, CancellationToken.None));
+        Assert.Equal(sql, await File.ReadAllBytesAsync(_dest));
+        Assert.False(File.Exists(_dest + ".unpacked"));
+    }
+
+    [Fact]
+    public async Task Joined_gzip_files_are_unpacked_as_one()
+    {
+        var body = Gzip("SELECT 1;\n"u8.ToArray()).Concat(Gzip("SELECT 2;\n"u8.ToArray())).ToArray();
+        Assert.Null(await DatabaseEndpoints.ReceiveImportAsync(RawRequest(body), _dest, 1024, CancellationToken.None));
+        Assert.Equal("SELECT 1;\nSELECT 2;\n", await File.ReadAllTextAsync(_dest));
+    }
+
+    [Fact]
+    public async Task The_limit_counts_the_unpacked_size()
+    {
+        await Assert.ThrowsAsync<DatabaseEndpoints.ImportTooLargeException>(() =>
+            DatabaseEndpoints.ReceiveImportAsync(RawRequest(Gzip(new byte[200_000])), _dest, 100_000, CancellationToken.None));
+        Assert.False(File.Exists(_dest + ".unpacked"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_damaged_gzip_dump_is_refused(bool cutShort)
+    {
+        var random = new byte[50_000];
+        new Random(1).NextBytes(random);
+        var packed = Gzip(random);
+        if (cutShort) packed = packed[..(packed.Length / 2)];
+        else packed[^8] ^= 0xFF;
+        Assert.Contains("damaged", await DatabaseEndpoints.ReceiveImportAsync(RawRequest(packed), _dest, 100_000, CancellationToken.None));
+    }
+
     [Fact]
     public async Task Empty_body_gives_an_empty_file()
     {

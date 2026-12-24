@@ -1400,6 +1400,8 @@
       "history": "History ({count})",
       "clearHistory": "Clear history",
       "runHint": "Type SQL above and press Ctrl+Enter to execute. Multiple statements separated by ; are supported.",
+      "resultFrom": "This result comes from the database {db}.",
+      "truncated": "Only the first {n} rows are shown. Use LIMIT and OFFSET to get more.",
       "affected": "{count} row affected | {count} rows affected",
       "tabAffected": "#{n}: affected ({count})",
       "tabRows": "#{n}: rows ({count})",

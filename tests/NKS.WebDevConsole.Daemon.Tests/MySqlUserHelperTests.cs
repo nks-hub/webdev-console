@@ -128,7 +128,7 @@ public sealed class MySqlUserHelperTests
     public void BuildGrantDatabaseSql_RejectsUnsafeDatabaseName()
     {
         Assert.Throws<ArgumentException>(() =>
-            MySqlUserHelper.BuildGrantDatabaseSql("app", "localhost", "bad-name", "read"));
+            MySqlUserHelper.BuildGrantDatabaseSql("app", "localhost", "bad`name", "read"));
     }
 
     // H2: the grant tables and server schemas are never a grant target.
@@ -138,6 +138,9 @@ public sealed class MySqlUserHelperTests
     [InlineData("sys")]
     [InlineData("information_schema")]
     [InlineData("PERFORMANCE_SCHEMA")]
+    [InlineData("--user=root")]
+    [InlineData("a`b")]
+    [InlineData("shop\n")]
     public void System_schemas_are_refused_as_a_grant_target(string database)
     {
         Assert.NotNull(MySqlUserHelper.ValidateDatabaseName(database));
@@ -148,6 +151,7 @@ public sealed class MySqlUserHelperTests
     [InlineData("shop")]
     [InlineData("mysql_app")]
     [InlineData("sysdb")]
+    [InlineData("my-shop$1")]
     public void Ordinary_databases_stay_valid_grant_targets(string database)
     {
         Assert.Null(MySqlUserHelper.ValidateDatabaseName(database));

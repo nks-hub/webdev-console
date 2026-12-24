@@ -16,7 +16,7 @@ namespace NKS.WebDevConsole.Daemon.Data;
 ///
 /// Lifted verbatim out of Program.cs. Identifier handling is the security-
 /// sensitive part and is unchanged: IsValidDatabaseName allowlists
-/// [a-zA-Z0-9_] before any name reaches a CLI arg or SQL string, and the v2
+/// [a-zA-Z0-9_$-] before any name reaches a CLI arg or SQL string, and the v2
 /// driver path quotes identifiers separately.
 /// </summary>
 internal static class DatabaseEndpoints
@@ -147,8 +147,7 @@ internal static class DatabaseEndpoints
     {
         if (!request.HasFormContentType)
         {
-            await CopySqlToFileAsync(request.Body, destPath, maxBytes, ct);
-            return null;
+            return await StoreDumpAsync(request.Body, destPath, maxBytes, ct);
         }
 
         var mediaType = Microsoft.Net.Http.Headers.MediaTypeHeaderValue.Parse(request.ContentType);
@@ -164,11 +163,49 @@ internal static class DatabaseEndpoints
             if (Microsoft.Net.Http.Headers.ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)
                 && Microsoft.Net.Http.Headers.ContentDispositionHeaderValueIdentityExtensions.IsFileDisposition(disposition))
             {
-                await CopySqlToFileAsync(section.Body, destPath, maxBytes, ct);
-                return null;
+                return await StoreDumpAsync(section.Body, destPath, maxBytes, ct);
             }
         }
         return "No file uploaded";
+    }
+
+    /// <summary>
+    /// Stores the upload, unpacking a gzip file. The limit applies to the unpacked size too.
+    /// Returns an error message for a damaged archive, or null.
+    /// </summary>
+    private static async Task<string?> StoreDumpAsync(Stream upload, string destPath, long maxBytes, CancellationToken ct)
+    {
+        await CopySqlToFileAsync(upload, destPath, maxBytes, ct);
+        var unpacked = destPath + ".unpacked";
+        try
+        {
+            await using (var packed = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
+            {
+                if (packed.ReadByte() != 0x1F || packed.ReadByte() != 0x8B) return null;
+                packed.Position = 0;
+                await using var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress, leaveOpen: true);
+                await using var raw = new FileStream(unpacked, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 81920, useAsync: true);
+                var buffer = new byte[81920];
+                int n;
+                while ((n = await gzip.ReadAsync(buffer, ct)) > 0)
+                {
+                    if (raw.Length + n > maxBytes) throw new ImportTooLargeException(maxBytes);
+                    await raw.WriteAsync(buffer.AsMemory(0, n), ct);
+                }
+                await RequireWholeGzipAsync(packed, raw, ct);
+            }
+            await using (var raw = new FileStream(unpacked, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
+                await CopySqlToFileAsync(raw, destPath, maxBytes, ct);
+            return null;
+        }
+        catch (InvalidDataException)
+        {
+            return "The .gz file is damaged or incomplete, nothing was imported";
+        }
+        finally
+        {
+            File.Delete(unpacked);
+        }
     }
 
     /// <summary>
@@ -189,6 +226,37 @@ internal static class DatabaseEndpoints
             return $"{name} ({n})";
         }).ToArray();
     }
+
+    /// <summary>
+    /// GZipStream ends quietly where a cut-off file ends, which would import half a dump. A whole
+    /// file ends with the CRC-32 and length of its last member, checked here against the output.
+    /// </summary>
+    private static async Task RequireWholeGzipAsync(Stream packed, Stream unpacked, CancellationToken ct)
+    {
+        var trailer = new byte[8];
+        if (packed.Length < trailer.Length) throw new InvalidDataException();
+        packed.Seek(-trailer.Length, SeekOrigin.End);
+        await packed.ReadExactlyAsync(trailer, ct);
+        var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(trailer.AsSpan(4));
+        if (length > unpacked.Length) throw new InvalidDataException();
+
+        unpacked.Seek(-length, SeekOrigin.End);
+        var buffer = new byte[81920];
+        var crc = uint.MaxValue;
+        int n;
+        while ((n = await unpacked.ReadAsync(buffer, ct)) > 0)
+            for (var i = 0; i < n; i++)
+                crc = Crc32Table[(crc ^ buffer[i]) & 0xFF] ^ (crc >> 8);
+        if (~crc != System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(trailer))
+            throw new InvalidDataException();
+    }
+
+    private static readonly uint[] Crc32Table = Enumerable.Range(0, 256).Select(i =>
+    {
+        var value = (uint)i;
+        for (var bit = 0; bit < 8; bit++) value = (value & 1) != 0 ? 0xEDB88320 ^ (value >> 1) : value >> 1;
+        return value;
+    }).ToArray();
 
     /// <summary>
     /// Copies an SQL dump to <paramref name="destPath"/> as UTF-8 for the mysql
@@ -318,14 +386,14 @@ internal static class DatabaseEndpoints
         }
 
         // Database identifier validation.
-        // MySQL identifier rules allow unquoted names matching [a-zA-Z0-9_$] (and $ in some versions).
-        // We use a strict subset to avoid shell escape, path traversal, and SQL injection when the
+        // A strict subset of what MySQL accepts, to avoid shell escape, path traversal, and SQL injection when the
         // name is inlined into CLI args or (ab)used in SQL strings.
         static bool IsValidDatabaseName(string? name)
         {
             if (string.IsNullOrEmpty(name)) return false;
             if (name.Length > 64) return false; // MySQL hard limit
-            return System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-zA-Z0-9_]+$");
+            // A leading hyphen would read as an option of the mysql client.
+            return System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-zA-Z0-9_][a-zA-Z0-9_$\-]*\z");
         }
 
         // Build the base argv list for invoking mysql/mysqldump CLI. Reads the
@@ -377,7 +445,7 @@ internal static class DatabaseEndpoints
         }
 
         // Whether the server has a database called <name>; null when mysql could not
-        // answer. The name has passed IsValidDatabaseName ([a-zA-Z0-9_]), so it is safe
+        // answer. The name has passed IsValidDatabaseName ([a-zA-Z0-9_$-]), so it is safe
         // inside the quoted literal.
         static async Task<bool?> DatabaseExistsAsync(string mysqlCli, int port, string name, CancellationToken ct = default)
         {
@@ -1243,7 +1311,7 @@ internal static class DatabaseEndpoints
             var body = await ctx.Request.ReadFromJsonAsync<Dictionary<string, string>>();
             var dbName = body?.GetValueOrDefault("name") ?? "";
             if (!IsValidDatabaseName(dbName))
-                return Results.BadRequest(new { error = "Invalid database name — allowed chars: letters, digits, underscore (max 64 chars)" });
+                return Results.BadRequest(new { error = "Invalid database name — allowed chars: letters, digits, underscore, $ and hyphen, not first (max 64 chars)" });
 
             var mysql = bm.ListInstalled("mysql").FirstOrDefault();
             if (mysql?.Executable is null)
@@ -1898,7 +1966,8 @@ internal static class DatabaseEndpoints
             {
                 var result = NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken
                     ? await ExecuteApprovedAsync(ctx, dbqIntentToken!, db, sql, ct)
-                    : await MakeMySqlDriverV2(settings, sp, bm).ExecuteQueryAsync(db, sql, ct);
+                    : await MakeMySqlDriverV2(settings, sp, bm).ExecuteQueryAsync(db, sql, ct,
+                        int.TryParse(body?.GetValueOrDefault("maxRows"), out var maxRows) && maxRows > 0 ? maxRows : null);
                 return Results.Ok(result);
             }
             catch (MySqlConnector.MySqlException mex)

@@ -833,7 +833,7 @@ dbCommand.Add(dropDbCmd);
 
 // --- wdc databases import {name} {file} ---
 var importDbNameArg = new Argument<string>("name") { Description = "Database name" };
-var importFileArg = new Argument<string>("file") { Description = "SQL file path" };
+var importFileArg = new Argument<string>("file") { Description = "SQL file path (.sql or .sql.gz)" };
 var importDbCmd = new Command("import", "Import SQL file into database") { importDbNameArg, importFileArg };
 importDbCmd.SetAction(async (parseResult, ct) =>
 {

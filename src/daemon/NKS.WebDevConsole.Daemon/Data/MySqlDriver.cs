@@ -45,11 +45,9 @@ public sealed class MySqlDriver : IDbDriver
             // since the COUNT(*) plan still has to scan the table.
             UseAffectedRows = false,
             Pooling = true,
-            // Default ConvertZeroDateTime=false would throw on legacy schemas
-            // with '0000-00-00' rows; surface them as null instead so the
-            // browser doesn't fail to load a table whose history pre-dates
-            // strict mode.
-            ConvertZeroDateTime = true,
+            // '0000-00-00' and '2020-00-00' are no DateTime; without this one
+            // such row fails the whole table.
+            AllowZeroDateTime = true,
             // TINYINT(1) holds more than 0 and 1; as a bool a 2 reads as true.
             TreatTinyAsBoolean = false,
             // CHAR(36) is text; read as a GUID, one empty value fails the whole query.
@@ -259,7 +257,7 @@ public sealed class MySqlDriver : IDbDriver
         };
     }
 
-    public async Task<QueryExecutionResult> ExecuteQueryAsync(string database, string sql, CancellationToken ct)
+    public async Task<QueryExecutionResult> ExecuteQueryAsync(string database, string sql, CancellationToken ct, int? maxRows = null)
     {
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException("sql required", nameof(sql));
@@ -302,8 +300,10 @@ public sealed class MySqlDriver : IDbDriver
                 cols.Add(new DataColumn(rdr.GetName(i), rdr.GetDataTypeName(i), Nullable: true, IsPrimaryKey: false));
 
             var rows = new List<IReadOnlyList<object?>>();
+            var truncated = false;
             while (await rdr.ReadAsync(ct).ConfigureAwait(false))
             {
+                if (rows.Count >= maxRows) { truncated = true; break; }
                 var row = new object?[colCount];
                 for (int i = 0; i < colCount; i++)
                     row[i] = NormalizeValue(rdr.IsDBNull(i) ? null : rdr.GetValue(i));
@@ -318,6 +318,7 @@ public sealed class MySqlDriver : IDbDriver
                 Rows = rows,
                 RowsAffected = rdr.RecordsAffected < 0 ? 0 : rdr.RecordsAffected,
                 ExecutionTimeMs = stmtSw.ElapsedMilliseconds,
+                Truncated = truncated,
             });
         } while (await rdr.NextResultAsync(ct).ConfigureAwait(false));
 
@@ -467,12 +468,20 @@ public sealed class MySqlDriver : IDbDriver
     {
         null => null,
         DateTime dt => dt.ToString("yyyy-MM-ddTHH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture),
+        MySqlDateTime { IsValidDateTime: true } mdt => NormalizeValue(mdt.GetDateTime()),
+        MySqlDateTime mdt => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{mdt.Year:0000}-{mdt.Month:00}-{mdt.Day:00}T{mdt.Hour:00}:{mdt.Minute:00}:{mdt.Second:00}"),
         DateTimeOffset dto => dto.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
         TimeSpan ts => FormatTime(ts),
         byte[] bytes => "0x" + Convert.ToHexString(bytes),
         decimal d => d.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        // JavaScript numbers are exact only up to 2^53; past it the app would show another value.
+        long l when l is > MaxExactNumber or < -MaxExactNumber => l.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ulong u when u > MaxExactNumber => u.ToString(System.Globalization.CultureInfo.InvariantCulture),
         _ => v,
     };
+
+    private const long MaxExactNumber = 1L << 53;
 
     // A TIME column holds -838:59:59 to 838:59:59, not a time of day.
     private static string FormatTime(TimeSpan ts)
@@ -494,7 +503,7 @@ public sealed class MySqlDriver : IDbDriver
     /// <summary>
     /// Backtick-quote a MySQL identifier. Doubles any embedded backticks
     /// per ANSI quoting rules, then validates the resulting identifier
-    /// against the same regex used by IsValidDatabaseName so we never let a
+    /// against the same characters as IsValidDatabaseName so we never let a
     /// non-ASCII / control character through into the SQL string.
     /// </summary>
     public static string QuoteIdentifier(string identifier)

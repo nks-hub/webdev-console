@@ -42,7 +42,7 @@ public interface IDbDriver
     /// statements that don't (INSERT/UPDATE/DDL) produce a result set with
     /// <see cref="QueryResultSet.RowsAffected"/> set and no rows.
     /// </summary>
-    Task<QueryExecutionResult> ExecuteQueryAsync(string database, string sql, CancellationToken ct);
+    Task<QueryExecutionResult> ExecuteQueryAsync(string database, string sql, CancellationToken ct, int? maxRows = null);
 }
 
 public sealed record DatabaseInfo(string Name, long? SizeBytes, string? Charset, string? Collation);
@@ -126,6 +126,9 @@ public sealed class QueryResultSet
     public required IReadOnlyList<IReadOnlyList<object?>> Rows { get; init; }
     public required long RowsAffected { get; init; }
     public long ExecutionTimeMs { get; init; }
+
+    /// <summary>The statement returned more rows than the caller asked for.</summary>
+    public bool Truncated { get; init; }
 }
 
 public sealed record QueryWarning(string Level, int Code, string Message);

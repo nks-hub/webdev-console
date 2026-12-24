@@ -53,11 +53,19 @@
     <div class="console-results">
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
 
-      <div v-else-if="results.length === 0 && !running" class="results-empty">
+      <el-alert
+        v-if="resultDatabase && resultDatabase !== database && (error || results.length > 0)"
+        type="info"
+        :title="t('databases.console.resultFrom', { db: resultDatabase })"
+        :closable="false"
+        show-icon
+      />
+
+      <div v-if="!error && results.length === 0 && !running" class="results-empty">
         <span>{{ t('databases.console.runHint') }}</span>
       </div>
 
-      <el-tabs v-else v-model="activeResult" class="result-tabs" type="card">
+      <el-tabs v-else-if="!error" v-model="activeResult" class="result-tabs" type="card">
         <el-tab-pane
           v-for="(r, i) in results"
           :key="i"
@@ -75,6 +83,7 @@
             <span class="meta-stat">{{ t('databases.console.rowsCount', { n: r.rows.length }) }}</span>
             <span class="meta-stat" v-if="r.rowsAffected > 0">{{ t('databases.console.affected', { count: r.rowsAffected }, r.rowsAffected) }}</span>
             <span class="meta-stat">{{ r.executionTimeMs }} ms</span>
+            <span v-if="r.truncated" class="meta-cut">{{ t('databases.console.truncated', { n: truncatedAt }) }}</span>
           </div>
           <el-table
             v-if="r.columns.length > 0"
@@ -115,7 +124,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Operation, VideoPlay, Clock, Delete, Grid, Check } from '@element-plus/icons-vue'
 import MonacoEditor from '../../shared/MonacoEditor.vue'
@@ -130,17 +139,19 @@ const props = defineProps<{
   results: QueryResultSet[]
   running: boolean
   error: string
-  initialSql?: string
+  /** Database the results came from; the selection may have moved on since. */
+  resultDatabase: string
+  truncatedAt: number
 }>()
+
+// Owned by the page, so the text survives a switch to another tab.
+const sql = defineModel<string>('sql', { required: true })
 
 const emit = defineEmits<{
   (e: 'execute', sql: string): void
 }>()
 
 const { t } = useI18n()
-
-const sql = ref(props.initialSql ?? '')
-watch(() => props.initialSql, v => { if (v != null) sql.value = v })
 
 const activeResult = ref('0')
 watch(() => props.results, () => { activeResult.value = '0' })
@@ -179,7 +190,8 @@ function loadHistory(idx: number | string) {
 
 function run() {
   const v = sql.value.trim()
-  if (!v) return
+  // The keyboard shortcut gets here past the disabled button.
+  if (!v || props.running || !props.database) return
   pushHistory(v)
   emit('execute', v)
 }
@@ -211,8 +223,6 @@ function truncate(s: string, n: number) {
   return s.length <= n ? s : s.slice(0, n) + '…'
 }
 
-const _unused = computed(() => props.database)
-void _unused
 </script>
 
 <style scoped>
@@ -314,6 +324,10 @@ void _unused
   white-space: nowrap;
 }
 
+.meta-cut {
+  font-size: 0.72rem;
+  color: var(--wdc-status-warning, var(--wdc-text));
+}
 .meta-stat {
   font-size: 0.72rem;
   color: var(--wdc-text-2);

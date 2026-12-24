@@ -170,6 +170,41 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
     }
 
     [MySqlLiveFact]
+    public async Task A_database_with_a_hyphen_can_be_browsed_exported_imported_from_gzip_and_dropped()
+    {
+        await Sql("""
+            SET sql_mode='';
+            CREATE DATABASE `my-shop`; CREATE DATABASE dst;
+            CREATE TABLE `my-shop`.t (id BIGINT UNSIGNED, d DATETIME, part DATE);
+            INSERT INTO `my-shop`.t VALUES (9007199254740993, '0000-00-00 00:00:00', '2020-00-00'), (7, '2026-01-02 03:04:05', '2026-01-02');
+            """);
+        var (status, body) = await Post("/api/databases/v2/my-shop/query", new { sql = "SELECT * FROM t; SELECT id FROM t", maxRows = "1" });
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        var set = body.GetProperty("results")[0];
+        Assert.True(set.GetProperty("truncated").GetBoolean());
+        Assert.Equal(["9007199254740993", "0000-00-00T00:00:00", "2020-00-00T00:00:00"],
+            set.GetProperty("rows")[0].EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal(1, body.GetProperty("results")[1].GetProperty("rows").GetArrayLength());
+
+        using var export = new HttpRequestMessage(HttpMethod.Get, "/api/databases/my-shop/export");
+        export.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GuiToken);
+        using var res = await _client.SendAsync(export);
+        Assert.True(res.IsSuccessStatusCode, await res.Content.ReadAsStringAsync());
+        using var packed = new MemoryStream();
+        await using (var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest))
+            await res.Content.CopyToAsync(gzip);
+        (status, body) = await Post("/api/databases/dst/import", new ByteArrayContent(packed.ToArray()));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal("2", (await Sql("SELECT COUNT(*) FROM dst.t")).Trim());
+
+        using var drop = new HttpRequestMessage(HttpMethod.Delete, "/api/databases/my-shop");
+        drop.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GuiToken);
+        using var dropped = await _client.SendAsync(drop);
+        Assert.Equal(HttpStatusCode.NoContent, dropped.StatusCode);
+        Assert.Equal("", (await Sql("SHOW DATABASES LIKE 'my-shop'")).Trim());
+    }
+
+    [MySqlLiveFact]
     public async Task Export_of_a_missing_database_is_an_error()
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "/api/databases/missing/export");

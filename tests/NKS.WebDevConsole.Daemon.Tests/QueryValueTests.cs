@@ -21,4 +21,14 @@ public sealed class QueryValueTests
     {
         Assert.Equal(expected, MySqlDriver.NormalizeValue(TimeSpan.FromSeconds(seconds)));
     }
+
+    [Fact]
+    public void Numbers_a_browser_cannot_hold_exactly_go_as_text()
+    {
+        Assert.Equal(9007199254740992L, MySqlDriver.NormalizeValue(9007199254740992L));
+        Assert.Equal("9007199254740993", MySqlDriver.NormalizeValue(9007199254740993L));
+        Assert.Equal("-9223372036854775808", MySqlDriver.NormalizeValue(long.MinValue));
+        Assert.Equal("18446744073709551615", MySqlDriver.NormalizeValue(ulong.MaxValue));
+        Assert.Equal(7UL, MySqlDriver.NormalizeValue(7UL));
+    }
 }

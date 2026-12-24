@@ -6,7 +6,7 @@ internal static class MySqlUserHelper
 {
     private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9_.-]{1,64}$", RegexOptions.Compiled);
     private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9_.:%-]{1,255}$", RegexOptions.Compiled);
-    private static readonly Regex SafeDatabaseRegex = new(@"^[A-Za-z0-9_]{1,64}$", RegexOptions.Compiled);
+    private static readonly Regex SafeDatabaseRegex = new(@"^[A-Za-z0-9_][A-Za-z0-9_$\-]{0,63}\z", RegexOptions.Compiled);
 
     /// <summary>
     /// Server schemas no account may be granted a preset on: privileges on
@@ -42,7 +42,7 @@ internal static class MySqlUserHelper
         if (string.IsNullOrWhiteSpace(database))
             return "database is required";
         if (!SafeDatabaseRegex.IsMatch(database))
-            return "database may contain only letters, digits and underscore";
+            return "database may contain only letters, digits, underscore, $ and hyphen, and must not start with $ or hyphen";
         return SystemSchemas.Contains(database)
             ? $"privileges on the system schema '{database}' cannot be granted from user management"
             : null;

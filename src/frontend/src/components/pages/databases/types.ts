@@ -62,6 +62,7 @@ export interface QueryResultSet {
   rows: unknown[][]
   rowsAffected: number
   executionTimeMs: number
+  truncated?: boolean
 }
 
 export interface QueryExecutionResult {
