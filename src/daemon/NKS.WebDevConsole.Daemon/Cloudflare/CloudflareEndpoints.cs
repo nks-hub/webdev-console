@@ -414,7 +414,7 @@ internal static class CloudflareEndpoints
             InvokeCfAsync("GetTunnelConfigurationAsync", new object[] { tunnelId, CancellationToken.None }, sp));
 
         // Replace the tunnel's ingress rules. Body shape:
-        //   { "rules": [ { "hostname": "blog.nks-dev.cz", "service": "http://localhost:80" }, ... ] }
+        //   { "rules": [ { "hostname": "blog.example.com", "service": "http://localhost:80" }, ... ] }
         // CloudflareApi.UpdateTunnelIngressAsync appends the mandatory catch-all
         // 404 rule automatically so callers don't have to know the protocol detail.
         app.MapPut("/api/cloudflare/tunnels/{tunnelId}/configuration",

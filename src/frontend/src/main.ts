@@ -27,11 +27,11 @@ import App from './App.vue'
 import { registerPanelComponent } from './plugins/PluginRegistry'
 import { vActivate } from './directives/activate'
 
-registerPanelComponent('service-status-card', defineAsyncComponent(() => import('./components/shared/ServiceCard.vue')))
-registerPanelComponent('version-switcher', defineAsyncComponent(() => import('./components/shared/VersionSwitcher.vue')))
-registerPanelComponent('config-editor', defineAsyncComponent(() => import('./components/shared/ConfigEditor.vue')))
+registerPanelComponent('service-status-card', defineAsyncComponent(() => import('./components/panels/ServiceCardPanel.vue')))
+registerPanelComponent('version-switcher', defineAsyncComponent(() => import('./components/panels/VersionsPanel.vue')))
+registerPanelComponent('config-editor', defineAsyncComponent(() => import('./components/panels/ConfigFilesPanel.vue')))
 registerPanelComponent('log-viewer', defineAsyncComponent(() => import('./components/shared/LogViewer.vue')))
-registerPanelComponent('metrics-chart', defineAsyncComponent(() => import('./components/shared/MetricsChart.vue')))
+registerPanelComponent('metrics-chart', defineAsyncComponent(() => import('./components/panels/ServiceMetricsPanel.vue')))
 
 const app = createApp(App)
 

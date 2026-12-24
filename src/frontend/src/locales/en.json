@@ -199,8 +199,7 @@
     "cloudflareExposed": "{n} site is reachable through the tunnel | {n} sites are reachable through the tunnel"
   },
   "versions": {
-    "active": "Active",
-    "default": "Default"
+    "active": "Active"
   },
   "folderBrowser": {
     "title": "Choose a folder",
@@ -2833,7 +2832,12 @@
     "card": {
       "crashed": "Process crashed",
       "starting": "Starting…",
-      "notRunning": "Service not running"
+      "notRunning": "Service not running",
+      "failed": {
+        "start": "{name} did not start",
+        "stop": "{name} did not stop",
+        "restart": "{name} did not restart"
+      }
     },
     "configlessSummary": "{name} is configured differently",
     "noConfigSummary": "No config file found for {name}",
@@ -4349,6 +4353,18 @@
       "ready": "Ready to install {version}",
       "error": "Update error",
       "unavailable": "Unavailable"
+    }
+  },
+  "panels": {
+    "config": {
+      "title": "Configuration",
+      "edit": "Edit",
+      "none": "The service has no config file."
+    },
+    "versions": {
+      "title": "Installed versions",
+      "manage": "Manage versions",
+      "none": "No version is installed yet."
     }
   }
 }

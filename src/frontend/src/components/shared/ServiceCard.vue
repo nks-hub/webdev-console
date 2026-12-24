@@ -14,8 +14,8 @@
         <span class="svc-status-dot" :class="`dot-${statusText}`" />
         <span class="svc-name">{{ service.displayName || service.name || service.id }}</span>
       </div>
-      <el-tag :type="tagType" size="small" effect="dark" class="svc-badge">
-        {{ statusText }}
+      <el-tag :type="tagType" size="small" class="svc-badge">
+        {{ t(`servicesPage.status.${stateKeyOf(service)}`) }}
       </el-tag>
     </div>
 
@@ -111,7 +111,8 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { useServicesStore } from '../../stores/services'
 import type { ServiceInfo } from '../../api/types'
 import { useI18n } from 'vue-i18n'
-import { formatBytes as formatBytesLocale, formatDuration } from '../../utils/format'
+import { cleanError, stateKeyOf } from '../../utils/services'
+import { formatBytes as formatBytesLocale, formatDuration, formatPercent } from '../../utils/format'
 
 const { t, locale } = useI18n()
 
@@ -145,7 +146,7 @@ const tagType = computed((): '' | 'success' | 'warning' | 'danger' | 'info' => {
 })
 
 const cpuPercent = computed(() => Math.min(props.service?.cpuPercent ?? 0, 100))
-const cpuText = computed(() => `${cpuPercent.value.toFixed(1)}%`)
+const cpuText = computed(() => formatPercent(cpuPercent.value, String(locale.value)))
 const cpuBarWidth = computed(() => `${cpuPercent.value}%`)
 
 // RAM bar: cap display at 500 MB for visual scale
@@ -169,10 +170,9 @@ async function act(action: 'start' | 'stop' | 'restart') {
     ElMessage.success(t(action === 'start' ? 'toast.serviceStarted' : action === 'stop' ? 'toast.serviceStopped' : 'toast.serviceRestarted', { name: svcName }))
   } catch (err: unknown) {
     const svcName = svc.displayName || svc.id
-    const message = err instanceof Error ? err.message : String(err)
     ElNotification({
-      title: `${svcName} — ${action} failed`,
-      message,
+      title: t(`services.card.failed.${action}`, { name: svcName }),
+      message: cleanError(err),
       type: 'error',
       duration: 5000,
     })
@@ -196,8 +196,6 @@ function formatMem(bytes: number): string {
   flex-direction: column;
   gap: var(--wdc-space-3-5);
   transition: border-color 0.12s, background 0.12s;
-  border-left-width: 4px;
-  border-left-style: solid;
 }
 
 /* Flat redesign: hover just brightens the border, no drop shadow */
@@ -205,14 +203,6 @@ function formatMem(bytes: number): string {
   border-color: var(--wdc-border-strong);
   background: var(--wdc-surface-2);
 }
-
-.svc-running  { border-left-color: var(--wdc-status-running); }
-.svc-stopped  { border-left-color: var(--wdc-status-stopped); }
-.svc-crashed  { border-left-color: var(--wdc-status-error); }
-.svc-starting { border-left-color: var(--wdc-status-starting); }
-.svc-stopping { border-left-color: var(--wdc-status-starting); }
-.svc-disabled { border-left-color: var(--wdc-border); }
-.svc-unknown  { border-left-color: var(--wdc-border); }
 
 .svc-header {
   display: flex;

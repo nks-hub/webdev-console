@@ -805,7 +805,7 @@ public class SiteManagerTests : IDisposable
         {
             Domain = "multi-bind.loc",
             DocumentRoot = "C:/htdocs/multi-bind",
-            BindAddresses = ["127.0.0.2", "10.254.0.7"],
+            BindAddresses = ["127.0.0.2", "192.0.2.7"],
         };
         File.WriteAllText(Path.Combine(_sitesDir, "multi-bind.loc.toml"), TomlSerializer.Serialize(site));
 
@@ -814,7 +814,7 @@ public class SiteManagerTests : IDisposable
         var loaded = _manager.Get("multi-bind.loc");
         Assert.NotNull(loaded);
         Assert.Equal("127.0.0.2", loaded!.BindAddress);
-        Assert.Equal(["127.0.0.2", "10.254.0.7"], loaded.BindAddresses);
+        Assert.Equal(["127.0.0.2", "192.0.2.7"], loaded.BindAddresses);
     }
 
     [Theory]
@@ -940,7 +940,7 @@ public class SiteManagerTests : IDisposable
         {
             Domain = "localhost",
             DocumentRoot = "C:/htdocs/localhost",
-            BindAddress = "10.254.0.7",
+            BindAddress = "192.0.2.7",
             LocalhostLoopbackEnabled = true,
             SslEnabled = true,
         });
@@ -983,7 +983,7 @@ public class SiteManagerTests : IDisposable
         {
             Domain = "multi-bind.loc",
             DocumentRoot = "C:/htdocs/multi-bind",
-            BindAddresses = ["127.0.0.2", "10.254.0.7"],
+            BindAddresses = ["127.0.0.2", "192.0.2.7"],
             HttpPort = 8080,
         };
 
@@ -991,7 +991,7 @@ public class SiteManagerTests : IDisposable
 
         var conf = await File.ReadAllTextAsync(Path.Combine(_generatedDir, "multi-bind.loc.conf"));
         Assert.Contains("<VirtualHost 127.0.0.2:8080>", conf);
-        Assert.Contains("<VirtualHost 10.254.0.7:8080>", conf);
+        Assert.Contains("<VirtualHost 192.0.2.7:8080>", conf);
     }
 
     [Fact]
@@ -1021,20 +1021,20 @@ public class SiteManagerTests : IDisposable
         {
             Domain = "localhost",
             DocumentRoot = "C:/htdocs/localhost",
-            BindAddress = "10.254.0.7",
+            BindAddress = "192.0.2.7",
             HttpPort = 8080,
         };
 
         await _manager.GenerateVhostAsync(site);
 
         var conf = await File.ReadAllTextAsync(Path.Combine(_generatedDir, "localhost.conf"));
-        Assert.Contains("<VirtualHost 10.254.0.7:8080>", conf);
+        Assert.Contains("<VirtualHost 192.0.2.7:8080>", conf);
         Assert.Contains("<VirtualHost 127.0.0.1:8080>", conf);
         Assert.Contains("<VirtualHost [::1]:8080>", conf);
         Assert.DoesNotContain("<VirtualHost *:8080>", conf);
         Assert.Contains("ServerAlias 127.0.0.1", conf);
         Assert.Contains("::1", conf);
-        Assert.Contains("10.254.0.7", conf);
+        Assert.Contains("192.0.2.7", conf);
     }
 
     [Fact]
@@ -1045,16 +1045,16 @@ public class SiteManagerTests : IDisposable
         {
             Domain = "app.loc",
             DocumentRoot = "C:/htdocs/app",
-            BindAddress = "10.254.0.7",
+            BindAddress = "192.0.2.7",
             HttpPort = 8080,
         };
 
         await _manager.GenerateVhostAsync(site);
 
         var conf = await File.ReadAllTextAsync(Path.Combine(_generatedDir, "app.loc.conf"));
-        Assert.Contains("<VirtualHost 10.254.0.7:8080>", conf);
+        Assert.Contains("<VirtualHost 192.0.2.7:8080>", conf);
         Assert.DoesNotContain("<VirtualHost *:8080>", conf);
-        Assert.DoesNotContain("ServerAlias 10.254.0.7", conf);
+        Assert.DoesNotContain("ServerAlias 192.0.2.7", conf);
     }
 
     private const string TestVhostTemplate =

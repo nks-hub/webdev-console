@@ -226,7 +226,7 @@ onMounted(() => {
 
   fitAddon = new FitAddon()
   terminal.loadAddon(fitAddon)
-  terminal.loadAddon(new WebLinksAddon())
+  terminal.loadAddon(new WebLinksAddon((_event, uri) => { window.open(uri, '_blank', 'noopener') }))
   searchAddon = new SearchAddon()
   terminal.loadAddon(searchAddon)
 

@@ -48,13 +48,13 @@ export interface StatusResponse {
 export interface CloudflareSiteConfig {
   /** True when the site is actively routed through the tunnel. */
   enabled: boolean
-  /** Public subdomain label, e.g. "blog" for blog.nks-dev.cz. Optional
+  /** Public subdomain label, e.g. "blog" for blog.example.com. Optional
    *  while the user is mid-setup — an empty/undefined value means
    *  "tunnel enabled but not yet routed". */
   subdomain?: string
   /** Cloudflare zone ID from /api/cloudflare/zones. */
   zoneId?: string
-  /** Zone apex cached for display (e.g. "nks-dev.cz"). */
+  /** Zone apex cached for display (e.g. "example.com"). */
   zoneName?: string
   /** Local service URL fragment, e.g. "localhost:80". */
   localService?: string
@@ -225,23 +225,6 @@ export interface InstalledBinary {
   version: string
   path: string
   isDefault?: boolean
-}
-
-export interface ValidationState {
-  phase: 'idle' | 'validating' | 'passed' | 'failed'
-  message: string
-  error?: string
-}
-
-/** SSE payload pushed on /api/events when the daemon finishes a config
- *  validation pass. Consumed by daemonStore.validation and
- *  ValidationBadge.vue. Distinct from ValidationState (a derived UI
- *  model) — this is the raw wire format. */
-export interface ValidationUpdate {
-  phase: 'started' | 'passed' | 'failed'
-  serviceId: string
-  configPath?: string
-  output?: string
 }
 
 export interface ProgressUpdate {

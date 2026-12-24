@@ -6,7 +6,6 @@ import type {
   PluginManifest,
   PluginUiDefinition,
   ProgressUpdate,
-  ValidationUpdate,
   MetricsUpdate,
   LogEntry,
   BinaryRelease,
@@ -1665,7 +1664,7 @@ export function subscribeEventsMap(
 }
 
 /**
- * Backwards-compatible 5-handler overload of <see cref="subscribeEventsMap"/>.
+ * Backwards-compatible handler-list overload of <see cref="subscribeEventsMap"/>.
  * Existing call sites (Sites view, ServiceCard, LogViewer, etc.) continue
  * to use this signature; new plugins (deploy, future) attach via the Map
  * variant. Implementation just builds a handler map and delegates.
@@ -1675,7 +1674,6 @@ export function subscribeEvents(
   onProgress: (data: ProgressUpdate) => void,
   onMetrics?: (data: MetricsUpdate) => void,
   onLog?: (data: LogEntry) => void,
-  onValidation?: (data: ValidationUpdate) => void,
 ): () => void {
   const handlers: Record<string, (data: unknown) => void> = {
     service: (d) => onService(d as ServiceInfo),
@@ -1683,6 +1681,5 @@ export function subscribeEvents(
   }
   if (onMetrics) handlers.metrics = (d) => onMetrics(d as MetricsUpdate)
   if (onLog) handlers.log = (d) => onLog(d as LogEntry)
-  if (onValidation) handlers.validation = (d) => onValidation(d as ValidationUpdate)
   return subscribeEventsMap(handlers)
 }

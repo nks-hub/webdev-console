@@ -296,6 +296,19 @@ watch(selected, (svc) => {
   if (svc && stateOf(svc) !== 'notInstalled' && !logs.value[svc.id] && !loadingLogs.value.has(svc.id)) void loadLogs(svc.id)
 }, { immediate: true })
 
+// Each failure has its own reason: the tail loaded earlier, while the service ran or
+// for the previous failure, must not explain a new one.
+const failureKey = computed(() => {
+  const svc = selected.value
+  return svc && needsAttention(svc) ? `${svc.id}:${stateKeyOf(svc)}:${svc.startError ?? ''}` : ''
+})
+watch(failureKey, () => {
+  const svc = selected.value
+  if (!failureKey.value || !svc) return
+  logs.value = { ...logs.value, [svc.id]: [] }
+  void loadLogs(svc.id)
+})
+
 async function loadLogs(id: string) {
   loadingLogs.value = new Set(loadingLogs.value).add(id)
   try {

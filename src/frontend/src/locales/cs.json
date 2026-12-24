@@ -199,8 +199,7 @@
     "cloudflareExposed": "Přes tunel je dostupný {n} web | Přes tunel jsou dostupné {n} weby | Přes tunel je dostupných {n} webů"
   },
   "versions": {
-    "active": "Aktivní",
-    "default": "Výchozí"
+    "active": "Aktivní"
   },
   "folderBrowser": {
     "title": "Vybrat složku",
@@ -2833,7 +2832,12 @@
     "card": {
       "crashed": "Spadlo",
       "starting": "Spouštění…",
-      "notRunning": "Služba neběží"
+      "notRunning": "Služba neběží",
+      "failed": {
+        "start": "Službu {name} se nepodařilo spustit",
+        "stop": "Službu {name} se nepodařilo zastavit",
+        "restart": "Službu {name} se nepodařilo restartovat"
+      }
     },
     "configlessSummary": "{name} se konfiguruje jinak",
     "noConfigSummary": "Žádný konfigurační soubor pro {name}",
@@ -4349,6 +4353,18 @@
       "ready": "Připraveno k instalaci {version}",
       "error": "Chyba aktualizace",
       "unavailable": "Nedostupné"
+    }
+  },
+  "panels": {
+    "config": {
+      "title": "Konfigurace",
+      "edit": "Upravit",
+      "none": "Služba nemá žádný konfigurační soubor."
+    },
+    "versions": {
+      "title": "Nainstalované verze",
+      "manage": "Spravovat verze",
+      "none": "Zatím není nainstalovaná žádná verze."
     }
   }
 }

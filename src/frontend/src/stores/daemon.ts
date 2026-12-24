@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { fetchStatus, fetchServices, onEventStreamReopened, subscribeEvents } from '../api/daemon'
-import type { StatusResponse, ServiceInfo, ValidationUpdate } from '../api/types'
+import type { StatusResponse, ServiceInfo } from '../api/types'
 import { isRunning } from '../utils/serviceState'
 import { needsAttention } from '../utils/services'
 import { usePluginsStore } from './plugins'
@@ -33,10 +33,6 @@ export const useDaemonStore = defineStore('daemon', () => {
   // daemon that eventually binds still recovers the UI automatically.
   const bootFailed = ref(false)
   const BOOT_DEADLINE_MS = 75_000
-  // Per-service validation state broadcast by the daemon on /api/config/validate
-  // so ValidationBadge can show Validating/Passed/Failed without the parent
-  // component needing to imperatively call startValidation()/setResult().
-  const validation = ref<Record<string, ValidationUpdate>>({})
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let sseCleanup: (() => void) | null = null
   let reopenedCleanup: (() => void) | null = null
@@ -190,13 +186,6 @@ export const useDaemonStore = defineStore('daemon', () => {
         else services.value.push(service)
       },
       () => {},
-      undefined, // onMetrics
-      undefined, // onLog
-      (update) => {
-        // Record latest validation phase per serviceId. Components bind to
-        // `daemonStore.validation[serviceId]` for live updates.
-        validation.value = { ...validation.value, [update.serviceId]: update }
-      },
     )
   }
 
@@ -252,7 +241,7 @@ export const useDaemonStore = defineStore('daemon', () => {
   }
 
   return {
-    status, services, connected, hasEverConnected, validation,
+    status, services, connected, hasEverConnected,
     visibleServices, runningServices, problemServices, webPorts, allRunning, cpuHistory, ramHistory,
     bootStartedAt, pollAttempts, bootFailed,
     consecutiveFailures: consecutiveFailuresPublic, lastErrorKind,
