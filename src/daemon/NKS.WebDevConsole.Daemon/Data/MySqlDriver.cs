@@ -49,6 +49,8 @@ public sealed class MySqlDriver : IDbDriver
             ConvertZeroDateTime = true,
             // TINYINT(1) holds more than 0 and 1; as a bool a 2 reads as true.
             TreatTinyAsBoolean = false,
+            // CHAR(36) is text; read as a GUID, one empty value fails the whole query.
+            GuidFormat = MySqlGuidFormat.None,
         };
         _baseConnectionString = b.ConnectionString;
     }

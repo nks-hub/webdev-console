@@ -113,15 +113,17 @@ public sealed class MySqlPasswordHelperTests
     }
 
     [Fact]
-    public void BuildAlterUserSql_ContainsLocalRootHostsOnly()
+    public void BuildAlterUserSql_CreatesLocalRootHostsOnly()
     {
         var sql = MySqlPasswordHelper.BuildAlterUserSql("secret12");
         Assert.Contains("'root'@'localhost'", sql);
         Assert.Contains("'root'@'127.0.0.1'", sql);
-        // L2: a password reset or change never creates or alters a
-        // network-wide root account.
-        Assert.DoesNotContain("'root'@'%'", sql);
-        Assert.DoesNotContain("%", sql);
+        // L2: a password reset or change never creates a network-wide root
+        // account; one from an older version must not keep the old password,
+        // nor be opened without any.
+        Assert.DoesNotContain("CREATE USER IF NOT EXISTS 'root'@'%'", sql);
+        Assert.Contains("ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY 'secret12'", sql);
+        Assert.DoesNotContain("%", MySqlPasswordHelper.BuildAlterUserSql(""));
     }
 
     [Fact]

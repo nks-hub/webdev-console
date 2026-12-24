@@ -75,7 +75,7 @@ public sealed class SqlPasswordEscapingTests
             var pw = PasswordWith(c);
             if (MySqlPasswordHelper.ValidatePassword(pw) is not null) continue;
 
-            AssertEmbeddedSafely(MySqlPasswordHelper.BuildAlterUserSql(pw), "IDENTIFIED BY ", pw, expectedStatements: 4);
+            AssertEmbeddedSafely(MySqlPasswordHelper.BuildAlterUserSql(pw), "IDENTIFIED BY ", pw, expectedStatements: 5);
             AssertEmbeddedSafely(MySqlUserHelper.BuildCreateUserSql("app", "localhost", pw), "IDENTIFIED BY ", pw, expectedStatements: 1);
             AssertEmbeddedSafely(MySqlUserHelper.BuildAlterPasswordSql("app", "localhost", pw), "IDENTIFIED BY ", pw, expectedStatements: 1);
         }

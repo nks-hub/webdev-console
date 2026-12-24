@@ -98,6 +98,8 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton(bm);
+        builder.Services.AddSingleton(new PluginLoader(NullLogger<PluginLoader>.Instance));
+        builder.Services.AddSingleton<MysqlPortResolver>();
         builder.Services.AddSingleton(validator.Object);
         builder.Services.AddSingleton(new ConfigHistoryRepository(database, NullLogger<ConfigHistoryRepository>.Instance));
         _app = builder.Build();
@@ -182,12 +184,15 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
     [MySqlLiveFact]
     public async Task Root_password_change_takes_effect()
     {
+        // Left behind by an older WDC version; it must not stay without a password.
+        await Sql("CREATE USER 'root'@'%'");
         // The accounts of a fresh server have no password, as WDC stores none.
         var (status, body) = await Post("/api/plugins/mysql/change-password", new { currentPwd = "", newPwd = "new-password-1" });
         Assert.True(status == HttpStatusCode.OK, body.ToString());
         Assert.True(body.GetProperty("verified").GetBoolean());
         Assert.Equal("new-password-1", MySqlRootPassword.TryRead());
         Assert.Equal("1", (await Sql("SELECT 1", "new-password-1")).Trim());
+        Assert.Equal("1", (await Sql("SELECT COUNT(*) FROM mysql.user WHERE user='root' AND host='%' AND LENGTH(authentication_string) > 20", "new-password-1")).Trim());
 
         (status, body) = await Post("/api/plugins/mysql/change-password", new { currentPwd = "new-password-1", newPwd = "second-password" });
         Assert.True(status == HttpStatusCode.OK, body.ToString());

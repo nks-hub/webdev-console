@@ -296,113 +296,6 @@ internal static class DatabaseEndpoints
         Database database,
         JsonSerializerOptions caseInsensitiveJson)
     {
-        // F49c: port probe cache. A port that authenticated is cached for the
-        // daemon's lifetime; the plugin-default fallback is cached only briefly
-        // so a mysqld that comes up after the first probe (startup race,
-        // manual start) is found on a later request instead of never.
-        int? _cachedMysqlPort = null;
-        int? _fallbackMysqlPort = null;
-        DateTime _fallbackMysqlPortUntil = DateTime.MinValue;
-        object _mysqlPortProbeLock = new();
-        var fallbackPortTtl = TimeSpan.FromSeconds(30);
-
-        // Pings one port with the WDC root password. Bounded by a hard 3 s
-        // timeout — a non-MySQL listener on the port used to hang the probe
-        // (and the request thread blocked on it) indefinitely.
-        static async Task<bool> PingMysqlPortAsync(string mysqladmin, int port, string password)
-        {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            try
-            {
-                var args = new[] { "-h", "127.0.0.1", "-P", port.ToString(), "-u", "root", "--connect-timeout=2", "ping" };
-                var env = new Dictionary<string, string?> { ["MYSQL_PWD"] = password };
-                var result = await CliWrap.Cli.Wrap(mysqladmin)
-                    .WithArguments(args)
-                    .WithEnvironmentVariables(env)
-                    .WithValidation(CliWrap.CommandResultValidation.None)
-                    .ExecuteBufferedAsync(cts.Token)
-                    .ConfigureAwait(false);
-                // `mysqladmin ping` exits 0 and prints "mysqld is alive" even when
-                // authentication fails, so an external mysqld (MAMP, XAMPP) would
-                // otherwise win the probe. Reject the port when access was denied.
-                return result.ExitCode == 0
-                    && result.StandardOutput.Contains("mysqld is alive", StringComparison.OrdinalIgnoreCase)
-                    && !result.StandardError.Contains("Access denied", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        // F49c: Resolve MySQL port with explicit-setting → live-prober → plugin-default
-        // fallback chain. Plugin Port default (3306) collides with MAMP on user's machine,
-        // so step 2 actively probes a small port sweep with the WDC password: the real
-        // WDC mysqld is whichever port authenticates.
-        int ResolveMysqlPortWithFallback(SettingsStore settings, IServiceProvider sp, PluginLoader loader, BinaryManager bm)
-        {
-            // Step 1: explicit user config wins always, no probing.
-            if (settings.TryReadMysqlPort(out var configured) && configured > 0)
-                return configured;
-
-            // Step 2: probe cache — avoid repeating the probe on every endpoint hit.
-            if (_cachedMysqlPort is int cached) return cached;
-            if (_fallbackMysqlPort is int recent && DateTime.UtcNow < _fallbackMysqlPortUntil) return recent;
-
-            lock (_mysqlPortProbeLock)
-            {
-                if (_cachedMysqlPort is int doubleChecked) return doubleChecked;
-                if (_fallbackMysqlPort is int recent2 && DateTime.UtcNow < _fallbackMysqlPortUntil) return recent2;
-
-                // Step 3: try port list with WDC root password via mysqladmin ping.
-                // Ports are probed in parallel, so the worst case is one 3 s
-                // timeout rather than four sequential ones.
-                var password = NKS.WebDevConsole.Core.Services.MySqlRootPassword.TryRead();
-                var mysql = bm.ListInstalled("mysql").FirstOrDefault();
-                var mysqladmin = mysql?.Executable is null ? null : Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysqladmin.exe" : "mysqladmin");
-                if (!string.IsNullOrEmpty(password) && mysqladmin is not null && File.Exists(mysqladmin))
-                {
-                    var candidatePorts = new[] { 3306, 3307, 3308, 3309 };
-                    var alive = Task.Run(() => Task.WhenAll(
-                            candidatePorts.Select(port => PingMysqlPortAsync(mysqladmin, port, password))))
-                        .GetAwaiter().GetResult();
-                    for (var i = 0; i < candidatePorts.Length; i++)
-                    {
-                        if (alive[i])
-                        {
-                            _cachedMysqlPort = candidatePorts[i];
-                            return candidatePorts[i];
-                        }
-                    }
-                }
-
-                // Step 4: fall back to plugin default (3306) — prober exhausted.
-                var fallback = 3306;
-                try
-                {
-                    var mysqlPlugin = loader.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.mysql");
-                    if (mysqlPlugin is not null)
-                    {
-                        var moduleType = mysqlPlugin.Assembly.GetType("NKS.WebDevConsole.Plugin.MySQL.MySqlModule");
-                        if (moduleType is not null)
-                        {
-                            var module = sp.GetService(moduleType);
-                            if (module is not null)
-                            {
-                                var portVal = moduleType.GetProperty("Port")?.GetValue(module);
-                                if (portVal is int p && p > 0) fallback = p;
-                            }
-                        }
-                    }
-                }
-                catch { }
-
-                _fallbackMysqlPort = fallback;
-                _fallbackMysqlPortUntil = DateTime.UtcNow + fallbackPortTtl;
-                return fallback;
-            }
-        }
-
         int ResolvePostgreSqlPortWithFallback(SettingsStore settings, IServiceProvider sp, PluginLoader loader)
         {
             if (settings.TryReadPostgreSqlPort(out var configured) && configured > 0)
@@ -631,7 +524,7 @@ internal static class DatabaseEndpoints
 
             try
             {
-                var listArgs = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+                var listArgs = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
                 listArgs.Add("-N");
                 listArgs.Add("-e");
                 listArgs.Add("SHOW DATABASES");
@@ -644,7 +537,7 @@ internal static class DatabaseEndpoints
                 if (result.ExitCode != 0)
                 {
                     var stderr = result.StandardError.Trim();
-                    var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+                    var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
                     var hint = "";
                     int? suggestedPort = null;
                     if (stderr.Contains("1045") || stderr.Contains("Access denied"))
@@ -792,7 +685,7 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
-            var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+            var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
             try
             {
                 var changeArgs = new List<string>
@@ -886,7 +779,7 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
-            var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+            var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
             var steps = new List<string>();
             var initFile = "";
             System.Diagnostics.Process? safeProcess = null;
@@ -1073,7 +966,7 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.Ok(new { error = "mysql CLI not found next to mysqld", users = Array.Empty<object>() });
 
-            var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+            var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
             var args = MysqlBaseArgs(port);
             args.Add("-B");
             args.Add("-N");
@@ -1153,7 +1046,7 @@ internal static class DatabaseEndpoints
                 if (grantPreset is not null)
                     sql += MySqlUserHelper.BuildGrantDatabaseSql(userName, host, database, grantPreset);
 
-                var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+                var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
                 args.Add("-e");
                 args.Add(sql);
                 var result = await CliWrap.Cli.Wrap(mysqlCli)
@@ -1200,7 +1093,7 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             args.Add("-e");
             args.Add(MySqlUserHelper.BuildAlterPasswordSql(userName, host, password));
             var result = await CliWrap.Cli.Wrap(mysqlCli)
@@ -1243,7 +1136,7 @@ internal static class DatabaseEndpoints
 
             try
             {
-                var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+                var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
                 var listArgs = MysqlBaseArgs(port);
                 listArgs.AddRange(["-N", "-B", "-r", "-e", MySqlUserHelper.BuildListDatabaseGrantsSql(userName, host, database)]);
                 var existing = await CliWrap.Cli.Wrap(mysqlCli)
@@ -1297,7 +1190,7 @@ internal static class DatabaseEndpoints
             if (mysqlCli is null)
                 return Results.BadRequest(new { success = false, error = "mysql CLI not found next to mysqld" });
 
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             args.Add("-e");
             args.Add(MySqlUserHelper.BuildDropUserSql(userName, host));
             var result = await CliWrap.Cli.Wrap(mysqlCli)
@@ -1351,7 +1244,7 @@ internal static class DatabaseEndpoints
                 return Results.BadRequest(new { error = "MySQL not installed" });
 
             var mysqlCli = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysql.exe" : "mysql");
-            var mysqlPort = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+            var mysqlPort = sp.GetRequiredService<MysqlPortResolver>().Resolve();
             var args = MysqlBaseArgs(mysqlPort);
             args.Add("-e");
             args.Add($"CREATE DATABASE IF NOT EXISTS `{dbName}`");
@@ -1420,7 +1313,7 @@ internal static class DatabaseEndpoints
                 return Results.BadRequest(new { error = "MySQL not installed" });
 
             var mysqlCli = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysql.exe" : "mysql");
-            var mysqlPort = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+            var mysqlPort = sp.GetRequiredService<MysqlPortResolver>().Resolve();
             var args = MysqlBaseArgs(mysqlPort);
             args.Add("-e");
             args.Add($"DROP DATABASE IF EXISTS `{name}`");
@@ -1453,7 +1346,7 @@ internal static class DatabaseEndpoints
             if (mysql?.Executable is null)
                 return Results.BadRequest(new { error = "MySQL not installed" });
             var mysqlCli = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysql.exe" : "mysql");
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             args.Add("-N");
             args.Add("-e");
             args.Add($"SELECT TABLE_NAME, TABLE_ROWS, ROUND(((DATA_LENGTH + INDEX_LENGTH) / 1024 / 1024), 2) AS size_mb FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{name}' ORDER BY TABLE_NAME");
@@ -1491,7 +1384,7 @@ internal static class DatabaseEndpoints
             if (mysql?.Executable is null)
                 return Results.BadRequest(new { error = "MySQL not installed" });
             var mysqlCli = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysql.exe" : "mysql");
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             args.Add("-N");
             args.Add("-e");
             args.Add($"SELECT ROUND(SUM(DATA_LENGTH + INDEX_LENGTH) / 1024 / 1024, 2) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{name}'");
@@ -1607,7 +1500,7 @@ internal static class DatabaseEndpoints
             if (mysql?.Executable is null)
                 return Results.BadRequest(new { error = "MySQL not installed" });
             var mysqlCli = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysql.exe" : "mysql");
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             args.Add(name);
             args.Add("-e");
             args.Add(sql);
@@ -1655,7 +1548,7 @@ internal static class DatabaseEndpoints
             var mysqldump = Path.Combine(Path.GetDirectoryName(mysql.Executable)!, OperatingSystem.IsWindows() ? "mysqldump.exe" : "mysqldump");
             if (!File.Exists(mysqldump))
                 return Results.BadRequest(new { error = "mysqldump.exe not found" });
-            var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+            var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
             // Without --set-gtid-purged=OFF the export fails to import on this
             // same server (ERROR 3546, GTID set overlap).
             args.AddRange(MysqlDumpCompat.DumpOptions(mysqldump));
@@ -1759,7 +1652,7 @@ internal static class DatabaseEndpoints
                     return ImportTooLarge();
                 }
 
-                var args = MysqlBaseArgs(ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+                var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
                 args.AddRange(await MysqlClientHardening.ResolveAsync(mysqlCli, ct));
                 args.Add(name);
                 try
@@ -1804,7 +1697,7 @@ internal static class DatabaseEndpoints
         NKS.WebDevConsole.Daemon.Data.MySqlDriver MakeMySqlDriverV2(
             SettingsStore settings, IServiceProvider sp, BinaryManager bm) =>
                 NKS.WebDevConsole.Daemon.Data.DbDriverFactory.CreateMySql(
-                    ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm));
+                    sp.GetRequiredService<MysqlPortResolver>().Resolve());
 
         app.MapGet("/api/databases/v2", async (
             BinaryManager bm, SettingsStore settings, IServiceProvider sp, CancellationToken ct) =>
@@ -1822,7 +1715,7 @@ internal static class DatabaseEndpoints
             }
             catch (MySqlConnector.MySqlException mex)
             {
-                var port = ResolveMysqlPortWithFallback(settings, sp, pluginLoader, bm);
+                var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
                 var hint = mex.Number == 1045
                     ? $"Port {port} accepted the connection but rejected the WDC root password. Likely an external mysqld (MAMP/XAMPP/system service) on this port."
                     : null;

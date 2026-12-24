@@ -5,7 +5,6 @@ using CliWrap;
 using NKS.WebDevConsole.Core.Services;
 using NKS.WebDevConsole.Daemon.Binaries;
 using NKS.WebDevConsole.Daemon.Data;
-using NKS.WebDevConsole.Daemon.Services;
 
 namespace NKS.WebDevConsole.Daemon.Backup;
 
@@ -29,7 +28,7 @@ public interface IMysqlBackupClient
 }
 
 /// <summary>Runs the mysql and mysqldump clients of the installed WDC MySQL as root.</summary>
-public sealed class MysqlBackupClient(BinaryManager binaries, SettingsStore settings) : IMysqlBackupClient
+public sealed class MysqlBackupClient(BinaryManager binaries, MysqlPortResolver port) : IMysqlBackupClient
 {
     private static readonly HashSet<string> SystemSchemas = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -114,7 +113,7 @@ public sealed class MysqlBackupClient(BinaryManager binaries, SettingsStore sett
         var exe = ToolPath(mysql.Executable!, tool);
         if (!File.Exists(exe))
             throw new InvalidOperationException($"{Path.GetFileName(exe)} not found in {Path.GetDirectoryName(exe)}");
-        var (_, args, env) = Command(mysql.Executable!, tool, settings.MysqlPort, MySqlRootPassword.TryRead(),
+        var (_, args, env) = Command(mysql.Executable!, tool, port.Resolve(), MySqlRootPassword.TryRead(),
             toolArgs, options?.Invoke(exe));
 
         var stderr = new StringBuilder();
