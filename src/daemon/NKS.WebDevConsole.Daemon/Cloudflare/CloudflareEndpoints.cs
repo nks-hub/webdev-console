@@ -372,6 +372,8 @@ internal static class CloudflareEndpoints
                 var dnsAllowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, dnsIntentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.DnsRecord(recordId)) is { } otherRecord) return otherRecord;
                 var dnsVerdict = await intentValidator.ValidateAndConsumeAsync(
                     dnsIntentToken ?? "", "dns_record_delete", domain: zoneId, host: "*dns*", dnsAllowUnconfirmed, ct);
                 if (!dnsVerdict.Ok)

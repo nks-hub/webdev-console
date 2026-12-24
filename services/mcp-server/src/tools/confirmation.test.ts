@@ -4,6 +4,8 @@
  * approved intent is rejected with kind/domain/host_mismatch.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 
 vi.mock('../daemonClient.js', async (importOriginal) => ({
@@ -14,13 +16,17 @@ vi.mock('../daemonClient.js', async (importOriginal) => ({
 import { DaemonRequestError } from '../daemonClient.js'
 import { recorder, type RecordedCall } from '../testing/recorder.js'
 import { fakeServer, resultBody } from '../testing/fakeServer.js'
+import { DAEMON_SRC } from '../testing/daemonRoutes.js'
 import {
+  CONFIRMABLE_OPERATIONS,
+  type ConfirmableOperation,
   fetchIntentState,
   intentFor,
   intentHeaders,
   normaliseState,
   registerConfirmationTools,
   requestConfirmation,
+  subjectFor,
   nextFor,
   waitForIntent,
 } from './confirmation.js'
@@ -48,6 +54,34 @@ describe('intentFor', () => {
     ['daemon_admin', 'restart', { kind: 'daemon_admin', domain: 'restart', host: '*mcp*' }],
   ] as const)('%s on %s', (operation, target, expected) => {
     expect(intentFor(operation, target)).toEqual(expected)
+  })
+})
+
+describe('subjectFor', () => {
+  it.each([
+    ['database_execute', 'DELETE FROM t ', 'DELETE FROM t'],
+    ['dns_record_delete', 'rec1', 'record:rec1'],
+    ['deploy_rollback', 'd1', 'deploy:d1'],
+    ['deploy_rollback', 'group:g1', 'group:g1'],
+    ['deploy_cancel', 'd1', 'deploy:d1'],
+    ['deploy_restore', 'd1', 'snapshot:d1'],
+    ['site_delete', 'ignored', undefined],
+  ] as const)('%s %s', (operation, subject, expected) => {
+    expect(subjectFor(operation, subject)).toBe(expected)
+  })
+
+  it('refuses to ask for an approval that names nothing', () => {
+    expect(() => subjectFor('database_execute', undefined)).toThrow(/exact SQL/)
+  })
+
+  it('names the kinds and forms the daemon binds', () => {
+    const src = readFileSync(join(DAEMON_SRC, 'NKS.WebDevConsole.Daemon', 'Mcp', 'IntentSubject.cs'), 'utf8')
+    const bound = [...src.match(/BoundKinds =\s*new\(\[([^\]]*)\]/)![1]!.matchAll(/"(\w+)"/g)].map(m => m[1]).sort()
+    const asked = Object.keys(CONFIRMABLE_OPERATIONS)
+      .filter(op => { try { return subjectFor(op as ConfirmableOperation, undefined) !== undefined } catch { return true } })
+      .map(op => CONFIRMABLE_OPERATIONS[op as ConfirmableOperation].kind).sort()
+    expect(asked).toEqual(bound)
+    for (const form of ['deploy', 'group', 'snapshot', 'record']) expect(src).toContain(`=> $"${form}:{`)
   })
 })
 

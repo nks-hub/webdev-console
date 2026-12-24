@@ -100,6 +100,18 @@ export function deployIntentFor(
   return { kind: op.kind, host }
 }
 
+/** The deploy, group or snapshot an approval is bound to; none for a new deploy, which names its host. */
+export function deploySubjectFor(
+  operation: DeployIntentOperation,
+  deployId: string | undefined,
+  groupId: string | undefined,
+): string | undefined {
+  if (operation === 'deploy' || operation === 'group') return undefined
+  if (operation === 'rollback' && groupId) return `group:${groupId}`
+  if (!deployId) throw new Error(`deployId${operation === 'rollback' ? ' or groupId' : ''} is required to mint a ${operation} intent.`)
+  return operation === 'restore' ? `snapshot:${deployId}` : `deploy:${deployId}`
+}
+
 const ANNOTATIONS_READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const
 
 interface DeploySettingsHost {
@@ -337,13 +349,15 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'Mint an intent for a deploy operation and ask the user to approve it in the WDC app. Once ' +
           'approved, pass the returned intentToken to the deploy tool. A token works once, for that operation ' +
-          'on that site (and host, for deploys), and expires after ttlSeconds. It never skips the approval.\n\n' +
+          'on that site (and host, deploy, group or snapshot), and expires after ttlSeconds. It never skips the approval.\n\n' +
           'Args:\n' +
           '  domain: Site domain.\n' +
           '  operation: deploy (wdc_deploy_site, wdc_deploy_preflight), group (wdc_deploy_group_start), rollback (wdc_deploy_rollback, wdc_deploy_group_rollback), cancel ' +
           '(wdc_deploy_cancel), restore (wdc_deploy_restore_snapshot). Default deploy.\n' +
           '  host: Target host; required for operation=deploy, ignored otherwise.\n' +
           '  hosts: Every host of the group; required for operation=group, ignored otherwise.\n' +
+          '  deployId: The deploy to roll back or cancel, or the snapshot id to restore; required for those operations.\n' +
+          '  groupId: The deploy group to roll back, instead of deployId.\n' +
           '  ttlSeconds: TTL (60-3600, default 900).\n\n' +
           'Returns: { intentId, intentToken, expiresAt, kind, host, next } and a warning if the approval ' +
           'banner could not be shown. status ready with autoApproved: true means a trust grant the user created ' +
@@ -353,19 +367,22 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           operation: z.enum(operations).default('deploy'),
           host: HostSchema.optional(),
           hosts: GroupHostsSchema.optional(),
+          deployId: DeployIdSchema.optional(),
+          groupId: GroupIdSchema.optional(),
           ttlSeconds: z.number().int().min(60).max(3600).default(900),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
-      async ({ domain, operation, host, hosts, ttlSeconds }) =>
+      async ({ domain, operation, host, hosts, deployId, groupId, ttlSeconds }) =>
         // Intents live on the daemon (cross-plugin), not under the deploy
         // prefix. After creation a confirm-request makes the WDC app show
         // the Approve banner.
         safe(async () => {
           const intent = deployIntentFor(operation, host, hosts)
+          const subject = deploySubjectFor(operation, deployId, groupId)
           const created = await daemonClient.post<{ intentId: string; intentToken: string; expiresAt: string }>(
             '/api/mcp/intents',
-            { domain, host: intent.host, kind: intent.kind, expiresIn: ttlSeconds },
+            { domain, host: intent.host, kind: intent.kind, expiresIn: ttlSeconds, ...(subject ? { subject } : {}) },
           )
           const what = operation === 'deploy' || operation === 'group'
             ? `deploy ${domain} → ${intent.host}`
@@ -489,14 +506,14 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'Roll the live release back to the release before the given deploy. Fails without changing ' +
           'anything when that deploy is not the live one or there is no earlier release.\n\n' +
-          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback") or ' +
-          'wdc_request_confirmation(operation: "deploy_rollback", target: domain).\n\n' +
+          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback", deployId) or ' +
+          'wdc_request_confirmation(operation: "deploy_rollback", target: domain, subject: deployId).\n\n' +
           'Args:\n  domain: Site domain.\n  deployId: UUID of the deploy run to rewind FROM.\n' +
           '  intentToken: Approved rollback intent.',
         inputSchema: {
           domain: DomainSchema,
           deployId: DeployIdSchema,
-          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "rollback").'),
+          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "rollback", deployId).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },
@@ -517,13 +534,13 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'Cancel a deploy that has not yet crossed its point of no return. The daemon answers 409 ' +
           'past_point_of_no_return once the release was switched — use wdc_deploy_rollback then.\n\n' +
-          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "cancel") or ' +
-          'wdc_request_confirmation(operation: "deploy_cancel", target: domain).\n\n' +
+          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "cancel", deployId) or ' +
+          'wdc_request_confirmation(operation: "deploy_cancel", target: domain, subject: deployId).\n\n' +
           'Args:\n  domain: Site domain.\n  deployId: UUID.\n  intentToken: Approved cancel intent.',
         inputSchema: {
           domain: DomainSchema,
           deployId: DeployIdSchema,
-          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "cancel").'),
+          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "cancel", deployId).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       },
@@ -575,13 +592,13 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'Roll back all hosts of a finished deploy group. Hosts that never switched release are listed in ' +
           'skippedHosts; status partially_rolled_back means some hosts kept the new release (see hosts[].error).\n\n' +
-          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback") or ' +
-          'wdc_request_confirmation(operation: "deploy_rollback", target: domain).\n\n' +
+          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "rollback", groupId) or ' +
+          'wdc_request_confirmation(operation: "deploy_rollback", target: domain, subject: "group:<groupId>").\n\n' +
           'Args:\n  domain: Site domain.\n  groupId: UUID of the group.\n  intentToken: Approved rollback intent.',
         inputSchema: {
           domain: DomainSchema,
           groupId: GroupIdSchema,
-          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "rollback").'),
+          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "rollback", groupId).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },
@@ -602,14 +619,14 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'Restore a database snapshot of the site over its live database. Restore is never ' +
           'triggered by a rollback (rollback rewinds code, restore overwrites data).\n\n' +
-          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "restore") or ' +
-          'wdc_request_confirmation(operation: "deploy_restore", target: domain).\n\n' +
+          'Needs the user\'s approval: wdc_deploy_create_intent(operation: "restore", deployId) or ' +
+          'wdc_request_confirmation(operation: "deploy_restore", target: domain, subject: deployId).\n\n' +
           'Args:\n  domain: Site domain.\n  deployId: Snapshot id (the deployId of the run that took it, ' +
           'see wdc_deploy_list_snapshots).\n  intentToken: Approved restore intent.',
         inputSchema: {
           domain: DomainSchema,
           deployId: DeployIdSchema,
-          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "restore").'),
+          intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "restore", deployId).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },

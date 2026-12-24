@@ -16,7 +16,7 @@ public static class DbDriverFactory
     /// 0600 plaintext on Unix). Caller is responsible for resolving the
     /// port via <c>ResolveMysqlPortWithFallback</c>.
     /// </summary>
-    public static MySqlDriver CreateMySql(int port, string? password = null)
+    public static MySqlDriver CreateMySql(int port, string? password = null, string user = "root")
     {
         if (password is null)
         {
@@ -29,6 +29,6 @@ public static class DbDriverFactory
                 password = null;
             }
         }
-        return new MySqlDriver(host: "127.0.0.1", port: port, user: "root", password: password);
+        return new MySqlDriver(host: "127.0.0.1", port: port, user: user, password: password);
     }
 }

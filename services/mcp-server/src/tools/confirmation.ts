@@ -66,6 +66,26 @@ export function intentFor(operation: ConfirmableOperation, target: string): { ki
   return { kind: op.kind, domain, host: op.host }
 }
 
+/** What `subject` of an operation names, and the form the daemon compares with the call. */
+const SUBJECTS: Partial<Record<ConfirmableOperation, { names: string; format: (value: string) => string }>> = {
+  database_execute: { names: 'the exact SQL that will be passed to wdc_execute', format: sql => sql },
+  dns_record_delete: { names: 'the record id', format: id => `record:${id}` },
+  deploy_rollback: {
+    names: 'the deployId, or group:<groupId> for a deploy group',
+    format: id => (id.startsWith('group:') ? id : `deploy:${id}`),
+  },
+  deploy_cancel: { names: 'the deployId', format: id => `deploy:${id}` },
+  deploy_restore: { names: 'the snapshot id (deployId of the run that took it)', format: id => `snapshot:${id}` },
+}
+
+/** The daemon's subject for an operation; undefined where target alone says what it acts on. */
+export function subjectFor(operation: ConfirmableOperation, subject: string | undefined): string | undefined {
+  const rule = SUBJECTS[operation]
+  if (!rule) return undefined
+  if (!subject?.trim()) throw new Error(`subject is required for ${operation}: ${rule.names}. The user sees it and approves only that.`)
+  return rule.format(subject.trim())
+}
+
 /** X-Intent-Token header for a destructive daemon call, when the agent has one. */
 export function intentHeaders(intentToken: string | undefined): Record<string, string> | undefined {
   return intentToken ? { 'X-Intent-Token': intentToken } : undefined
@@ -238,6 +258,7 @@ export interface ConfirmationRequest {
   prompt: string
   waitSeconds?: number
   releaseId?: string
+  subject?: string
 }
 
 /**
@@ -255,6 +276,7 @@ export async function requestConfirmation(req: ConfirmationRequest, wait?: WaitO
       kind: req.kind,
       expiresIn: req.ttlSeconds,
       ...(req.releaseId ? { releaseId: req.releaseId } : {}),
+      ...(req.subject ? { subject: req.subject } : {}),
     },
   )
   const base = { ...created, kind: req.kind, domain: req.domain, host: req.host }
@@ -363,7 +385,7 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
         'need the user\'s approval in the WDC app. Call this first, tell the user what you want to do and ' +
         'why, wait for them to approve the banner in WDC, then call the operation\'s tool with the ' +
         'returned intentToken. Until it is approved the daemon answers 425 pending_confirmation. ' +
-        'An intentToken works once, for exactly this operation and target.\n\n' +
+        'An intentToken works once, for exactly this operation, target and subject.\n\n' +
         'Args:\n  operation: One of ' + operations.join(', ') + '.\n' +
         '  target: What the operation acts on (database name, site domain, service id, zone id, ' +
         'binary app, "app version" for binary_uninstall, full folder path for site_root, plugin id, MySQL account as userName@host for mysql_user_drop, mysql_user_password and ' +
@@ -373,6 +395,9 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
         'daemon_admin). ' +
         'Ignored for mysql_root_reset and hosts_write. When the daemon refuses a call ' +
         'with intent_rejected, its intentKind and intentDomain say what to request.\n' +
+        '  subject: Exactly what is approved, where target does not say it. Required for ' +
+        Object.entries(SUBJECTS).map(([op, rule]) => `${op} (${rule.names})`).join(', ') +
+        '. The user sees it, and the token is refused for anything else.\n' +
         '  reason: One sentence shown to the user.\n' +
         `  waitSeconds: Optionally wait up to ${MAX_WAIT_SECONDS}s for the user to decide before returning.\n\n` +
         'Returns: { intentId, intentToken, expiresAt, status, next } (status pending/ready/expired/revoked). ' +
@@ -382,19 +407,21 @@ export function registerConfirmationTools(server: McpServer, opts: RegisterOptio
       inputSchema: {
         operation: z.enum(operations),
         target: z.string().min(1).max(1024),
+        subject: z.string().min(1).max(20_000).optional(),
         reason: z.string().min(1).max(500),
         ttlSeconds: z.number().int().min(60).max(3600).default(600),
         waitSeconds: WaitSecondsSchema,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ operation, target, reason, ttlSeconds, waitSeconds }) =>
+    async ({ operation, target, subject, reason, ttlSeconds, waitSeconds }) =>
       safe(() => {
         const { kind, domain, host } = intentFor(operation, target)
         return requestConfirmation({
           kind,
           domain,
           host,
+          subject: subjectFor(operation, subject),
           ttlSeconds,
           waitSeconds,
           prompt: `AI wants to ${CONFIRMABLE_OPERATIONS[operation].describe}${'fixedDomain' in CONFIRMABLE_OPERATIONS[operation] ? '' : ` ${target}`}: ${reason}`,

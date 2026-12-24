@@ -374,15 +374,16 @@ export function registerDatabasesTools(server: McpServer, opts: RegisterOptions)
         'Execute a mutating SQL statement (INSERT/UPDATE/DELETE/DDL) against a local ' +
         'MySQL database. Requires confirm: "YES" because statements can destroy data ' +
         'irreversibly.\n\n' +
-        'Needs the user\'s approval: wdc_request_confirmation(operation: "database_execute", target: database), ' +
-        'then pass the approved intentToken.\n\n' +
+        'Needs the user\'s approval: wdc_request_confirmation(operation: "database_execute", target: database, ' +
+        'subject: the same sql), then pass the approved intentToken.\n\n' +
         'Args:\n' +
         '  database: MySQL database name.\n' +
         '  sql: SQL statement.\n' +
         '  confirm: Must be "YES".\n' +
         '  intentToken: Approved intent.\n\n' +
         'Returns: { rows: [], message } with the daemon result.\n\n' +
-        'You MUST show the user the exact SQL and the target database before passing confirm="YES".',
+        'The token is refused for any other SQL. When a trust rule approved it instead of the user, the SQL ' +
+        'can only touch this one database. You MUST show the user the exact SQL and the target database before passing confirm="YES".',
       inputSchema: {
         database: DatabaseNameSchema,
         sql: z.string().min(1).max(65535).describe('SQL statement to execute (max 64KB)'),

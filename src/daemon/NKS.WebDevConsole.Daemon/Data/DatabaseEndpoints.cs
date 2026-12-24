@@ -345,13 +345,16 @@ internal static class DatabaseEndpoints
         // .EnsureExists() during initial mysqld --initialize-insecure flow. After
         // that point all GUI database operations would fail with "access denied
         // for user root@localhost" and the user had no way to recover via UI.
-        static List<string> MysqlBaseArgs(int port = 3306)
+        static List<string> MysqlBaseArgs(int port = 3306, string user = "root")
         {
             return new List<string>
             {
                 "-h", "127.0.0.1",
                 "-P", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "-u", "root",
+                "-u", user,
+                // On Windows the client would otherwise take the console code page
+                // and store the UTF-8 text of a dump or query garbled.
+                "--default-character-set=utf8mb4",
             };
         }
 
@@ -1438,6 +1441,7 @@ internal static class DatabaseEndpoints
                 var dbqAllowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, dbqIntentToken, sql) is { } otherSql) return otherSql;
                 var dbqVerdict = await intentValidator.ValidateAndConsumeAsync(
                     dbqIntentToken ?? "", "database_query", domain: name, host: "*db*", dbqAllowUnconfirmed, ct);
                 if (!dbqVerdict.Ok)
@@ -1476,7 +1480,7 @@ internal static class DatabaseEndpoints
                         return Results.Ok(Shape(ro.Set, ro.Truncated));
                     }
 
-                    var full = await MakeMySqlDriverV2(settings, sp, bm).ExecuteQueryAsync(name, sql, ct);
+                    var full = await ExecuteApprovedAsync(ctx, dbqIntentToken, name, sql, ct);
                     var withRows = full.Results.FirstOrDefault(r => r.Columns.Count > 0);
                     return withRows is not null
                         ? Results.Ok(Shape(withRows, truncated: false))
@@ -1652,16 +1656,16 @@ internal static class DatabaseEndpoints
                     return ImportTooLarge();
                 }
 
-                var args = MysqlBaseArgs(sp.GetRequiredService<MysqlPortResolver>().Resolve());
-                args.AddRange(await MysqlClientHardening.ResolveAsync(mysqlCli, ct));
-                args.Add(name);
-                try
+                var port = sp.GetRequiredService<MysqlPortResolver>().Resolve();
+                var hardening = await MysqlClientHardening.ResolveAsync(mysqlCli, ct);
+                async Task<CliWrap.Buffered.BufferedCommandResult> RunImportAsync(string user, IReadOnlyDictionary<string, string?> env)
                 {
+                    List<string> args = [.. MysqlBaseArgs(port, user), .. hardening, name];
                     // Dumps from older exports or other servers may carry the
                     // GTID_PURGED / SQL_LOG_BIN statements that fail here.
-                    var result = await CliWrap.Cli.Wrap(mysqlCli)
+                    return await CliWrap.Cli.Wrap(mysqlCli)
                         .WithArguments(args)
-                        .WithEnvironmentVariables(MysqlEnvVars())
+                        .WithEnvironmentVariables(env)
                         .WithStandardInputPipe(CliWrap.PipeSource.Create(async (destination, pipeCt) =>
                         {
                             await using var dump = File.OpenRead(tmpFile);
@@ -1669,9 +1673,25 @@ internal static class DatabaseEndpoints
                         }))
                         .WithValidation(CliWrap.CommandResultValidation.None)
                         .ExecuteBufferedAsync();
+                }
+                try
+                {
+                    // Nobody reads the dump of an AI client before it runs, so it
+                    // gets no further than the database it was approved for.
+                    var fromAgent = NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken;
+                    var result = fromAgent
+                        ? await ScopedMySqlAccount.RunAsync(DbDriverFactory.CreateMySql(port), name,
+                            (user, password) => RunImportAsync(user, new Dictionary<string, string?> { ["MYSQL_PWD"] = password }), ct)
+                        : await RunImportAsync("root", MysqlEnvVars());
                     return result.ExitCode == 0
                         ? Results.Ok(new { ok = true, message = "Import completed" })
-                        : Results.BadRequest(new { error = result.StandardError.Trim() });
+                        : Results.BadRequest(new
+                        {
+                            error = result.StandardError.Trim(),
+                            hint = fromAgent
+                                ? "A dump sent by an AI client may only touch this one database. Ask the user to import a dump that needs more (another DEFINER, accounts, other databases) in WDC → Databases."
+                                : null,
+                        });
                 }
                 catch (Exception ex)
                 {
@@ -1698,6 +1718,20 @@ internal static class DatabaseEndpoints
             SettingsStore settings, IServiceProvider sp, BinaryManager bm) =>
                 NKS.WebDevConsole.Daemon.Data.DbDriverFactory.CreateMySql(
                     sp.GetRequiredService<MysqlPortResolver>().Resolve());
+
+        // SQL from an AI client that the user has read and approved runs as it is.
+        // A rule names a database, not a statement, so what it lets through is
+        // confined to that database.
+        static async Task<QueryExecutionResult> ExecuteApprovedAsync(
+            HttpContext ctx, string intentToken, string name, string sql, CancellationToken ct)
+        {
+            var port = ctx.RequestServices.GetRequiredService<MysqlPortResolver>().Resolve();
+            var root = DbDriverFactory.CreateMySql(port);
+            return await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.ApprovedByRuleAsync(ctx, intentToken)
+                ? await ScopedMySqlAccount.RunAsync(root, name,
+                    (user, password) => DbDriverFactory.CreateMySql(port, password, user).ExecuteQueryAsync(name, sql, ct), ct)
+                : await root.ExecuteQueryAsync(name, sql, ct);
+        }
 
         app.MapGet("/api/databases/v2", async (
             BinaryManager bm, SettingsStore settings, IServiceProvider sp, CancellationToken ct) =>
@@ -1821,6 +1855,7 @@ internal static class DatabaseEndpoints
                 var dbqAllowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, dbqIntentToken, sql) is { } otherSql) return otherSql;
                 var dbqVerdict = await intentValidator.ValidateAndConsumeAsync(
                     dbqIntentToken ?? "", "database_query", domain: db, host: "*db*", dbqAllowUnconfirmed, ct);
                 if (!dbqVerdict.Ok)
@@ -1856,7 +1891,9 @@ internal static class DatabaseEndpoints
 
             try
             {
-                var result = await MakeMySqlDriverV2(settings, sp, bm).ExecuteQueryAsync(db, sql, ct);
+                var result = NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken
+                    ? await ExecuteApprovedAsync(ctx, dbqIntentToken!, db, sql, ct)
+                    : await MakeMySqlDriverV2(settings, sp, bm).ExecuteQueryAsync(db, sql, ct);
                 return Results.Ok(result);
             }
             catch (MySqlConnector.MySqlException mex)

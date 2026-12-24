@@ -78,16 +78,11 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         }
 
         var database = new Database(Path.Combine(_temp, "state.db"));
-        using (var conn = database.CreateConnection())
-            conn.Execute("""
-                CREATE TABLE settings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
-                    value_type TEXT NOT NULL DEFAULT 'string', description TEXT, is_readonly INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT, updated_at TEXT, UNIQUE(category, key));
-                """);
+        Assert.True(new MigrationRunner(NullLogger<MigrationRunner>.Instance).Run(database.ConnectionString));
         var settings = new SettingsStore(database);
         settings.Set("ports", "mysql", _port.ToString());
         settings.Set("mcp", "enabled", "true");
+        settings.Set("mcp", "capabilities.database_admin", "true");
 
         var validator = new Mock<IDeployIntentValidator>();
         validator.Setup(x => x.ValidateAndConsumeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
@@ -97,6 +92,7 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(settings);
+        builder.Services.AddSingleton(database);
         builder.Services.AddSingleton(bm);
         builder.Services.AddSingleton(new PluginLoader(NullLogger<PluginLoader>.Instance));
         builder.Services.AddSingleton<MysqlPortResolver>();
@@ -139,10 +135,11 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         ? Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", "-N", "-B", "-r", "-e", sql)
         : Run(Path.Combine(_bin, "mysql"), "--no-defaults", "-h", "127.0.0.1", "-P", _port.ToString(), "-u", "root", $"-p{password}", "-N", "-B", "-r", "-e", sql);
 
-    private async Task<(HttpStatusCode Status, JsonElement Body)> Post(string path, object body, string token = GuiToken)
+    private async Task<(HttpStatusCode Status, JsonElement Body)> Post(string path, object body, string token = GuiToken, string? intent = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = body as HttpContent ?? JsonContent.Create(body) };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (intent is not null) req.Headers.Add("X-Intent-Token", intent);
         using var res = await _client.SendAsync(req);
         return (res.StatusCode, JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.Clone());
     }
@@ -232,6 +229,74 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
 
         (status, body) = await Post("/api/plugins/mysql/users/grants", Set("mysq_", "read"));
         Assert.Equal("", (await Sql("SELECT Db FROM mysql.db WHERE User='app' AND 'mysql' LIKE Db")).Trim());
+    }
+
+    /// <summary>Stores an approved intent and returns its token; a rule approved it when <paramref name="rule"/> is set.</summary>
+    private string Approve(string kind, string database, string? subject, string? rule)
+    {
+        var id = Guid.NewGuid().ToString();
+        using var conn = _app!.Services.GetRequiredService<Database>().CreateConnection();
+        conn.Execute("INSERT INTO deploy_intents (id, domain, host, kind, nonce, expires_at, hmac_signature, subject, matched_grant_id) " +
+                     "VALUES (@id, @database, '*db*', @kind, @id, '2030-01-01', 's', @subject, @rule)", new { id, database, kind, subject, rule });
+        return $"{id}.n.s";
+    }
+
+    [MySqlLiveFact]
+    public async Task Sql_nobody_read_stays_inside_its_database()
+    {
+        await Sql("CREATE DATABASE shop_dev; CREATE DATABASE shopxdev; CREATE DATABASE live; CREATE TABLE live.t (id INT)");
+        Task<(HttpStatusCode Status, JsonElement Body)> Run(string sql, string? rule) =>
+            Post("/api/databases/shop_dev/query", new { sql }, McpToken, Approve("database_query", "shop_dev", sql, rule));
+
+        var (status, body) = await Run("CREATE TABLE t (id INT, name VARCHAR(20)); INSERT INTO t VALUES (1, 'a'); CREATE VIEW v AS SELECT id FROM t", "rule");
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal("1", (await Sql("SELECT id FROM shop_dev.v")).Trim());
+
+        foreach (var sql in new[]
+                 {
+                     "DROP DATABASE live", "INSERT INTO live.t VALUES (1)", "CREATE TABLE shopxdev.t (id INT)",
+                     "CREATE USER 'x'@'localhost'", "SET GLOBAL max_connections = 5", "INSERT INTO t VALUES (1, LOAD_FILE('/etc/hosts')); DROP DATABASE live",
+                     "SELECT 1 INTO OUTFILE 'out.txt'",
+                 })
+        {
+            (status, body) = await Run(sql, "rule");
+            Assert.True(status == HttpStatusCode.BadRequest, $"{sql}: {body}");
+        }
+        Assert.Equal("0", (await Sql("SELECT COUNT(*) FROM live.t")).Trim());
+
+        // Between runs nobody can sign in with the account.
+        var locked = await Sql($"SELECT Host FROM mysql.db WHERE User = '{ScopedMySqlAccount.NameFor("shop_dev")}'");
+        Assert.Equal(2, locked.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        await Assert.ThrowsAsync<MySqlConnector.MySqlException>(() =>
+            DbDriverFactory.CreateMySql(_port, "", ScopedMySqlAccount.NameFor("shop_dev")).ExecuteQueryAsync("shop_dev", "SELECT 1", default));
+
+        // The user read this one.
+        (status, body) = await Run("INSERT INTO live.t VALUES (1)", rule: null);
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+
+        // Other SQL than the approved one.
+        (status, body) = await Post("/api/databases/shop_dev/query", new { sql = "DROP TABLE t" }, McpToken,
+            Approve("database_query", "shop_dev", "DELETE FROM t WHERE id = 5", rule: null));
+        Assert.Equal((HttpStatusCode.Forbidden, "subject_mismatch"), (status, body.GetProperty("reason").GetString()));
+    }
+
+    [MySqlLiveFact]
+    public async Task Import_keeps_accents_and_a_dump_from_an_agent_stays_inside_its_database()
+    {
+        await Sql("CREATE DATABASE shop_dev; CREATE DATABASE live");
+        HttpContent Dump(string sql) => new ByteArrayContent(Encoding.UTF8.GetBytes(sql));
+        const string table = "CREATE TABLE t (name VARCHAR(50)) CHARACTER SET utf8mb4; INSERT INTO t VALUES ('Žluťoučký 🐴');";
+
+        // No SET NAMES, as in a dump written by hand.
+        var (status, body) = await Post("/api/databases/live/import", Dump(table));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(Convert.ToHexString(Encoding.UTF8.GetBytes("Žluťoučký 🐴")), (await Sql("SELECT HEX(name) FROM live.t")).Trim());
+
+        (status, body) = await Post("/api/databases/shop_dev/import", Dump(table), McpToken, Approve("database_import", "shop_dev", null, "rule"));
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        (status, body) = await Post("/api/databases/shop_dev/import", Dump("USE live; DROP TABLE t;"), McpToken, Approve("database_import", "shop_dev", null, null));
+        Assert.True(status == HttpStatusCode.BadRequest, body.ToString());
+        Assert.Equal("1", (await Sql("SELECT COUNT(*) FROM live.t")).Trim());
     }
 
     [MySqlLiveFact]

@@ -212,14 +212,16 @@ describe('wdc_deploy_create_intent', () => {
   const created = { intentId: 'iid', intentToken: TOKEN, expiresAt: '2030-01-01T00:00:00Z' }
 
   it.each([
-    ['deploy', { host: 'production' }, { kind: 'deploy', host: 'production' }],
-    ['rollback', {}, { kind: 'rollback', host: '*' }],
-    ['cancel', { host: 'ignored' }, { kind: 'cancel', host: '*' }],
-    ['restore', {}, { kind: 'restore', host: '*restore*' }],
-  ] as const)('mints %s intents', async (operation, extra, intent) => {
+    ['deploy', { host: 'production' }, { kind: 'deploy', host: 'production' }, undefined],
+    ['rollback', { deployId: DEPLOY }, { kind: 'rollback', host: '*' }, `deploy:${DEPLOY}`],
+    ['rollback', { groupId: GROUP }, { kind: 'rollback', host: '*' }, `group:${GROUP}`],
+    ['cancel', { host: 'ignored', deployId: DEPLOY }, { kind: 'cancel', host: '*' }, `deploy:${DEPLOY}`],
+    ['restore', { deployId: DEPLOY }, { kind: 'restore', host: '*restore*' }, `snapshot:${DEPLOY}`],
+  ] as const)('mints %s intents for %o', async (operation, extra, intent, subject) => {
     recorder.reset(c => (c.path === '/api/mcp/intents' ? created : null))
     const body = resultBody(await tools().call('wdc_deploy_create_intent', { domain: 'shop.loc', operation, ...extra })) as Record<string, unknown>
     expect(recorder.calls[0]).toMatchObject({ method: 'POST', path: '/api/mcp/intents', body: { domain: 'shop.loc', ...intent, expiresIn: 900 } })
+    expect((recorder.calls[0]!.body as { subject?: string }).subject).toBe(subject)
     expect(recorder.calls[1]).toMatchObject({ method: 'POST', path: '/api/mcp/intents/confirm-request', body: { intentId: 'iid' } })
     expect(body).toMatchObject({ ...created, ...intent })
     for (const call of recorder.calls) expect(matchRoute(call.method, call.path)).toBeDefined()
@@ -241,12 +243,19 @@ describe('wdc_deploy_create_intent', () => {
     expect(recorder.calls).toHaveLength(0)
   })
 
+  it.each(['rollback', 'cancel', 'restore'])('requires the id of what to %s', async (operation) => {
+    const r = await tools().call('wdc_deploy_create_intent', { domain: 'shop.loc', operation })
+    expect(r.isError).toBe(true)
+    expect(r.content[0]!.text).toMatch(/deployId/)
+    expect(recorder.calls).toHaveLength(0)
+  })
+
   it('returns the intent with a warning when the banner cannot be raised', async () => {
     recorder.reset(c => {
       if (c.path === '/api/mcp/intents') return created
       throw new Error('Daemon request failed: 500 boom')
     })
-    const r = await tools().call('wdc_deploy_create_intent', { domain: 'shop.loc', operation: 'rollback' })
+    const r = await tools().call('wdc_deploy_create_intent', { domain: 'shop.loc', operation: 'rollback', deployId: DEPLOY })
     expect(r.isError).toBeUndefined()
     expect(resultBody(r)).toMatchObject({ intentToken: TOKEN, warning: expect.stringMatching(/WDC → MCP → Intents/) })
   })

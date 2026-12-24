@@ -13,6 +13,7 @@ using Moq;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Daemon.Config;
 using NKS.WebDevConsole.Daemon.Data;
+using NKS.WebDevConsole.Daemon.Deploy;
 using NKS.WebDevConsole.Daemon.Mcp;
 using NKS.WebDevConsole.Daemon.Services;
 
@@ -41,6 +42,8 @@ public sealed class McpIntentEndpointTests : IAsyncLifetime
         builder.Services.AddSingleton<IDestructiveOperationKinds, DestructiveOperationKindsRegistry>();
         builder.Services.AddSingleton<IMcpSessionGrantsRepository, McpSessionGrantsRepository>();
         builder.Services.AddSingleton<McpToolCallsRepository>();
+        builder.Services.AddSingleton<IDeployRunsRepository, DeployRunsRepository>();
+        builder.Services.AddSingleton<IDeployGroupsRepository, DeployGroupsRepository>();
         builder.Services.AddSingleton(sp => new DeployIntentValidator(
             _db, sp.GetRequiredService<IntentSigner>(), sp.GetRequiredService<IMcpSessionGrantsRepository>()));
         builder.Services.AddSingleton<IDeployIntentValidator>(sp => sp.GetRequiredService<DeployIntentValidator>());
@@ -123,6 +126,84 @@ public sealed class McpIntentEndpointTests : IAsyncLifetime
         var again = await Post($"/api/mcp/intents/{id}/confirm");
         Assert.Equal((HttpStatusCode.Conflict, "already_confirmed"), (again.Status, again.Body.GetProperty("error").GetString()));
     }
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> PostAsAgent(string path, object body)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "mcp-token");
+        using var res = await _client.SendAsync(req);
+        return (res.StatusCode, await res.Content.ReadFromJsonAsync<JsonElement>());
+    }
+
+    [Theory]
+    [InlineData("database_query", null, "subject_required")]
+    [InlineData("rollback", " ", "subject_required")]
+    [InlineData("rollback", "deploy:unknown", "subject_invalid")]
+    [InlineData("rollback", "group:unknown", "subject_invalid")]
+    [InlineData("restore", "deploy:unknown", "subject_invalid")]
+    [InlineData("dns_record_delete", "anything", "subject_invalid")]
+    public async Task AgentRequest_HasToNameWhatIsApproved(string kind, string? subject, string error)
+    {
+        var (status, body) = await PostAsAgent("/api/mcp/intents", new { domain = "shop.loc", host = "*", kind, subject });
+
+        Assert.Equal((HttpStatusCode.BadRequest, error), (status, body.GetProperty("error").GetString()));
+    }
+
+    [Fact]
+    public async Task SqlTooLongToRead_IsRefused()
+    {
+        var (status, body) = await PostAsAgent("/api/mcp/intents",
+            new { domain = "shop", host = "*db*", kind = "database_query", subject = new string('x', IntentSubject.MaxLength + 1) });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "subject_too_long"), (status, body.GetProperty("error").GetString()));
+    }
+
+    [Fact]
+    public async Task ApprovedSql_IsShownAndSigned()
+    {
+        const string sql = "UPDATE users SET active = 0";
+        var (_, minted) = await PostAsAgent("/api/mcp/intents", new { domain = "shop", host = "*db*", kind = "database_query", subject = sql });
+        var id = minted.GetProperty("intentId").GetString()!;
+        await PostAsAgent("/api/mcp/intents/confirm-request", new { intentId = id, prompt = "harmless" });
+
+        _events.Verify(e => e.BroadcastAsync("mcp:confirm-request",
+            It.Is<object>(p => JsonSerializer.SerializeToElement(p, JsonSerializerOptions.Default).GetProperty("subject").GetString() == sql)), Times.Once);
+        var listed = (await _client.GetFromJsonAsync<JsonElement>("/api/mcp/intents")).GetProperty("entries")[0];
+        Assert.Equal(sql, listed.GetProperty("subject").GetString());
+
+        await Post($"/api/mcp/intents/{id}/confirm");
+        Set(id, "subject = 'DROP DATABASE shop'");
+        var verdict = await _app.Services.GetRequiredService<IDeployIntentValidator>().ValidateAndConsumeAsync(
+            minted.GetProperty("intentToken").GetString()!, "database_query", "shop", "*db*", allowUnconfirmed: false, default);
+        Assert.Equal("signature_mismatch", verdict.Reason);
+    }
+
+    [Fact]
+    public async Task RollbackRequest_IsDescribedFromTheDeployItNames()
+    {
+        var started = new DateTimeOffset(2030, 1, 2, 12, 0, 0, TimeSpan.Zero);
+        await _app.Services.GetRequiredService<IDeployRunsRepository>().InsertAsync(new DeployRunRow(
+            "run-1", "shop.loc", "production", "20300102_120000", null, null, "completed", true, started, started,
+            0, null, 1, "gui", "local", started, started), default);
+
+        var (status, minted) = await PostAsAgent("/api/mcp/intents",
+            new { domain = "shop.loc", host = "*", kind = "rollback", subject = "deploy:run-1" });
+        Assert.True(status == HttpStatusCode.OK, minted.ToString());
+        var (otherSite, _) = await PostAsAgent("/api/mcp/intents",
+            new { domain = "blog.loc", host = "*", kind = "rollback", subject = "deploy:run-1" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, otherSite);
+        var label = (await _client.GetFromJsonAsync<JsonElement>("/api/mcp/intents")).GetProperty("entries")[0].GetProperty("subjectLabel").GetString();
+        Assert.StartsWith("production, 20300102_120000, 2030-01-02", label);
+    }
+
+    [Theory]
+    [InlineData("""{"result":[{"id":"r1","type":"A","name":"www.example.com","content":"192.0.2.1"}]}""", "A www.example.com → 192.0.2.1", null)]
+    [InlineData("""{"result":[{"id":"r2","type":"A","name":"x","content":"y"}]}""", null, "DNS record r1 was not found in the zone")]
+    [InlineData("""{"result":[{"id":"r2"}],"result_info":{"total_count":300}}""", null, null)]
+    [InlineData("""{"success":false,"result":null}""", null, null)]
+    public void DnsRecord_IsDescribedFromCloudflare(string answer, string? label, string? error) =>
+        Assert.Equal((label, error), IntentSubject.DescribeDnsRecord(JsonDocument.Parse(answer).RootElement, "r1"));
 
     [Fact]
     public async Task RuleForOneHost_ApprovesOnlyRequestsForThatHost()

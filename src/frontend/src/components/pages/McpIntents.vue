@@ -160,6 +160,7 @@
         <template #default="{ row }">
           <span v-if="mcpTargetLabel(row)">{{ mcpTargetLabel(row) }}</span>
           <span v-else class="muted">—</span>
+          <pre v-if="mcpSubjectText(row)" class="mcp-subject" tabindex="0">{{ mcpSubjectText(row) }}</pre>
         </template>
       </el-table-column>
       <el-table-column prop="kind" :label="t('mcpIntents.col.kind')" min-width="220">
@@ -315,7 +316,7 @@ import {
   type McpKindRow,
 } from '../../api/daemon'
 import { useMcpConfirmStore } from '../../stores/mcpConfirm'
-import { confirmMcpApproval, mcpTargetLabel } from '../../utils/mcpApproval'
+import { confirmMcpApproval, mcpSubjectText, mcpTargetLabel } from '../../utils/mcpApproval'
 import { mcpKindLabel } from '../../utils/mcpKindLabel'
 
 const entries = ref<IntentInventoryEntry[]>([])

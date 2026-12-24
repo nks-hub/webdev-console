@@ -31,6 +31,7 @@
         <div v-if="mcpTargetLabel(item)" class="mcp-confirm-target">
           {{ t('mcp.banner.target') }} <code class="mono">{{ mcpTargetLabel(item) }}</code>
         </div>
+        <pre v-if="mcpSubjectText(item)" class="mcp-subject" tabindex="0">{{ mcpSubjectText(item) }}</pre>
         <!-- The description comes from the AI and may not match the action. -->
         <div class="mcp-confirm-prompt">
           <span class="mcp-confirm-prompt-label">{{ t('mcp.banner.aiSays') }}</span>
@@ -131,7 +132,7 @@ import { Warning, Lock } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useMcpConfirmStore, type PendingConfirm } from '../../stores/mcpConfirm'
 import { createMcpGrant, revokeIntent, type McpGrantCreateBody } from '../../api/daemon'
-import { canBecomeRule, confirmMcpApproval, mcpTargetLabel, ruleHost } from '../../utils/mcpApproval'
+import { canBecomeRule, confirmMcpApproval, mcpSubjectText, mcpTargetLabel, ruleHost } from '../../utils/mcpApproval'
 import { mcpKindLabel } from '../../utils/mcpKindLabel'
 import { useUiModeStore } from '../../stores/uiMode'
 

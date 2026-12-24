@@ -1449,3 +1449,22 @@ html:not(.dark) ::-webkit-scrollbar-thumb:hover {
 .el-pagination .el-select__wrapper,
 .el-pagination .el-input__wrapper { min-height: 32px !important; }
 .el-pagination .el-input__inner { min-height: 30px; line-height: 30px; }
+
+/* What an AI request is approved for; also shown in message boxes and toasts outside the app root. */
+.mcp-subject {
+  margin: var(--wdc-space-1) 0;
+  padding: var(--wdc-space-2);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-primary);
+  background: var(--el-fill-color-light);
+  border-radius: var(--wdc-radius-sm);
+}
+
+/* The approval dialog opens from the request stack (z-index 3000), which must not cover it. */
+.mcp-approval-overlay { z-index: 3100 !important; }

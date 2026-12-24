@@ -97,6 +97,12 @@ Grant target patterns accept `*` as a wildcard (`*_dev`), matched
 case-insensitively. `hostPattern` limits a grant to one deploy host; `*` (the
 default) covers every host.
 
+A grant matches kind, target and host, not the subject of the request (the SQL
+text, or the id of the deploy, snapshot or DNS record, stored in
+`deploy_intents.subject` and covered by the signature). SQL that a grant let
+through runs under an account limited to that database
+(`Data/ScopedMySqlAccount.cs`), so a `*_dev` grant does not reach the others.
+
 ### Suggested grants
 Yellow banner. Polls `/api/mcp/grants/suggested` (last 7 d, ≥ 3 manual
 approvals on identical kind+domain+host, targets without a name left out).

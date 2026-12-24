@@ -3,7 +3,7 @@ import { ElNotification, ElButton, ElMessage } from 'element-plus'
 import { i18n } from '../i18n'
 import { useMcpConfirmStore } from '../stores/mcpConfirm'
 import { mcpKindLabel } from './mcpKindLabel'
-import { mcpTargetLabel } from './mcpApproval'
+import { mcpSubjectText, mcpTargetLabel } from './mcpApproval'
 
 /**
  * Phase 8 (3a) — corner toast for MCP confirm-requests.
@@ -21,6 +21,8 @@ interface ToastEvent {
   kindLabel?: string
   domain?: string
   host?: string
+  subject?: string | null
+  subjectLabel?: string | null
 }
 
 const activeToasts = new Map<string, () => void>()
@@ -77,6 +79,7 @@ export function showMcpConfirmToast(evt: ToastEvent): void {
     ? t('mcp.toast.kindRequest', { kind: kindText })
     : t('mcp.toast.genericRequest')
   const targetText = mcpTargetLabel(evt)
+  const subjectText = mcpSubjectText(evt)
 
   const message = (): VNode =>
     h('div', [
@@ -86,6 +89,7 @@ export function showMcpConfirmToast(evt: ToastEvent): void {
             h('code', { style: 'font-family:ui-monospace,Consolas,monospace' }, targetText),
           ])
         : null,
+      subjectText ? h('pre', { class: 'mcp-subject', tabindex: 0 }, subjectText) : null,
       evt.prompt
         ? h('div', { style: 'margin-top:4px;font-size:13px' }, [
             h('div', { style: 'font-size:11px;opacity:0.75' }, t('mcp.banner.aiSays')),

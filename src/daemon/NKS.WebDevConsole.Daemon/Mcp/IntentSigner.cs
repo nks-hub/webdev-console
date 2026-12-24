@@ -75,7 +75,8 @@ public sealed class IntentSigner
         string kind,
         string nonce,
         DateTimeOffset expiresAt,
-        string? releaseId)
+        string? releaseId,
+        string? subject = null)
     {
         // Strict ordering — do NOT reorder these lines. The MCP server
         // (or any future external signer) must build the same string in the
@@ -88,6 +89,8 @@ public sealed class IntentSigner
         sb.Append("kind="); sb.AppendLine(kind);
         sb.Append("nonce="); sb.AppendLine(nonce);
         sb.Append("release_id="); sb.Append(releaseId ?? "");
+        // Last, so that the free text cannot pose as another field.
+        if (subject is not null) sb.AppendLine().Append("subject=").Append(subject);
         return sb.ToString();
     }
 

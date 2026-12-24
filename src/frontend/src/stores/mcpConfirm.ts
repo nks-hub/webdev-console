@@ -59,6 +59,9 @@ export interface PendingConfirm {
   domain?: string
   /** Phase 6.14b — target host (or synthetic group/restore markers). */
   host?: string
+  /** What exactly is approved, and the daemon's description of it (see mcpSubjectText). */
+  subject?: string | null
+  subjectLabel?: string | null
   /**
    * Phase 7.5+++ — true when the operator has marked this kind in
    * mcp.always_confirm_kinds. Banner uses this to show distinct copy
@@ -97,6 +100,8 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
     kindPluginId?: string
     domain?: string
     host?: string
+    subject?: string | null
+    subjectLabel?: string | null
     alwaysConfirm?: boolean
     sessionId?: string | null
     clientId?: string | null
@@ -115,6 +120,8 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
       kindPluginId: payload.kindPluginId,
       domain: payload.domain,
       host: payload.host,
+      subject: payload.subject,
+      subjectLabel: payload.subjectLabel,
       alwaysConfirm: payload.alwaysConfirm === true,
       sessionId: payload.sessionId ?? undefined,
       clientId: payload.clientId ?? undefined,
@@ -153,6 +160,8 @@ export const useMcpConfirmStore = defineStore('mcpConfirm', () => {
         kindPluginId: e.kindPluginId ?? undefined,
         domain: e.domain,
         host: e.host,
+        subject: e.subject,
+        subjectLabel: e.subjectLabel,
         alwaysConfirm: e.alwaysConfirm === true,
         sessionId: e.sessionId ?? undefined,
         clientId: e.clientId ?? undefined,

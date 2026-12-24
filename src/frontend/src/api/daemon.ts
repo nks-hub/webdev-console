@@ -214,6 +214,9 @@ export interface IntentInventoryEntry {
   domain: string
   host: string
   releaseId: string | null
+  /** What exactly is approved (SQL text, deploy, snapshot, DNS record) and the daemon's description of it. */
+  subject?: string | null
+  subjectLabel?: string | null
   /**
    * Phase 7.4a — open kind namespace; can be any plugin-defined id like
    * "nksbackup:restore", not just the four legacy core kinds.

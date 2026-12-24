@@ -4213,7 +4213,15 @@
     "mismatch": "Type exactly {expected}.",
     "approve": "Approve",
     "ruleTitle": "Create a rule that approves without asking?",
-    "ruleCreate": "Create rule"
+    "ruleCreate": "Create rule",
+    "subject": "You are approving exactly this:",
+    "ruleCovers": {
+      "database_query": "The rule approves any SQL on this database, not just this one. It cannot reach other databases.",
+      "rollback": "The rule covers every rollback of this site, on all its deploy hosts.",
+      "cancel": "The rule covers every running deploy of this site, on all its deploy hosts.",
+      "restore": "The rule covers restoring any snapshot of this site's database.",
+      "dns_record_delete": "The rule covers every DNS record in this zone."
+    }
   },
   "sslSiteTab": {
     "hint": "Local certificates via mkcert",

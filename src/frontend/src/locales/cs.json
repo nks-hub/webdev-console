@@ -4213,7 +4213,15 @@
     "mismatch": "Napište přesně {expected}.",
     "approve": "Schválit",
     "ruleTitle": "Vytvořit pravidlo, které schvaluje bez ptaní?",
-    "ruleCreate": "Vytvořit pravidlo"
+    "ruleCreate": "Vytvořit pravidlo",
+    "subject": "Schvalujete přesně tohle:",
+    "ruleCovers": {
+      "database_query": "Pravidlo schválí jakékoli SQL nad touto databází, nejen tohle. K jiným databázím se nedostane.",
+      "rollback": "Pravidlo platí pro každý návrat k dřívější verzi tohoto webu, na všech serverech.",
+      "cancel": "Pravidlo platí pro každé běžící nasazení tohoto webu, na všech serverech.",
+      "restore": "Pravidlo platí pro obnovu jakékoli zálohy databáze tohoto webu.",
+      "dns_record_delete": "Pravidlo platí pro všechny DNS záznamy této zóny."
+    }
   },
   "sslSiteTab": {
     "hint": "Místní certifikáty přes mkcert",

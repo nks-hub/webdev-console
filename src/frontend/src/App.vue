@@ -219,7 +219,7 @@ function startDeploySse(): void {
     'mcp:confirm-request': (data) => {
       const evt = data as {
         intentId: string; prompt?: string; kind?: string; kindLabel?: string;
-        domain?: string; host?: string
+        domain?: string; host?: string; subject?: string | null; subjectLabel?: string | null
       }
       mcpConfirmStore.addPending(evt)
       // Phase 8 (3a) — inline approve toast in addition to the banner.

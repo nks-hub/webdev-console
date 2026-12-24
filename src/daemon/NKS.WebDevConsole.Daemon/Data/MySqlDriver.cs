@@ -24,8 +24,11 @@ public sealed class MySqlDriver : IDbDriver
 
     public string Engine => "mysql";
 
+    public string Address { get; }
+
     public MySqlDriver(string host, int port, string user, string? password)
     {
+        Address = $"{host}:{port}";
         var b = new MySqlConnectionStringBuilder
         {
             Server = host,

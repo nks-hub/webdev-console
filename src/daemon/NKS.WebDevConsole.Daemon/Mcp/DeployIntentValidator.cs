@@ -128,7 +128,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
             "SELECT id AS Id, domain AS Domain, host AS Host, release_id AS ReleaseId, " +
             "kind AS Kind, nonce AS Nonce, expires_at AS ExpiresAtRaw, " +
             "hmac_signature AS HmacSignature, used_at AS UsedAt, " +
-            "confirmed_at AS ConfirmedAt " +
+            "confirmed_at AS ConfirmedAt, subject AS Subject " +
             "FROM deploy_intents WHERE id = @Id",
             new { Id = intentId });
 
@@ -157,7 +157,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
         if (expiresAt < DateTimeOffset.UtcNow) return IntentValidationResult.Deny("expired");
 
         var canonical = IntentSigner.Canonicalize(
-            row.Id, row.Domain, row.Host, row.Kind, row.Nonce, expiresAt, row.ReleaseId);
+            row.Id, row.Domain, row.Host, row.Kind, row.Nonce, expiresAt, row.ReleaseId, row.Subject);
 
         // Compare against both the persisted signature (defence-in-depth)
         // and the freshly recomputed HMAC (catches a row that was tampered
@@ -346,6 +346,7 @@ public sealed class DeployIntentValidator : IDeployIntentValidator
         public string Domain { get; set; } = "";
         public string Host { get; set; } = "";
         public string? ReleaseId { get; set; }
+        public string? Subject { get; set; }
         public string Kind { get; set; } = "";
         public string Nonce { get; set; } = "";
         public string ExpiresAtRaw { get; set; } = "";

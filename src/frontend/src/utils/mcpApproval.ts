@@ -12,6 +12,19 @@ export interface McpApprovalItem {
   domain?: string | null
   host?: string | null
   prompt?: string | null
+  subject?: string | null
+  subjectLabel?: string | null
+}
+
+/** Exactly what the daemon will allow once approved: the SQL, or which deploy, snapshot or DNS record. */
+export function mcpSubjectText(item: McpApprovalItem): string {
+  return item.subjectLabel || item.subject || ''
+}
+
+// A rule matches the action, the target and the host, not the subject.
+function ruleCoverage(item: McpApprovalItem): string[] {
+  const key = `mcpApproval.ruleCovers.${item.kind}`
+  return item.kind && i18n.global.te(key) ? [i18n.global.t(key)] : []
 }
 
 // The MCP server fills domain/host with markers such as '*db*' or
@@ -52,9 +65,12 @@ export function closeMcpApproval(intentId: string): void {
 }
 
 /** Shows the dialog; anything not known to be reversible needs `expected` typed in. */
-async function ask(item: McpApprovalItem, lines: string[], titles: { plain: string; irreversible: string }, button: string): Promise<boolean> {
+async function ask(item: McpApprovalItem, lines: string[], subject: string, titles: { plain: string; irreversible: string }, button: string): Promise<boolean> {
   const t = i18n.global.t
-  const message = (rows: string[]) => h('div', { class: 'mcp-approval-message' }, rows.map((r) => h('p', r)))
+  const message = (rows: string[]) => h('div', { class: 'mcp-approval-message' }, [
+    ...(subject ? [h('p', t('mcpApproval.subject')), h('pre', { class: 'mcp-subject', tabindex: 0 }, subject)] : []),
+    ...rows.map((r) => h('p', r)),
+  ])
   const cancelButtonText = t('common.cancel')
   const cancelled = new Promise<never>((_, reject) => {
     openRequest = item.intentId ? { intentId: item.intentId, cancel: () => reject(new Error('settled')) } : null
@@ -64,12 +80,13 @@ async function ask(item: McpApprovalItem, lines: string[], titles: { plain: stri
       const expected = isMcpTargetMarker(item.domain) ? t('mcpApproval.word') : item.domain!
       await Promise.race([cancelled, ElMessageBox.prompt(message([...lines, t('mcpApproval.typeToConfirm', { expected })]), titles.irreversible, {
         type: 'warning',
+        modalClass: 'mcp-approval-overlay',
         confirmButtonText: button,
         cancelButtonText,
         inputValidator: (value: string) => value.trim() === expected || t('mcpApproval.mismatch', { expected }),
       })])
     } else {
-      await Promise.race([cancelled, ElMessageBox.confirm(message(lines), titles.plain, { type: 'info', confirmButtonText: button, cancelButtonText })])
+      await Promise.race([cancelled, ElMessageBox.confirm(message(lines), titles.plain, { type: 'info', modalClass: 'mcp-approval-overlay', confirmButtonText: button, cancelButtonText })])
     }
     return true
   } catch {
@@ -86,7 +103,7 @@ async function ask(item: McpApprovalItem, lines: string[], titles: { plain: stri
 export function confirmMcpRule(item: McpApprovalItem, rule: string): Promise<boolean> {
   const t = i18n.global.t
   const title = t('mcpApproval.ruleTitle')
-  return ask(item, [rule], { plain: title, irreversible: title }, t('mcpApproval.ruleCreate'))
+  return ask(item, [rule, ...ruleCoverage(item)], '', { plain: title, irreversible: title }, t('mcpApproval.ruleCreate'))
 }
 
 /**
@@ -106,6 +123,6 @@ export async function confirmMcpApproval(item: McpApprovalItem, extra = ''): Pro
     }),
     item.prompt ? t('mcpApproval.aiSays', { prompt: item.prompt }) : t('mcpApproval.aiSaysNothing'),
   ]
-  if (extra) lines.push(extra)
-  return ask(item, lines, { plain: t('mcpApproval.title'), irreversible: t('mcpApproval.titleIrreversible') }, t('mcpApproval.approve'))
+  if (extra) lines.push(extra, ...ruleCoverage(item))
+  return ask(item, lines, mcpSubjectText(item), { plain: t('mcpApproval.title'), irreversible: t('mcpApproval.titleIrreversible') }, t('mcpApproval.approve'))
 }

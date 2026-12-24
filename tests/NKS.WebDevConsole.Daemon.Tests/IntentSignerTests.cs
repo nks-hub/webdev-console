@@ -39,6 +39,16 @@ public sealed class IntentSignerTests
         Assert.True(signer.Verify(canonical, sig));
     }
 
+    [Fact]
+    public void Canonicalize_CoversTheSubject_AndIsUnchangedWithoutOne()
+    {
+        string With(string? subject) =>
+            IntentSigner.Canonicalize("id-1", "shop", "*db*", "database_query", "abc123", TestExpiry, null, subject);
+
+        Assert.Equal(IntentSigner.Canonicalize("id-1", "shop", "*db*", "database_query", "abc123", TestExpiry, null), With(null));
+        Assert.Equal(3, new[] { With(null), With("SELECT 1"), With("SELECT 2") }.Distinct().Count());
+    }
+
     // --- Tamper rejection ---
 
     [Fact]

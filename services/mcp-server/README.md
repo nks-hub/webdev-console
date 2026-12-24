@@ -281,7 +281,11 @@ The token rotates per daemon restart; the MCP server re-reads the port file auto
 
 1. Call `wdc_request_confirmation` with the operation, its target and a one-sentence reason. The WDC app shows an Approve banner. Pass `waitSeconds` (up to 120) to wait for the decision in the same call.
 2. `wdc_get_confirmation_status(intentId)` reports `pending`, `ready`, `consumed`, `expired` or `revoked`, plus `expiresAt`.
-3. Once it is `ready`, call the destructive tool with `intentToken`. Each token works once, for exactly that operation and target.
+3. Once it is `ready`, call the destructive tool with `intentToken`. Each token works once, for exactly that operation, target and subject.
+
+`subject` names what the target alone does not: the exact SQL for `database_execute` (up to 20 000 characters), the record id for `dns_record_delete`, the deploy, group or snapshot id for `deploy_rollback`, `deploy_cancel` and `deploy_restore`. The user sees it in the approval, and the daemon refuses the token for anything else (`subject_mismatch`). Without it the request is refused with `subject_required`.
+
+SQL approved by a trust grant, and every dump sent to `wdc_import_database`, runs under a MySQL account that has rights to the one database only.
 
 When a trust grant the user created in WDC covers the operation, the daemon approves the intent at once: `wdc_request_confirmation` returns `status: "ready"` with `autoApproved: true` (and `matchedGrantId`), and the tool can be retried right away.
 

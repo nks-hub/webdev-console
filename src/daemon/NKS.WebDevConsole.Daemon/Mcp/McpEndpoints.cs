@@ -137,6 +137,7 @@ public static class McpEndpoints
             string? host = root.TryGetProperty("host", out var hEl) ? hEl.GetString() : null;
             string? kind = root.TryGetProperty("kind", out var kEl) ? kEl.GetString() : null;
             string? releaseId = root.TryGetProperty("releaseId", out var rEl) ? rEl.GetString() : null;
+            string? subject = root.TryGetProperty("subject", out var sEl) ? sEl.GetString()?.Trim() : null;
             int expiresInSec = root.TryGetProperty("expiresIn", out var eEl) && eEl.TryGetInt32(out var ei) ? ei : 300;
 
             if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(host) ||
@@ -158,6 +159,31 @@ public static class McpEndpoints
                     detail = "kind must match ^[a-z][a-z0-9_:]{0,63}$ (lowercase letters/digits/_/:; max 64 chars)",
                 });
             }
+            string? subjectLabel = null;
+            if (string.IsNullOrEmpty(subject))
+            {
+                subject = null;
+                if (McpCallerContext.IsMcpToken && IntentSubject.IsRequired(kind!))
+                    return Results.BadRequest(new
+                    {
+                        error = "subject_required",
+                        detail = $"An approval of {kind} names exactly what it is for: the SQL text, or the id of the deploy, group, snapshot or DNS record.",
+                    });
+            }
+            else if (subject.Length > IntentSubject.MaxLength)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "subject_too_long",
+                    detail = $"The user has to read what they approve; keep it under {IntentSubject.MaxLength} characters, or split the work.",
+                });
+            }
+            else if (IntentSubject.IsRequired(kind!))
+            {
+                (subjectLabel, var problem) = await IntentSubject.DescribeAsync(ctx.RequestServices, kind!, domain!, subject, ctx.RequestAborted);
+                if (problem is not null) return Results.BadRequest(new { error = "subject_invalid", detail = problem });
+            }
+
             // Clamp the expiry window. Long-lived signed intents defeat the point
             // of single-use tokens — 1h ceiling matches the MCP server's CCR
             // session length so a single AI turn always has a fresh signature.
@@ -168,14 +194,14 @@ public static class McpEndpoints
                 .TrimEnd('=').Replace('+', '-').Replace('/', '_');
             var expiresAt = DateTimeOffset.UtcNow.AddSeconds(expiresInSec);
             var canonical = NKS.WebDevConsole.Daemon.Mcp.IntentSigner.Canonicalize(
-                intentId, domain!, host!, kind!, nonce, expiresAt, releaseId);
+                intentId, domain!, host!, kind!, nonce, expiresAt, releaseId, subject);
             var signature = signer.Sign(canonical);
 
             using var conn = db.CreateConnection();
             await conn.OpenAsync();
             await Dapper.SqlMapper.ExecuteAsync(conn,
-                "INSERT INTO deploy_intents (id, domain, host, release_id, kind, nonce, expires_at, hmac_signature) " +
-                "VALUES (@Id, @Domain, @Host, @ReleaseId, @Kind, @Nonce, @ExpiresAt, @Signature)",
+                "INSERT INTO deploy_intents (id, domain, host, release_id, kind, nonce, expires_at, hmac_signature, subject, subject_label) " +
+                "VALUES (@Id, @Domain, @Host, @ReleaseId, @Kind, @Nonce, @ExpiresAt, @Signature, @Subject, @SubjectLabel)",
                 new
                 {
                     Id = intentId,
@@ -186,6 +212,8 @@ public static class McpEndpoints
                     Nonce = nonce,
                     ExpiresAt = expiresAt.ToString("o"),
                     Signature = signature,
+                    Subject = subject,
+                    SubjectLabel = subjectLabel,
                 });
 
             // Phase 7.5+++ — broadcast intent lifecycle so the admin McpIntents
@@ -266,6 +294,8 @@ public static class McpEndpoints
             string? kind = null;
             string? domain = null;
             string? host = null;
+            string? subject = null;
+            string? subjectLabel = null;
             // Who is asking, as the MCP server identified itself (not
             // authentication, see McpCallerContext). Lets a trust grant from
             // the banner cover this run or this AI client instead of all.
@@ -276,7 +306,7 @@ public static class McpEndpoints
                 using var conn = db.CreateConnection();
                 await conn.OpenAsync();
                 var meta = await Dapper.SqlMapper.QuerySingleOrDefaultAsync<dynamic>(conn,
-                    "SELECT expires_at, kind, domain, host FROM deploy_intents WHERE id = @Id",
+                    "SELECT expires_at, kind, domain, host, subject, subject_label FROM deploy_intents WHERE id = @Id",
                     new { Id = intentId });
                 if (meta is not null)
                 {
@@ -284,6 +314,8 @@ public static class McpEndpoints
                     kind = (string?)meta.kind;
                     domain = (string?)meta.domain;
                     host = (string?)meta.host;
+                    subject = (string?)meta.subject;
+                    subjectLabel = (string?)meta.subject_label;
                     // Record that this intent is waiting for the operator, so a
                     // WDC window that missed the SSE event (closed, reloading)
                     // can still load the request on start / reconnect.
@@ -349,7 +381,7 @@ public static class McpEndpoints
             // to broadcast (no subscribers, etc.) is not fatal — the operator can
             // still approve the intent from the MCP Intents page.
             await broadcaster.BroadcastAsync("mcp:confirm-request",
-                new { intentId, prompt, expiresAt, kind, kindLabel, kindDanger, kindPluginId, domain, host, alwaysConfirm, sessionId, clientId });
+                new { intentId, prompt, expiresAt, kind, kindLabel, kindDanger, kindPluginId, domain, host, subject, subjectLabel, alwaysConfirm, sessionId, clientId });
             return Results.Accepted(value: new { intentId, confirmed = false, autoApproved = false, alwaysConfirm });
         });
 
@@ -462,7 +494,7 @@ public static class McpEndpoints
                 where.Add("confirm_requested_at IS NOT NULL AND confirmed_at IS NULL AND used_at IS NULL");
             var sql = "SELECT id, domain, host, release_id, kind, expires_at, used_at, revoked_at, " +
                       "confirmed_at, created_at, matched_grant_id, confirm_requested_at, prompt, " +
-                      "requested_by_session, requested_by_client " +
+                      "requested_by_session, requested_by_client, subject, subject_label " +
                       "FROM deploy_intents " +
                       (where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where) + " ") +
                       "ORDER BY created_at DESC LIMIT @Limit";
@@ -485,6 +517,8 @@ public static class McpEndpoints
                     intentId = (string)r.id,
                     domain = (string)r.domain,
                     host = (string)r.host,
+                    subject = (string?)r.subject,
+                    subjectLabel = (string?)r.subject_label,
                     releaseId = (string?)r.release_id,
                     kind = kindId,
                     kindLabel = registered?.Label,

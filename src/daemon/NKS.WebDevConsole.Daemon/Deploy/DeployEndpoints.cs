@@ -452,6 +452,8 @@ internal static class DeployEndpoints
                 var rbAllowUnconfirmed = string.Equals(
                     rbCtx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(rbCtx, rbIntentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Deploy(deployId)) is { } otherSubject) return otherSubject;
                 var verdict = await intentValidator.ValidateAndConsumeAsync(
                     rbIntentToken ?? "", "rollback", domain, "*", rbAllowUnconfirmed, ct);
                 if (!verdict.Ok)
@@ -541,6 +543,8 @@ internal static class DeployEndpoints
                 var rtAllowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, rtIntentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Release(host, releaseId)) is { } otherSubject) return otherSubject;
                 var verdict = await intentValidator.ValidateAndConsumeAsync(
                     rtIntentToken ?? "", "rollback", domain, host, rtAllowUnconfirmed, ct);
                 if (!verdict.Ok)
@@ -601,6 +605,8 @@ internal static class DeployEndpoints
                 var allowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, intentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Deploy(deployId)) is { } otherSubject) return otherSubject;
                 // Best-effort host resolution from the row (after we look it up
                 // below, but for the intent we accept "*" host since cancel can
                 // legitimately fire on any host the deploy was started against).
@@ -792,6 +798,8 @@ internal static class DeployEndpoints
                 var grbAllowUnconfirmed = string.Equals(
                     grbCtx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(grbCtx, grbIntentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Group(groupId)) is { } otherSubject) return otherSubject;
                 var verdict = await intentValidator.ValidateAndConsumeAsync(
                     grbIntentToken ?? "", "rollback", domain, "*", grbAllowUnconfirmed, ct);
                 if (!verdict.Ok)
@@ -990,6 +998,8 @@ internal static class DeployEndpoints
                 var allowUnconfirmed = string.Equals(
                     ctx.Request.Headers["X-Allow-Unconfirmed"].FirstOrDefault(), "true",
                     StringComparison.OrdinalIgnoreCase);
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, intentToken,
+                        NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Snapshot(snapshotId)) is { } otherSubject) return otherSubject;
                 var verdict = await intentValidator.ValidateAndConsumeAsync(
                     intentToken ?? "", "restore", domain, intentHost, allowUnconfirmed, ct);
                 if (!verdict.Ok)

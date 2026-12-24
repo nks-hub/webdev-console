@@ -26,6 +26,7 @@ public sealed class DeployIntentValidatorTests
             kind TEXT NOT NULL DEFAULT 'deploy',
             confirmed_at TEXT,
             matched_grant_id TEXT,
+            subject TEXT,
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         );
         """;

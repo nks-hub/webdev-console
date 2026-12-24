@@ -129,6 +129,8 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
             var run = await Run(id);
             if (run.Phase is "Done" or "Failed" or "Cancelled")
             {
+                // The daemon may have started it in a later second than NextReleaseId saw.
+                _lastDeploy = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (expectSuccess) Assert.True(run.Phase == "Done", run.Error);
                 return run;
             }
@@ -175,11 +177,11 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
     }
 
     /// <summary>Same as <see cref="Post"/>, as an AI client with an approved intent.</summary>
-    private protected async Task<(HttpStatusCode Status, JsonElement Body)> PostAsAgent(string path, object body)
+    private protected async Task<(HttpStatusCode Status, JsonElement Body)> PostAsAgent(string path, object body, string token = "intent.token.sig")
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "mcp-token");
-        req.Headers.Add("X-Intent-Token", "intent.token.sig");
+        req.Headers.Add("X-Intent-Token", token);
         using var resp = await _client.SendAsync(req);
         return (resp.StatusCode, await resp.Content.ReadFromJsonAsync<JsonElement>());
     }
@@ -465,6 +467,33 @@ public sealed class DeployRollbackEndpointTests : DeployEndpointTestBase
         Assert.Equal("rollback_failed", body.GetProperty("error").GetString());
         Assert.Equal("Done", (await Run(first.Id)).Phase);
         Assert.Equal("one", File.ReadAllText(Live("production", "version.txt")));
+    }
+
+    [Fact]
+    public async Task Rollback_ApprovedForOneDeploy_CannotBeSpentOnAnother()
+    {
+        SaveSettings([Host("staging"), Host("production")]);
+        foreach (var host in new[] { "staging", "production" }) await DeployVersion("one", host: host);
+        var staging = await DeployVersion("two", host: "staging");
+        var production = await DeployVersion("two", host: "production");
+        void Approve(string id, string? subject)
+        {
+            using var conn = _app.Services.GetRequiredService<Database>().CreateConnection();
+            conn.Execute("INSERT INTO deploy_intents (id, domain, host, kind, nonce, expires_at, hmac_signature, subject) " +
+                         "VALUES (@id, @domain, '*', 'rollback', @id, '2030-01-01', 's', @subject)", new { id, domain = _domain, subject });
+        }
+        Approve("bound", $"deploy:{staging.Id}");
+        Approve("unbound", null);
+
+        foreach (var token in new[] { "bound.n.s", "unbound.n.s" })
+        {
+            var (status, body) = await PostAsAgent($"{Api}/deploys/{production.Id}/rollback", new { }, token);
+            Assert.Equal((HttpStatusCode.Forbidden, "subject_mismatch"), (status, body.GetProperty("reason").GetString()));
+        }
+        Assert.Equal("two", File.ReadAllText(Live("production", "version.txt")));
+
+        Assert.Equal(HttpStatusCode.OK, (await PostAsAgent($"{Api}/deploys/{staging.Id}/rollback", new { }, "bound.n.s")).Status);
+        Assert.Equal("one", File.ReadAllText(Live("staging", "version.txt")));
     }
 
     [Fact]
