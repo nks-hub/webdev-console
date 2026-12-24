@@ -27,6 +27,9 @@ public static class SimpleModeCloudflareHelper
         /// <summary>Value of <c>CloudflareConfig.DefaultZoneId</c>.</summary>
         public string? DefaultZoneId { get; init; }
 
+        /// <summary>Name of that zone, e.g. <c>example.com</c>; without it the public address is unknown.</summary>
+        public string? DefaultZoneName { get; init; }
+
         /// <summary>Value of <c>CloudflareConfig.TunnelId</c>.</summary>
         public string? TunnelId { get; init; }
 
@@ -57,6 +60,8 @@ public static class SimpleModeCloudflareHelper
         ///   <item><c>cloudflare_plugin_not_loaded</c></item>
         ///   <item><c>cloudflare_not_configured</c> — plugin loaded but no zone
         ///   or tunnel set in <c>CloudflareConfig</c>.</item>
+        ///   <item><c>cloudflare_zone_unknown</c> — the zone's name could not be read
+        ///   from Cloudflare.</item>
         /// </list>
         /// </summary>
         public string? Warning { get; init; }
@@ -93,6 +98,9 @@ public static class SimpleModeCloudflareHelper
             return new BuildResult { Warning = "cloudflare_not_configured" };
         }
 
+        if (string.IsNullOrWhiteSpace(context.DefaultZoneName))
+            return new BuildResult { Warning = "cloudflare_zone_unknown" };
+
         var subdomain = string.IsNullOrWhiteSpace(context.RenderedSubdomain)
             ? DeriveSubdomainFallback(siteDomain)
             : context.RenderedSubdomain;
@@ -104,13 +112,7 @@ public static class SimpleModeCloudflareHelper
                 Enabled    = true,
                 Subdomain  = subdomain,
                 ZoneId     = context.DefaultZoneId,
-                // ZoneName is intentionally left empty here: we'd need an async
-                // API call to map ZoneId → apex domain, which is inappropriate
-                // during synchronous site creation. The Cloudflare sync in
-                // SiteOrchestrator.SyncCloudflareIfConfiguredAsync will attempt
-                // the CNAME upsert and log a warning if ZoneName is still empty
-                // when the user has not yet run the auto-setup or zone lookup.
-                ZoneName   = "",
+                ZoneName   = context.DefaultZoneName,
                 LocalService = "localhost:80",
                 Protocol   = "http",
             },

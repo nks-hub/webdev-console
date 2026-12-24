@@ -21,6 +21,10 @@ namespace NKS.WebDevConsole.Daemon.Tests
             public List<(string Id, string Type, string Name, string Content)> Records { get; } = [];
             public List<TunnelIngressRule> Rules { get; private set; } = [];
             public string? RefuseUpsertOf { get; init; }
+            public int Pages { get; init; } = 1;
+
+            public Task<JsonElement> GetZoneAsync(string zoneId, CancellationToken ct) =>
+                Task.FromResult(JsonSerializer.SerializeToElement(new { result = new { id = zoneId, name = "example.com" } }));
 
             public async Task UpsertCnameToTunnelAsync(string zoneId, string fullName, string tunnelId, CancellationToken ct)
             {
@@ -34,6 +38,7 @@ namespace NKS.WebDevConsole.Daemon.Tests
                 Task.FromResult(JsonSerializer.SerializeToElement(new
                 {
                     result = Records.Select(r => new { id = r.Id, type = r.Type, name = r.Name, content = r.Content }),
+                    result_info = new { total_pages = Pages },
                 }));
 
             public Task<JsonElement> DeleteDnsRecordAsync(string zoneId, string recordId, CancellationToken ct)
@@ -73,6 +78,58 @@ namespace NKS.WebDevConsole.Daemon.Tests
 
             Assert.Equal(["2", "3"], api.Records.Select(r => r.Id));
             Assert.Equal("blog.example.com", Assert.Single(outcome.Deleted).Name);
+        }
+
+        [Fact]
+        public async Task DeletedSite_AndARenamedAddress_LoseTheirRecords_AndAMissingZoneNameIsLookedUp()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "nks-tunnel-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var sites = new NKS.WebDevConsole.Daemon.Sites.SiteManager(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<NKS.WebDevConsole.Daemon.Sites.SiteManager>.Instance,
+                    new NKS.WebDevConsole.Daemon.Config.TemplateEngine(), new NKS.WebDevConsole.Daemon.Config.AtomicWriter(),
+                    Path.Combine(dir, "sites"), Path.Combine(dir, "generated"));
+                var nameless = Site("new.loc", "new");
+                nameless.Cloudflare!.ZoneName = "";
+                await sites.CreateAsync(nameless);
+                await sites.CreateAsync(Site("blog.loc", "blog"));
+                await sites.CreateAsync(Site("shop.loc", "shop"));
+                var api = new FakeApi();
+                Task<CloudflareTunnelSync.Outcome> Run() => CloudflareTunnelSync.RunAsync(api, "tunnel-1", sites, (80, 443), CancellationToken.None);
+
+                await Run();
+                Assert.Equal(["blog.example.com", "new.example.com", "shop.example.com"], api.Records.Select(r => r.Name).Order());
+
+                sites.Delete("blog.loc");
+                await sites.UpdateAsync(Site("shop.loc", "store"));
+                await Run();
+
+                Assert.Equal(["new.example.com", "store.example.com"], api.Records.Select(r => r.Name).Order());
+                Assert.Empty(sites.RetiredPublicHosts);
+            }
+            finally { Directory.Delete(dir, recursive: true); }
+        }
+
+        [Fact]
+        public void RejectedToken_IsNotReportedAsAnOutage()
+        {
+            Assert.False(CloudflareEndpoints.IsUnreachable(new HttpRequestException("Cloudflare API: Authentication error")));
+            Assert.False(CloudflareEndpoints.IsUnreachable(new HttpRequestException("403", null, System.Net.HttpStatusCode.Forbidden)));
+            Assert.True(CloudflareEndpoints.IsUnreachable(new HttpRequestException("502", null, System.Net.HttpStatusCode.BadGateway)));
+            Assert.True(CloudflareEndpoints.IsUnreachable(new HttpRequestException(HttpRequestError.NameResolutionError)));
+            Assert.True(CloudflareEndpoints.IsUnreachable(new TaskCanceledException()));
+        }
+
+        [Fact]
+        public async Task WhatTheSyncCannotDo_IsReported()
+        {
+            var incomplete = await Sync(new FakeApi(), Site("shop.loc", ""));
+            Assert.Equal("shop.loc", Assert.Single(incomplete.Failures).Domain);
+
+            // The record may be on a page the plugin does not return.
+            var bigZone = await Sync(new FakeApi { Pages = 3 }, Site("blog.loc", "blog", tunnel: false));
+            Assert.Equal("blog.example.com", Assert.Single(bigZone.Failures).Name);
         }
 
         [Fact]

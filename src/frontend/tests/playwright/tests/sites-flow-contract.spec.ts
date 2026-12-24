@@ -62,11 +62,11 @@ test.describe('Sites flow contract', () => {
     expect(read('components', 'sites', 'SiteServices.vue')).toMatch(/serviceViewState/)
   })
 
-  test('the web and database service is a visible one, running first (a switched-off MariaDB plugin must not mask MySQL)', () => {
+  test('the web and database service is a visible one, running first (MariaDB must not mask MySQL, the only server the daemon creates databases on)', () => {
     const state = read('stores', 'siteState.ts')
     expect(state).toMatch(/plugins\.isServiceVisible\(s\.id\)/)
     expect(state).toMatch(/list\.find\(s => serviceViewState\(s\) === 'running'\)/)
-    expect(state).toMatch(/pickService\(\['mysql', 'mariadb'\]\)/)
+    expect(state).toMatch(/pickService\(\['mysql'\]\)/)
   })
 
   test('New site dialog offers a tunnel only once the Cloudflare tunnel and default zone are set up', () => {

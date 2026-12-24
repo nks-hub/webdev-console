@@ -495,8 +495,23 @@ internal static class SiteEndpoints
                         }
                     }
 
+                    string? zoneName = null;
+                    if (!string.IsNullOrWhiteSpace(defaultZoneId)
+                        && NKS.WebDevConsole.Daemon.Cloudflare.CloudflareEndpoints.ResolveServiceOrNull(pluginLoader, sp, "CloudflareApi") is { } cfApi)
+                    {
+                        try
+                        {
+                            zoneName = await NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.ZoneNameAsync(cfApi, defaultZoneId, ctx.RequestAborted);
+                        }
+                        catch (Exception ex)
+                        {
+                            log.LogWarning("Cannot read the name of Cloudflare zone {ZoneId}: {Error}", defaultZoneId, ex.Message);
+                        }
+                    }
+
                     pluginCtx = new SimpleModeCloudflareHelper.CloudflarePluginContext
                     {
+                        DefaultZoneName  = zoneName,
                         DefaultZoneId    = defaultZoneId,
                         TunnelId         = tunnelId,
                         RenderedSubdomain = renderedSubdomain,
@@ -543,8 +558,7 @@ internal static class SiteEndpoints
                 var applyResult = await orchestrator.ApplyAsync(created);
                 // Surface failed apply steps (cert, vhost, hosts…) — they used to be
                 // logged only, so the site looked created and working when it wasn't.
-                foreach (var step in applyResult.Steps.Where(st => st.Status == SiteApplyStep.Failed))
-                    warnings.Add($"{step.Name}: {step.Detail}");
+                warnings.AddRange(FailedSteps(applyResult));
 
                 // Framework auto-detect hint — soft suggestion only, never auto-runs
                 var hints = new List<string>();
@@ -618,12 +632,16 @@ internal static class SiteEndpoints
             var logger = lf.CreateLogger("DuplicateSite");
             var warnings = new List<string>();
 
-            var sourceRoot = source.DocumentRoot;
-            var parentDir = Path.GetDirectoryName(sourceRoot.TrimEnd(Path.DirectorySeparatorChar));
+            if (!Path.IsPathFullyQualified(source.DocumentRoot))
+                return Results.BadRequest(new { error = $"Site '{domain}' has no absolute document root" });
+            var sourceDocRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.DocumentRoot));
+            var sourceRoot = SiteDuplicatePreflight.ProjectRoot(sourceDocRoot, sm.Sites.Values.Select(s => s.DocumentRoot));
+            var parentDir = Path.GetDirectoryName(sourceRoot);
             if (parentDir is null)
                 return Results.Problem(title: "Cannot resolve parent of source doc-root", statusCode: 500);
 
             var newRoot = Path.Combine(parentDir, newDomain);
+            var newDocRoot = Path.GetFullPath(Path.Combine(newRoot, Path.GetRelativePath(sourceRoot, sourceDocRoot)));
 
             if (Directory.Exists(newRoot))
                 return Results.Conflict(new { error = $"Target doc-root already exists: {newRoot}" });
@@ -663,7 +681,8 @@ internal static class SiteEndpoints
                             File.Copy(entry, Path.Combine(newRoot, name));
                     }
                 }
-                // "empty" — directory already created, nothing more to do
+                // "empty" needs only the folder; a project's web folder may be missing from a copy too.
+                Directory.CreateDirectory(newDocRoot);
             }
             catch (Exception ex)
             {
@@ -678,7 +697,7 @@ internal static class SiteEndpoints
                 var newSite = new SiteConfig
                 {
                     Domain        = newDomain,
-                    DocumentRoot  = newRoot,
+                    DocumentRoot  = newDocRoot,
                     PhpVersion    = source.PhpVersion,
                     SslEnabled    = source.SslEnabled,
                     HttpPort      = source.HttpPort,
@@ -687,16 +706,16 @@ internal static class SiteEndpoints
                     BindAddresses = source.BindAddresses,
                     LocalhostLoopbackEnabled = source.LocalhostLoopbackEnabled,
                     Framework     = source.Framework,
-                    NodeUpstreamPort  = source.NodeUpstreamPort,
+                    NodeUpstreamPort  = source.NodeUpstreamPort > 0 ? sm.FreeNodePort(source.NodeUpstreamPort) : 0,
                     NodeStartCommand  = source.NodeStartCommand,
                     Aliases       = [],
                     Environment   = new Dictionary<string, string>(source.Environment),
                     PhpSettings   = source.PhpSettings,
                     ApacheSettings = source.ApacheSettings,
-                    // Cloudflare: keep enabled flag but clear subdomain so it doesn't collide
+                    // The public address belongs to the source, so the copy starts unpublished.
                     Cloudflare = source.Cloudflare is null ? null : new SiteCloudflareConfig
                     {
-                        Enabled      = source.Cloudflare.Enabled,
+                        Enabled      = false,
                         Subdomain    = "",
                         ZoneId       = source.Cloudflare.ZoneId,
                         ZoneName     = source.Cloudflare.ZoneName,
@@ -706,7 +725,7 @@ internal static class SiteEndpoints
                 };
 
                 var created = await sm.CreateAsync(newSite);
-                await orchestrator.ApplyAsync(created);
+                warnings.AddRange(FailedSteps(await orchestrator.ApplyAsync(created)));
             }
             catch (Exception ex)
             {
@@ -721,7 +740,7 @@ internal static class SiteEndpoints
             return Results.Created($"/api/sites/{newDomain}", new
             {
                 domain       = newDomain,
-                documentRoot = newRoot,
+                documentRoot = newDocRoot,
                 sourceDomain = domain,
                 copyFiles,
                 warnings,
@@ -748,9 +767,7 @@ internal static class SiteEndpoints
                 var applyResult = await orchestrator.ApplyAsync(updated);
                 var bindWarnings = SiteManager.CollectBindAddressWarnings(updated);
                 var warnings = bindWarnings
-                    .Concat(applyResult.Steps
-                        .Where(st => st.Status == SiteApplyStep.Failed)
-                        .Select(st => $"{st.Name}: {st.Detail}"))
+                    .Concat(FailedSteps(applyResult))
                     .ToList();
                 if (warnings.Count > 0)
                 {
@@ -791,8 +808,8 @@ internal static class SiteEndpoints
             try
             {
                 var updated = await sm.SetEnabledAsync(site, enabled.Value);
-                await orchestrator.ApplyAsync(updated);
-                return Results.Ok(updated);
+                var failed = FailedSteps(await orchestrator.ApplyAsync(updated));
+                return failed.Count > 0 ? Results.Ok(new { site = updated, warnings = failed }) : Results.Ok(updated);
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             catch (UnauthorizedAccessException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -836,19 +853,20 @@ internal static class SiteEndpoints
             {
                 return Results.BadRequest(new { error = ex.Message });
             }
-            await orchestrator.RemoveAsync(domain);
-            return Results.NoContent();
+            var warnings = FailedSteps(await orchestrator.RemoveAsync(domain));
+            return warnings.Count > 0 ? Results.Ok(new { domain, warnings }) : Results.NoContent();
         });
 
         // Re-run the apply pipeline for one site and return the per-step
         // result (ssl, vhost, php, reload, hosts, …). Used by the site
         // page's pipeline view to retry after fixing whatever failed,
         // without saving the config again.
-        app.MapPost("/api/sites/{domain}/apply", async (string domain, SiteManager sm, SiteOrchestrator orchestrator, CancellationToken ct) =>
+        app.MapPost("/api/sites/{domain}/apply", async (string domain, SiteManager sm, SiteOrchestrator orchestrator) =>
         {
             var site = sm.Get(domain);
             if (site is null) return Results.NotFound(new { error = $"Site {domain} not found" });
-            var result = await orchestrator.ApplyAsync(site, ct);
+            // Not tied to the request: a window closed halfway would leave a new vhost the web server never loaded.
+            var result = await orchestrator.ApplyAsync(site);
             return Results.Ok(result.ToPayload());
         });
 
@@ -857,6 +875,10 @@ internal static class SiteEndpoints
         app.MapGet("/api/sites/apply-status", (SiteOrchestrator orchestrator) =>
             Results.Ok(orchestrator.LastApplyResults.Select(r => r.ToPayload())));
     }
+
+    /// <summary>The steps of an apply or a removal that failed, as warnings for the response.</summary>
+    internal static List<string> FailedSteps(SiteApplyResult result) =>
+        result.Steps.Where(s => s.Status == SiteApplyStep.Failed).Select(s => $"{s.Name}: {s.Detail}").ToList();
 
     internal static IReadOnlyList<BindAddressOption> GetBindAddressOptions()
     {

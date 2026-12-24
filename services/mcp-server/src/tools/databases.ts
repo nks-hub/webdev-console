@@ -409,7 +409,8 @@ export function registerDatabasesTools(server: McpServer, opts: RegisterOptions)
       title: 'Create MySQL database',
       description:
         'Create a new MySQL database via `CREATE DATABASE IF NOT EXISTS`.\n\n' +
-        'Args:\n  name: Database name (max 64 chars, [a-zA-Z0-9_] only).',
+        'Args:\n  name: Database name (max 64 chars, [a-zA-Z0-9_] only).\n\n' +
+        'Returns: { name, existed }; existed is true when the database was already there and nothing was created.',
       inputSchema: {
         name: DatabaseNameSchema,
       },

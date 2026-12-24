@@ -75,8 +75,8 @@ internal static class SiteHistoryEndpoints
             if (restored is null)
                 return Results.NotFound(new { error = $"History entry {timestamp} not found" });
 
-            await orchestrator.ApplyAsync(restored);
-            return Results.Ok(new { domain, restoredFrom = timestamp });
+            var warnings = SiteEndpoints.FailedSteps(await orchestrator.ApplyAsync(restored));
+            return Results.Ok(new { domain, restoredFrom = timestamp, warnings });
         }
 
         app.MapPost("/api/sites/{domain}/rollback/{timestamp}",

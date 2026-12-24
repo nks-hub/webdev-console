@@ -949,8 +949,9 @@ async function toggleEnabled() {
   const enabled = s.enabled === false
   toggling.value = true
   try {
-    await siteApplyStore.track(s.domain, () => setSiteEnabled(s.domain, enabled))
-    ElMessage.success(t(enabled ? 'sitesToast.enabled' : 'sitesToast.disabled', { domain: s.domain }))
+    const failed = await siteApplyStore.track(s.domain, () => setSiteEnabled(s.domain, enabled))
+    if (failed.length) ElMessage.warning(t('siteApply.someFailed', { n: failed.length }, failed.length))
+    else ElMessage.success(t(enabled ? 'sitesToast.enabled' : 'sitesToast.disabled', { domain: s.domain }))
     await sitesStore.load()
   } catch (e) {
     ElMessage.error(t('sitesToast.toggleFailed', { err: errorMessage(e) }))
@@ -996,13 +997,14 @@ async function confirmDelete() {
     return // cancelled
   }
   try {
-    await sitesStore.remove(s.domain)
+    const leftovers = await sitesStore.remove(s.domain)
+    if (leftovers.length) ElMessage.warning({ message: t('sitesToast.deletedLeftovers', { domain: s.domain, list: leftovers.join('; ') }), duration: 8000, showClose: true })
+    else ElMessage.success(t('sitesToast.deleted', { domain: s.domain }))
   } catch (e) {
     ElMessage.error(t('sitesToast.deleteFailed', { err: errorMessage(e) }))
     return
   }
   deleted.value = true
-  ElMessage.success(t('sitesToast.deleted', { domain: s.domain }))
   void router.push('/sites')
 }
 

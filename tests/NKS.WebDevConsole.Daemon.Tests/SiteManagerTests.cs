@@ -68,6 +68,89 @@ public class SiteManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Delete_IgnoresLetterCase_AndTouchesNoFileOfAnUnknownSite()
+    {
+        await _manager.CreateAsync(new SiteConfig { Domain = "Shop.loc", DocumentRoot = "C:/htdocs/shop" });
+        var stray = Path.Combine(_sitesDir, "broken.loc.toml");
+        await File.WriteAllTextAsync(stray, "not = [toml");
+
+        Assert.False(_manager.Delete("broken.loc"));
+        Assert.True(File.Exists(stray));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _manager.CreateAsync(new SiteConfig { Domain = "SHOP.loc", DocumentRoot = "C:/htdocs/other" }));
+
+        Assert.True(_manager.Delete("shop.loc"));
+        Assert.Empty(_manager.Sites);
+        Assert.False(File.Exists(Path.Combine(_sitesDir, "Shop.loc.toml")));
+    }
+
+    [Fact]
+    public async Task UpdateAsync_KeepsTheRegisteredSpellingOfTheDomain()
+    {
+        await _manager.CreateAsync(new SiteConfig { Domain = "Shop.loc", DocumentRoot = "C:/htdocs/shop" });
+        var updated = await _manager.UpdateAsync(new SiteConfig { Domain = "shop.loc", DocumentRoot = "C:/htdocs/shop2" });
+
+        Assert.Equal("Shop.loc", updated.Domain);
+        Assert.Equal("C:/htdocs/shop2", Assert.Single(_manager.Sites).Value.DocumentRoot);
+    }
+
+    [Fact]
+    public async Task SiteWithAConflict_CanStillBeTurnedOff()
+    {
+        // Two sites claiming one host can come from files edited by hand.
+        await _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a" });
+        await File.WriteAllTextAsync(Path.Combine(_sitesDir, "b.loc.toml"), "Domain = \"b.loc\"\nDocumentRoot = \"C:/htdocs/b\"\nAliases = [\"a.loc\"]\n");
+        _manager.LoadAll();
+
+        Assert.False((await _manager.SetEnabledAsync(_manager.Get("b.loc")!, false)).Enabled);
+        await Assert.ThrowsAsync<ArgumentException>(() => _manager.SetEnabledAsync(_manager.Get("b.loc")!, true));
+    }
+
+    [Fact]
+    public async Task PublicNamesASiteGaveUp_AreKeptForTheNextTunnelSync()
+    {
+        SiteConfig Site(string subdomain) => new()
+        {
+            Domain = "shop.loc", DocumentRoot = "C:/htdocs/shop",
+            Cloudflare = new SiteCloudflareConfig { Enabled = true, Subdomain = subdomain, ZoneId = "z1", ZoneName = "example.com" },
+        };
+        await _manager.CreateAsync(Site("shop"));
+        await _manager.UpdateAsync(Site("shop"));
+        Assert.Empty(_manager.RetiredPublicHosts);
+
+        await _manager.UpdateAsync(Site("store"));
+        _manager.Delete("shop.loc");
+        Assert.Equal(["shop.example.com", "store.example.com"], _manager.RetiredPublicHosts.Select(h => h.Name).Order());
+
+        _manager.ForgetRetiredHost("shop.example.com");
+        Assert.Equal("store.example.com", Assert.Single(_manager.RetiredPublicHosts).Name);
+    }
+
+    [Fact]
+    public async Task FreeNodePort_SkipsPortsOfOtherSites()
+    {
+        await _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a", NodeUpstreamPort = 3000 });
+        await _manager.CreateAsync(new SiteConfig { Domain = "b.loc", DocumentRoot = "C:/htdocs/b", NodeUpstreamPort = 3001 });
+        Assert.Equal(3002, _manager.FreeNodePort(3000));
+        Assert.Equal(4000, _manager.FreeNodePort(4000));
+    }
+
+    [Theory]
+    [InlineData("8.3 # production uses the same\n", "8.3")]
+    [InlineData("php-8.4.2\n", "8.4")]
+    [InlineData("8.2-fpm", "8.2")]
+    [InlineData("\r\n8.1\r\n8.0\r\n", "8.1")]
+    [InlineData("system", null)]
+    [InlineData("8.x", "8")]
+    public void DetectPhpVersion_ReadsOnlyARealVersion(string content, string? expected)
+    {
+        var dir = Path.Combine(_tempDir, "php-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, ".php-version"), content);
+        Assert.Equal(expected, SiteManager.DetectPhpVersion(dir));
+    }
+
+    [Fact]
     public async Task SetEnabledAsync_KeepsTheSiteOff_WhenItsAliasBelongsToAnotherSite()
     {
         await _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a", Aliases = ["www.shop.loc"], Enabled = false });

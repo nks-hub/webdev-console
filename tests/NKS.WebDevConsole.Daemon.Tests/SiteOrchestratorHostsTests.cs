@@ -91,6 +91,57 @@ public sealed class SiteOrchestratorHostsTests
         Assert.Contains("important-server", rewritten);
     }
 
+    private const string Edited =
+        "127.0.0.1\tlocalhost\n" +
+        "# BEGIN NKS WebDev Console\n" +
+        "# 127.0.0.1\toff.loc\n" +
+        "192.0.2.10\tremote.loc # staging\n" +
+        "127.0.0.1\told.loc\n" +
+        "# END NKS WebDev Console\n" +
+        "# mine\n";
+
+    [Fact]
+    public void RowsTheUserChangedInTheEditor_SurviveARewrite()
+    {
+        string[] domains = ["off.loc", "remote.loc", "new.loc"];
+        var rewritten = SiteOrchestrator.RewriteManagedHostsContent(Edited, domains);
+
+        Assert.Contains("# 127.0.0.1\toff.loc", rewritten);
+        Assert.Contains("192.0.2.10\tremote.loc # staging", rewritten);
+        Assert.Contains("127.0.0.1\tnew.loc", rewritten);
+        Assert.DoesNotContain("old.loc", rewritten);
+        Assert.Contains("# mine", rewritten);
+        Assert.Equal(rewritten, SiteOrchestrator.RewriteManagedHostsContent(rewritten, domains));
+    }
+
+    [Fact]
+    public void BlockWithoutItsEndMarker_DoesNotSwallowTheUsersLines()
+    {
+        const string broken =
+            "127.0.0.1\tlocalhost\n# BEGIN NKS WebDev Console\n127.0.0.1\tshop.loc\n192.0.2.7\tnas\n127.0.0.1\ttool.loc\n";
+        var once = SiteOrchestrator.RewriteManagedHostsContent(broken, ["shop.loc"]);
+        var twice = SiteOrchestrator.RewriteManagedHostsContent(once, ["shop.loc"]);
+
+        Assert.Equal(once, twice);
+        Assert.Contains("192.0.2.7\tnas", twice);
+        Assert.Contains("127.0.0.1\ttool.loc", twice);
+        Assert.Single(twice.Split('\n'), l => l.Contains("shop.loc"));
+        Assert.Single(twice.Split('\n'), l => l.Contains(SiteOrchestrator.HostsBlockBegin));
+
+        // The state an older version left: a second, complete block below the broken one.
+        var doubled = broken + "# BEGIN NKS WebDev Console\n127.0.0.1\tshop.loc\n# END NKS WebDev Console\n";
+        var repaired = SiteOrchestrator.RewriteManagedHostsContent(doubled, ["shop.loc"]);
+        Assert.Contains("192.0.2.7\tnas", repaired);
+        Assert.Single(repaired.Split('\n'), l => l.Contains("shop.loc"));
+    }
+
+    [Fact]
+    public void LargeBlock_CanBeRemoved()
+    {
+        var hosts = SiteOrchestrator.RewriteManagedHostsContent("127.0.0.1\tlocalhost\n", Enumerable.Range(1, 60).Select(i => $"site{i}.loc").ToList());
+        Assert.Equal("127.0.0.1\tlocalhost", SiteOrchestrator.RewriteManagedHostsContent(hosts, []).Trim());
+    }
+
     [Fact]
     public void HostsBlockBegin_IsExpectedString()
     {

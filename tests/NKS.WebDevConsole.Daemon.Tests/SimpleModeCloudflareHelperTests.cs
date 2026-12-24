@@ -29,6 +29,7 @@ public sealed class SimpleModeCloudflareHelperTests
         var ctx = new SimpleModeCloudflareHelper.CloudflarePluginContext
         {
             DefaultZoneId     = "zone-abc123",
+            DefaultZoneName   = "example.com",
             TunnelId          = "tunnel-xyz789",
             RenderedSubdomain = "myapp-bffa44",
         };
@@ -40,10 +41,21 @@ public sealed class SimpleModeCloudflareHelperTests
         Assert.True(result.Config!.Enabled);
         Assert.Equal("zone-abc123", result.Config.ZoneId);
         Assert.Equal("myapp-bffa44", result.Config.Subdomain);
-        // ZoneName intentionally empty — requires async API call to resolve
-        Assert.Equal("", result.Config.ZoneName);
+        Assert.Equal("example.com", result.Config.ZoneName);
         Assert.Equal("localhost:80", result.Config.LocalService);
         Assert.Equal("http", result.Config.Protocol);
+    }
+
+    [Fact]
+    public void TryBuild_UnknownZoneName_ReturnsWarningInsteadOfAnAddressWithoutADomain()
+    {
+        var result = SimpleModeCloudflareHelper.TryBuild("myapp.loc", new SimpleModeCloudflareHelper.CloudflarePluginContext
+        {
+            DefaultZoneId = "zone-abc123", TunnelId = "tunnel-xyz789", RenderedSubdomain = "myapp",
+        });
+
+        Assert.Null(result.Config);
+        Assert.Equal("cloudflare_zone_unknown", result.Warning);
     }
 
     // ── Scenario 2: plugin not loaded ───────────────────────────────────
@@ -94,6 +106,7 @@ public sealed class SimpleModeCloudflareHelperTests
         var ctx = new SimpleModeCloudflareHelper.CloudflarePluginContext
         {
             DefaultZoneId     = "zone-abc123",
+            DefaultZoneName   = "example.com",
             TunnelId          = "tunnel-xyz789",
             RenderedSubdomain = "",  // simulate template engine failure
         };
@@ -147,6 +160,7 @@ public sealed class SimpleModeCloudflareHelperTests
         var ctx = new SimpleModeCloudflareHelper.CloudflarePluginContext
         {
             DefaultZoneId     = "zone-abc123",
+            DefaultZoneName   = "example.com",
             TunnelId          = "tunnel-xyz789",
             RenderedSubdomain = "myapp-bffa44",
         };

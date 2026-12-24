@@ -35,9 +35,18 @@ public sealed class SiteApplyResult
         steps = _steps.Select(st => new { name = st.Name, status = st.Status, detail = st.Detail }).ToList(),
     };
 
-    /// <summary>Drops a step recorded earlier, so its real outcome can be added.</summary>
-    public void Clear(string step) => _steps.RemoveAll(s => s.Name == step);
+    /// <summary>
+    /// A copy without one step, so its real outcome can be added. A published result is read by
+    /// other requests and must not change under them.
+    /// </summary>
+    public SiteApplyResult Without(string step)
+    {
+        var copy = new SiteApplyResult(Domain);
+        copy._steps.AddRange(_steps.Where(s => s.Name != step));
+        return copy;
+    }
 
+    public void Add(IEnumerable<SiteApplyStep> steps) => _steps.AddRange(steps);
     public void Ok(string step, string? detail = null) => _steps.Add(new(step, SiteApplyStep.Succeeded, detail));
     public void Skip(string step, string? detail = null) => _steps.Add(new(step, SiteApplyStep.Skipped, detail));
     public void Fail(string step, string detail) => _steps.Add(new(step, SiteApplyStep.Failed, detail));

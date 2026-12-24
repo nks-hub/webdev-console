@@ -49,7 +49,12 @@ public sealed class SitePhpIniWriter
     /// </summary>
     public string? Write(SiteConfig site)
     {
-        if (site.PhpSettings is null) return null;
+        if (site.PhpSettings is null)
+        {
+            // The vhost uses this file whenever it exists.
+            File.Delete(Path.Combine(_sitesPhpRoot, site.Domain, "php.ini"));
+            return null;
+        }
         if (string.IsNullOrEmpty(site.PhpVersion) || site.PhpVersion == "none") return null;
 
         var globalIni = ResolveGlobalPhpIni(site.PhpVersion, _binariesRoot);

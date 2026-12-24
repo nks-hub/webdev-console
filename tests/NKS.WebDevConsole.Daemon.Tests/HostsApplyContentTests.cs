@@ -74,6 +74,75 @@ public sealed class HostsApplyContentTests
         Assert.Contains("rhino.acme.com", second); // stock comments survive untouched
     }
 
+    [Theory]
+    [InlineData("# comment\r\n127.0.0.1 a.loc b.loc # note\r\n\r\n::1\tlocalhost\r\nfe80::1%lo0 localhost\r\n", null)]
+    [InlineData("127.0.0.1 a.loc\nhello world\n", 2)]
+    [InlineData("127.0.0.1\n", 1)]
+    [InlineData("{\n  \"name\": 1\n}", 1)]
+    [InlineData("127.0.0.1 a\0b.loc", 1)]
+    public void Restore_AcceptsOnlyAHostsFile(string content, int? invalidLine) =>
+        Assert.Equal(invalidLine, HostsEndpoints.FirstInvalidLine(content));
+
+    [Fact]
+    public async Task ReadAndWrite_KeepBytesOfAnOldCodePage_AndTheFilesAccessRights()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "nks-hosts-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var original = System.Text.Encoding.Latin1.GetBytes("127.0.0.1\tlocalhost # \u00F8\u00E8\r\n");
+            await File.WriteAllBytesAsync(path, original);
+            if (OperatingSystem.IsWindows())
+            {
+                var file = new FileInfo(path);
+                var security = System.IO.FileSystemAclExtensions.GetAccessControl(file);
+                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinGuestsSid, null),
+                    System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Allow));
+                System.IO.FileSystemAclExtensions.SetAccessControl(file, security);
+            }
+
+            var (content, encoding) = await HostsFileWriter.ReadAsync(path);
+            await HostsFileWriter.WriteAsync(path, content + "127.0.0.1\ta.loc\r\n", encoding);
+
+            Assert.Equal(original.Concat(System.Text.Encoding.ASCII.GetBytes("127.0.0.1\ta.loc\r\n")), await File.ReadAllBytesAsync(path));
+            if (OperatingSystem.IsWindows())
+                Assert.Contains("BG", System.IO.FileSystemAclExtensions.GetAccessControl(new FileInfo(path))
+                    .GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task ElevatedScript_WritesTheExactBytes_KeepsABackup_AndRefusesAChangedFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dir = Directory.CreateTempSubdirectory("nks-hosts-'q ").FullName;
+        try
+        {
+            var hosts = Path.Combine(dir, "hosts");
+            var script = Path.Combine(dir, "update.ps1");
+            var old = "127.0.0.1\tlocalhost # $(throw 'x') `\"@\r\n"u8.ToArray();
+            var updated = System.Text.Encoding.UTF8.GetBytes("127.0.0.1\ta.loc # čeština '@ $env:PATH\r\n");
+            await File.WriteAllBytesAsync(hosts, old);
+            await File.WriteAllTextAsync(script, HostsFileWriter.ElevatedScript(hosts, old, updated));
+
+            Assert.Equal(0, await RunAsync());
+            Assert.Equal(updated, await File.ReadAllBytesAsync(hosts));
+            Assert.Equal(old, await File.ReadAllBytesAsync(hosts + ".wdc-backup.1"));
+            // The file is no longer the one the content was made from.
+            Assert.Equal(4, await RunAsync());
+
+            async Task<int> RunAsync()
+            {
+                using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe",
+                    $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+                await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                return p.ExitCode;
+            }
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Fact]
     public void Apply_RewritesOnlyTheWdcBlock()
     {

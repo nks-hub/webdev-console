@@ -193,17 +193,10 @@
           </div>
         </el-alert>
 
-        <!-- Hosts file empty corruption banner — only after a SUCCESSFUL
-             load that returned 0 entries. Windows always ships with at
-             least the localhost entries, so 0 parsed entries practically
-             always means the file got truncated by an external process
-             (e.g. a botched manual edit).
-             Incident 2026-05-07: prior session left the file 0-byte
-             after a failed Set-Content/revert; UI showed the bland
-             "no entries" placeholder and gave the operator no idea
-             anything was wrong. -->
+        <!-- Windows ships the file with comments only, so "no entries" is
+             normal there; a file without a single character is not. -->
         <el-alert
-          v-else-if="isPlatformWindows && loaded && activeRows.length === 0"
+          v-else-if="isPlatformWindows && loaded && fileBlank && activeRows.length === 0"
           :title="$t('hosts.emptyHostsCorruptionTitle')"
           type="error"
           :closable="false"
@@ -261,6 +254,7 @@ import {
   backupHosts,
   restoreHosts,
   daemonBaseUrl,
+  DaemonError,
   type HostEntry,
   type HostApplyEntry,
 } from '../../api/daemon'
@@ -293,10 +287,7 @@ const loaded = ref(false)
 // a false alarm that pushed operators toward a destructive re-apply when the
 // real hosts file was intact (the daemon was just unreachable).
 const loadError = ref(false)
-// Windows always ships hosts with default localhost entries — 0 entries
-// after parse on Windows is a corruption signal. On macOS/Linux the
-// default file is also non-empty but the empty case is plausibly a
-// fresh install, so we keep the gentle placeholder there.
+const fileBlank = ref(false)
 const isPlatformWindows = navigator.userAgent.toLowerCase().includes('windows')
 const applying = ref(false)
 const reapplying = ref(false)
@@ -351,7 +342,8 @@ async function load(keepChanges = false) {
   loading.value = true
   loadError.value = false
   try {
-    const entries = await fetchHosts()
+    const { entries, blank } = await fetchHosts()
+    fileBlank.value = blank
     const pending = keepChanges ? rows.value.filter(r => r._dirty || r._removed || r._added) : []
     const edits = new Map(pending.filter(r => !r._added).map(r => [originalKey(r), r]))
     baseline.value = entries
@@ -483,13 +475,11 @@ async function confirmApply() {
     if (msg.includes('has changed since')) {
       await load(true)
       ElMessage.warning({ message: t('hosts.changedElsewhere'), duration: 8000, showClose: true })
-    } else if (msg.includes('administrator') || msg.includes('403')) {
-      // Surface the admin-required failure with an inline "Restart as
-      // admin" CTA — clicking it raises a UAC prompt and re-spawns the
-      // daemon elevated, after which the renderer reconnects to the new
-      // port. Without this users were stuck on a toast they couldn't act
-      // on (incident 2026-05-07: hosts file empty, daemon non-elevated,
-      // no path forward in the UI).
+    } else if (e instanceof DaemonError && e.status === 403 && !isPlatformWindows) {
+      ElMessage.error(t('hosts.adminRequired'))
+    } else if (e instanceof DaemonError && e.status === 403) {
+      // The daemon asked for permission itself and did not get it. Restarting it
+      // elevated is the other way to write the file.
       ElMessageBox.confirm(
         t('hosts.adminRequiredPrompt'),
         t('hosts.adminRequired'),
@@ -539,7 +529,7 @@ async function reapply() {
     const failed = results.filter(r => !r.ok).map(r => r.domain)
     if (failed.length === 0) ElMessage.success(t('hosts.reapplied'))
     else ElMessage.warning({ message: t('hosts.reapplyPartial', { domains: failed.join(', ') }), duration: 8000, showClose: true })
-    await load()
+    await load(true)
   } catch (e) {
     ElMessage.error(errorMessage(e))
   } finally {
@@ -575,6 +565,8 @@ async function onRestoreFile(evt: Event) {
       { type: 'warning', confirmButtonText: t('hosts.restoreConfirmBtn'), cancelButtonText: t('common.cancel') }
     )
   } catch {
+    // Emptied so that choosing the same file again fires a change.
+    if (restoreInput.value) restoreInput.value.value = ''
     return
   }
   try {
@@ -583,12 +575,7 @@ async function onRestoreFile(evt: Event) {
     ElMessage.success(t('hosts.restored'))
     await load()
   } catch (e) {
-    const msg: string = errorMessage(e)
-    if (msg.includes('administrator') || msg.includes('403')) {
-      ElMessage.error(t('hosts.adminRequired'))
-    } else {
-      ElMessage.error(msg)
-    }
+    ElMessage.error(e instanceof DaemonError && e.status === 403 ? t('hosts.adminRequired') : errorMessage(e))
   } finally {
     if (restoreInput.value) restoreInput.value.value = ''
   }

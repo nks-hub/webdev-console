@@ -934,7 +934,8 @@
     "folderPickerDesktopOnly": "Folder picker only available in the desktop app",
     "bindRequired": "Select at least one IP binding, or choose * for all listener addresses.",
     "createdWithDb": "Site {domain} + database {db} created",
-    "createdDbFailed": "Site {domain} created (database creation failed)",
+    "createdDbFailed": "Site {domain} was created, the database was not: {err}",
+    "createdDbExisted": "Site {domain} was created. Database {db} already existed, so no new one was made.",
     "createdSslMissing": "The site was created, but the HTTPS certificate could not be issued. Install mkcert and its certificate authority on the SSL page.",
     "created": "Site {domain} created",
     "createFailed": "Create failed: {err}",
@@ -942,6 +943,7 @@
     "noFramework": "No framework detected",
     "detectFailed": "Detection failed: {err}",
     "deleted": "Site {domain} deleted",
+    "deletedLeftovers": "Site {domain} is deleted, but something stayed behind: {list}",
     "deleteFailed": "Delete failed: {err}",
     "deleteConfirm": "Delete site {domain}? The site configuration and its hosts entry are removed. Files in the folder stay."
   },
@@ -1016,6 +1018,7 @@
       "copyFilesAll": "All files",
       "copyFilesTop": "Root only",
       "copyFilesEmpty": "Empty folder",
+      "duplicateNote": "The copy of the project is made next to the original folder and is named after the new domain. Aliases and the public tunnel address are not copied.",
       "duplicated": "Duplicated: {name}"
     },
     "edit": {
@@ -1207,7 +1210,7 @@
       "delete": "Delete…",
       "selectAll": "Select all sites",
       "selectRow": "Select site {domain}",
-      "deleteConfirm": "The configuration of the selected sites and their hosts entries will be removed (count: {n}). Files in the folders stay.",
+      "deleteConfirm": "Delete {n} site: {domains}? Its configuration and hosts entry are removed. Files in the folder stay. | Delete {n} sites: {domains}? Their configuration and hosts entries are removed. Files in the folders stay.",
       "deleted": "{n} site deleted | {n} sites deleted",
       "done": {
         "enable": "{n} site enabled | {n} sites enabled",
@@ -1234,7 +1237,7 @@
       "httpsNeedsCa": "The certificate authority is missing; HTTPS starts working after it is installed.",
       "installHttps": "Install",
       "httpsHint": "Turns on HTTPS with a local certificate and redirects http to https.",
-      "mysqlMissing": "MySQL is not installed.",
+      "mysqlMissing": "MySQL is not installed. WDC creates databases only there, not in MariaDB.",
       "installMysql": "Install MySQL",
       "dbName": "Database name",
       "more": "More options",
@@ -1263,11 +1266,11 @@
         },
         "nextjs": {
           "label": "Next.js (Node)",
-          "hint": "Apache forwards requests to port 3000. Start the app with npm run dev."
+          "hint": "Apache forwards requests to port {port}. Start the app with npm run dev."
         },
         "node-generic": {
           "label": "Node.js (generic app)",
-          "hint": "Apache forwards requests to port 3000. The app can run on Node, Bun or Deno."
+          "hint": "Apache forwards requests to port {port}. The app can run on Node, Bun or Deno."
         },
         "static": {
           "label": "Static site (HTML)",
@@ -1335,6 +1338,7 @@
     "loadStructureFailed": "Failed to load table structure",
     "portSwitchFailed": "Failed to switch port",
     "createdToast": "Database {name} created",
+    "existedToast": "Database {name} already exists, nothing was created",
     "createFailed": "Create failed",
     "dropConfirm": "Drop database \"{name}\"? This will delete ALL data and cannot be undone.",
     "dropFailed": "Drop failed",
@@ -1717,8 +1721,8 @@
     "applySuccess": "Hosts file saved",
     "externalNotApplied": "{count} change outside the WDC block was not written. Edit those lines in the hosts file directly. | {count} changes outside the WDC block were not written. Edit those lines in the hosts file directly.",
     "applyError": "Could not save the changes",
-    "adminRequired": "Requires administrator — restart WDC as admin",
-    "adminRequiredPrompt": "WDC daemon is not elevated. Restart it as administrator now? Windows will show a UAC consent prompt.",
+    "adminRequired": "The hosts file was not changed because administrator permission is missing. Try again and confirm the system prompt.",
+    "adminRequiredPrompt": "The hosts file was not changed because Windows did not give WDC administrator permission. Save again and confirm the User Account Control prompt, or restart the daemon as administrator.",
     "restartAsAdmin": "Restart as admin",
     "elevateUnavailable": "Self-elevation requires the Electron host (not available in browser).",
     "elevateDispatched": "UAC prompt sent — accept it to restart the daemon elevated.",

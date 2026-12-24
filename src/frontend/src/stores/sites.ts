@@ -62,9 +62,11 @@ export const useSitesStore = defineStore('sites', () => {
     return updated
   }
 
-  async function remove(domain: string) {
-    await deleteSite(domain)
+  /** Deletes the site; resolves to what the daemon could not clean up. */
+  async function remove(domain: string): Promise<string[]> {
+    const leftovers = await deleteSite(domain)
     sites.value = sites.value.filter(s => s.domain !== domain)
+    return leftovers
   }
 
   // Delegates to the shared helper so the token resolution stays in one

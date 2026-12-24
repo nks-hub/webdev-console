@@ -64,7 +64,7 @@ builder.Services.AddCors(options =>
             .SetIsOriginAllowed(DaemonCors.IsAllowedOrigin)
             .AllowAnyMethod()
             .AllowAnyHeader()
-            .WithExposedHeaders(ServiceConfigEndpoints.LogPositionHeader));
+            .WithExposedHeaders(ServiceConfigEndpoints.LogPositionHeader, HostsEndpoints.BlankFileHeader));
 });
 
 // DNS-rebinding defence: answer only Host localhost / 127.0.0.1 / [::1].

@@ -65,8 +65,8 @@
         </div>
       </div>
 
-      <div v-if="advanced && selected.length" class="bulk-bar" role="region" :aria-label="$t('sites.bulk.title')">
-        <strong>{{ $t('sites.bulk.selected', { n: selected.length }, selected.length) }}</strong>
+      <div v-if="advanced && selectedSites.length" class="bulk-bar" role="region" :aria-label="$t('sites.bulk.title')">
+        <strong>{{ $t('sites.bulk.selected', { n: selectedSites.length }, selectedSites.length) }}</strong>
         <el-button size="small" :loading="bulkBusy" @click="runBulk('enable')">{{ $t('sites.list.enable') }}</el-button>
         <el-button size="small" :loading="bulkBusy" @click="runBulk('disable')">{{ $t('sites.list.disable') }}</el-button>
         <el-button size="small" :loading="bulkBusy" @click="runBulk('apply')">{{ $t('siteApply.applyAgain') }}</el-button>
@@ -213,6 +213,9 @@ const filteredSites = computed(() => {
     .map(e => e.site)
 })
 
+// Bulk actions touch only what is on screen; a site hidden by the filter keeps its tick for later.
+const selectedSites = computed(() => filteredSites.value.filter(s => selected.value.includes(s.domain)))
+
 const liveText = computed(() =>
   search.value || stateFilter.value !== 'all'
     ? t('sites.list.shown', { n: filteredSites.value.length, total: sitesStore.sites.length })
@@ -295,8 +298,9 @@ watch(
 async function toggleEnabled(site: SiteInfo) {
   const enabled = site.enabled === false
   try {
-    await siteApplyStore.track(site.domain, () => setSiteEnabled(site.domain, enabled))
-    ElMessage.success(t(enabled ? 'sitesToast.enabled' : 'sitesToast.disabled', { domain: site.domain }))
+    const failed = await siteApplyStore.track(site.domain, () => setSiteEnabled(site.domain, enabled))
+    if (failed.length) ElMessage.warning(t('siteApply.someFailed', { n: failed.length }, failed.length))
+    else ElMessage.success(t(enabled ? 'sitesToast.enabled' : 'sitesToast.disabled', { domain: site.domain }))
     await sitesStore.load()
   } catch (e) {
     ElMessage.error(t('sitesToast.toggleFailed', { err: errorMessage(e) }))
@@ -336,7 +340,7 @@ async function confirmDelete(domains: string[]): Promise<boolean> {
   const single = domains.length === 1
   try {
     await ElMessageBox.confirm(
-      single ? t('sitesToast.deleteConfirm', { domain: domains[0] }) : t('sites.bulk.deleteConfirm', { n: domains.length }, domains.length),
+      single ? t('sitesToast.deleteConfirm', { domain: domains[0] }) : t('sites.bulk.deleteConfirm', { n: domains.length, domains: domains.join(', ') }, domains.length),
       t('sites.delete'),
       { type: 'warning', confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), confirmButtonClass: 'el-button--danger' },
     )
@@ -344,15 +348,21 @@ async function confirmDelete(domains: string[]): Promise<boolean> {
     return false
   }
   let failed = 0
+  let incomplete = 0
   for (const domain of domains) {
-    try { await sitesStore.remove(domain) } catch (e) {
+    try {
+      const leftovers = await sitesStore.remove(domain)
+      if (leftovers.length) {
+        incomplete++
+        ElMessage.warning({ message: t('sitesToast.deletedLeftovers', { domain, list: leftovers.join('; ') }), duration: 8000, showClose: true })
+      }
+    } catch (e) {
       failed++
       ElMessage.error(t('sitesToast.deleteFailed', { err: `${domain}: ${errorMessage(e)}` }))
     }
   }
-  if (failed < domains.length) {
-    ElMessage.success(single ? t('sitesToast.deleted', { domain: domains[0] }) : t('sites.bulk.deleted', { n: domains.length - failed }, domains.length - failed))
-  }
+  const clean = domains.length - failed - incomplete
+  if (clean) ElMessage.success(single ? t('sitesToast.deleted', { domain: domains[0] }) : t('sites.bulk.deleted', { n: clean }, clean))
   return true
 }
 
@@ -385,12 +395,12 @@ async function reapplyAll() {
 }
 
 async function runBulk(kind: 'enable' | 'disable' | 'apply' | 'delete') {
-  const targets = sitesStore.sites.filter(s => selected.value.includes(s.domain))
+  const targets = selectedSites.value
   if (!targets.length) return
   bulkBusy.value = true
   try {
     if (kind === 'delete') {
-      if (await confirmDelete(targets.map(s => s.domain))) selected.value = []
+      await confirmDelete(targets.map(s => s.domain))
       return
     }
     let failed = 0
@@ -409,8 +419,7 @@ async function runBulk(kind: 'enable' | 'disable' | 'apply' | 'delete') {
       }
     }
     if (kind !== 'apply') {
-      await sitesStore.load()
-      // Switching a site answers with the site only; the outcome of its steps is in the apply status.
+      try { await sitesStore.load() } catch { /* the list keeps its rows; the outcome below still counts */ }
       await siteApplyStore.hydrate()
     }
     for (const domain of done) {

@@ -1263,7 +1263,9 @@ internal static class DatabaseEndpoints
                 if (result.ExitCode != 0)
                     return Results.BadRequest(new { error = result.StandardError.Trim() });
                 RecordDatabaseChange(history, dbName, existedBefore, dropped: false);
-                return Results.Created($"/api/databases/{dbName}", new { name = dbName });
+                return existedBefore == true
+                    ? Results.Ok(new { name = dbName, existed = true })
+                    : Results.Created($"/api/databases/{dbName}", new { name = dbName, existed = false });
             }
             catch (Exception ex)
             {

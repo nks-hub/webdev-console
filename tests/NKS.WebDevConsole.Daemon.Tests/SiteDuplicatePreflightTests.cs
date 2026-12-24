@@ -11,6 +11,27 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 public sealed class SiteDuplicatePreflightTests
 {
     [Fact]
+    public void ProjectRoot_IsTheFolderAboveTheWebFolder_UnlessItHoldsOtherSites()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "nks-dup-" + Guid.NewGuid().ToString("N"));
+        var docRoot = Path.Combine(root, "shop", "public");
+        try
+        {
+            Directory.CreateDirectory(docRoot);
+            // Without a project file the folder above is just a folder.
+            Assert.Equal(docRoot, SiteDuplicatePreflight.ProjectRoot(docRoot, []));
+
+            File.WriteAllText(Path.Combine(root, "shop", "composer.json"), "{}");
+            var alt = docRoot.Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "/";
+            Assert.Equal(Path.Combine(root, "shop"), SiteDuplicatePreflight.ProjectRoot(alt, [docRoot, ""]));
+            Assert.Equal(docRoot, SiteDuplicatePreflight.ProjectRoot(docRoot, [Path.Combine(root, "shop", "blog")]));
+            // A site served from the project folder itself.
+            Assert.Equal(Path.Combine(root, "shop"), SiteDuplicatePreflight.ProjectRoot(Path.Combine(root, "shop") + Path.DirectorySeparatorChar, []));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void FindPathTooLong_NoEntries_ReturnsNull()
     {
         var result = SiteDuplicatePreflight.FindPathTooLong(

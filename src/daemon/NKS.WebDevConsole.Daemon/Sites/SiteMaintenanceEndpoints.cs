@@ -70,7 +70,7 @@ internal static class SiteMaintenanceEndpoints
                     }
                 }
                 if (imported.Count > 0) await orchestrator.ReloadWebServerAsync();
-                await orchestrator.UpdateHostsAfterBatchAsync(done);
+                done = await orchestrator.UpdateHostsAfterBatchAsync(done);
                 applied.AddRange(done.Select(r => new { domain = r.Domain, ok = r.Success, steps = r.Steps }));
                 return Results.Ok(new { count = imported.Count, imported, applied });
             }
@@ -96,7 +96,7 @@ internal static class SiteMaintenanceEndpoints
                 }
             }
             await orchestrator.ReloadWebServerAsync();
-            await orchestrator.UpdateHostsAfterBatchAsync(done);
+            done = await orchestrator.UpdateHostsAfterBatchAsync(done);
             results.AddRange(done.Select(r => new { domain = r.Domain, ok = r.Success, steps = r.Steps }));
             return Results.Ok(results);
         });

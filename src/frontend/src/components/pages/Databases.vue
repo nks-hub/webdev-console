@@ -264,7 +264,7 @@ import { useI18n } from 'vue-i18n'
 import { formatBytes as formatBytesLocale } from '../../utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Plus, Key, Upload, Download, Delete, Grid, DataLine, List, Operation } from '@element-plus/icons-vue'
-import { daemonBaseUrl, daemonAuthHeaders as authHeaders, startService, DaemonError } from '../../api/daemon'
+import { createDatabase as requestDatabase, daemonBaseUrl, daemonAuthHeaders as authHeaders, startService, DaemonError } from '../../api/daemon'
 import { errorMessage } from '../../utils/errors'
 import { useDaemonStore } from '../../stores/daemon'
 import DatabaseTreePane from './databases/DatabaseTreePane.vue'
@@ -662,13 +662,9 @@ async function createDatabase() {
   const name = newDbName.value.trim()
   creating.value = true
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ name }),
-    })
-    if (!r.ok) throw await httpError(r)
-    ElMessage.success(t('databases.createdToast', { name }))
+    const { existed } = await requestDatabase(name)
+    if (existed) ElMessage.info(t('databases.existedToast', { name }))
+    else ElMessage.success(t('databases.createdToast', { name }))
     newDbName.value = ''
     showCreateDialog.value = false
     await loadDatabases()

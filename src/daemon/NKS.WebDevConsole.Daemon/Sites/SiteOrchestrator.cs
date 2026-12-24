@@ -2,9 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Models;
+using NKS.WebDevConsole.Daemon.Hosts;
 using NKS.WebDevConsole.Daemon.Plugin;
 using NKS.WebDevConsole.Daemon.Services;
-using System.Text;
 
 namespace NKS.WebDevConsole.Daemon.Sites;
 
@@ -16,11 +16,8 @@ namespace NKS.WebDevConsole.Daemon.Sites;
 /// </summary>
 public sealed class SiteOrchestrator
 {
-    internal const string HostsBlockBegin = "# BEGIN NKS WebDev Console";
-    internal const string HostsBlockEnd = "# END NKS WebDev Console";
-    // UTF-8 without BOM: ASCII rewrote non-ASCII text in the user's own hosts
-    // lines (comments in Czech, IDN notes) as '?'.
-    private static readonly Encoding HostsFileEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    internal const string HostsBlockBegin = ManagedHostsBlock.Begin;
+    internal const string HostsBlockEnd = ManagedHostsBlock.End;
 
     private readonly ILogger<SiteOrchestrator> _logger;
     private readonly IServiceProvider _sp;
@@ -89,7 +86,13 @@ public sealed class SiteOrchestrator
             {
                 var result = new SiteApplyResult(site.Domain);
                 await WriteVhostAsync(apache, site, result, CancellationToken.None);
-                if (!result.Success) await PublishApplyResultAsync(result);
+                // Only the vhost was written, so the other steps keep their last outcome. A vhost
+                // that failed before and works now has to be announced too.
+                _lastApply.TryGetValue(site.Domain, out var last);
+                if (result.Success && last?.Steps.Any(s => s is { Name: "vhost", Status: SiteApplyStep.Failed }) != true) continue;
+                var merged = last?.Without("vhost") ?? new SiteApplyResult(site.Domain);
+                merged.Add(result.Steps);
+                await PublishApplyResultAsync(merged);
             }
             finally
             {
@@ -141,6 +144,18 @@ public sealed class SiteOrchestrator
         await gate.WaitAsync(ct);
         try
         {
+            // The site may have been changed or deleted since the caller read it: a batch works
+            // through a list, and two saves may arrive here in the opposite order.
+            if (_sp.GetService<SiteManager>() is { } registry)
+            {
+                if (registry.Get(site.Domain) is not { } current)
+                {
+                    var gone = new SiteApplyResult(site.Domain);
+                    gone.Skip("vhost", "the site no longer exists");
+                    return gone;
+                }
+                site = current;
+            }
             return await ApplyCoreAsync(site, ct, reloadWebServer, updateHosts);
         }
         finally
@@ -161,6 +176,7 @@ public sealed class SiteOrchestrator
                 result.Fail(step, detail);
             if (!failures.Any(f => f.Step == "vhost"))
                 result.Ok("vhost", "site disabled — vhosts removed");
+            await StopNodeAsync("StopSiteAsync", site.Domain, ct);
             await SyncCloudflareStepAsync(site.Domain, result, ct);
             _logger.LogInformation("Site {Domain} is disabled — vhost removal finished ({Failed} failed step(s))",
                 site.Domain, failures.Count);
@@ -171,8 +187,7 @@ public sealed class SiteOrchestrator
         // 0. Auto-detect PHP version from .php-version file in docroot
         // (Herd/Valet zero-config model). Only overrides when the user
         // hasn't explicitly set a version AND a .php-version file exists.
-        if ((string.IsNullOrEmpty(site.PhpVersion) || site.PhpVersion == "none")
-            && site.NodeUpstreamPort == 0)
+        if (string.IsNullOrEmpty(site.PhpVersion) && site.NodeUpstreamPort == 0)
         {
             var detected = SiteManager.DetectPhpVersion(site.DocumentRoot);
             if (detected is not null)
@@ -181,8 +196,11 @@ public sealed class SiteOrchestrator
                     detected, site.Domain);
                 site.PhpVersion = detected;
                 // Persist so the site config reflects the auto-detected version
-                var sm = _sp.GetRequiredService<SiteManager>();
-                await sm.UpdateAsync(site);
+                try { await _sp.GetRequiredService<SiteManager>().UpdateAsync(site); }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("Cannot save the detected PHP version of {Domain}: {Error}", site.Domain, ex.Message);
+                }
             }
         }
 
@@ -199,6 +217,9 @@ public sealed class SiteOrchestrator
             {
                 var pluginLoader = _sp.GetService<PluginLoader>();
                 var sslPlugin = pluginLoader?.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.ssl");
+                if (sslPlugin is not null && _sp.GetService<NKS.WebDevConsole.Daemon.Binaries.BinaryManager>() is { } binaries)
+                    await NKS.WebDevConsole.Daemon.Ssl.SslEndpoints.EnsurePluginSeesMkcertAsync(
+                        sslPlugin.Instance, binaries.ListInstalled("mkcert").Count > 0);
                 var aliasesForCert = site.Aliases ?? Array.Empty<string>();
                 var certDir = Path.Combine(NKS.WebDevConsole.Core.Services.WdcPaths.SslRoot, "sites", site.Domain);
                 if (sslPlugin != null && ExistingCertCovers(certDir, site.Domain, aliasesForCert, DateTime.UtcNow,
@@ -369,16 +390,7 @@ public sealed class SiteOrchestrator
         else
         {
             // If site was previously a Node site but switched to Static/PHP, stop the orphaned process
-            var nodeModule2 = modules.FirstOrDefault(m =>
-                m.ServiceId.Equals("node", StringComparison.OrdinalIgnoreCase));
-            if (nodeModule2 is not null)
-            {
-                try
-                {
-                    await InvokeAsync(nodeModule2, "StopSiteAsync", new object[] { site.Domain, ct });
-                }
-                catch { /* best-effort cleanup */ }
-            }
+            await StopNodeAsync("StopSiteAsync", site.Domain, ct);
         }
 
         // 4. Hosts file — add domain + aliases to system hosts (requires elevation on Windows/macOS/Linux)
@@ -426,13 +438,27 @@ public sealed class SiteOrchestrator
     {
         try
         {
-            await SyncCloudflareIfConfiguredAsync(ct);
+            if (await SyncCloudflareIfConfiguredAsync(ct) is not { } outcome) return;
+            var failures = outcome.Failures.Where(f => string.Equals(f.Domain, domain, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (failures.Count > 0)
+                result.Fail("cloudflare", string.Join("; ", failures.Select(f => f.Name == f.Domain ? f.Error : $"{f.Name}: {f.Error}")));
+            else if (outcome.Published.FirstOrDefault(h => string.Equals(h.Domain, domain, StringComparison.OrdinalIgnoreCase)) is { } host)
+                result.Ok("cloudflare", host.Name);
         }
         catch (Exception ex)
         {
             _logger.LogWarning("Cloudflare sync failed for {Domain}: {Error}", domain, ex.Message);
             result.Fail("cloudflare", ex.Message);
         }
+    }
+
+    /// <summary>Stops (or forgets) a site's Node.js process; an app that keeps running would hold its port.</summary>
+    private async Task StopNodeAsync(string method, string domain, CancellationToken ct)
+    {
+        var node = _sp.GetServices<IServiceModule>().FirstOrDefault(m => m.ServiceId.Equals("node", StringComparison.OrdinalIgnoreCase));
+        if (node is null) return;
+        try { await InvokeAsync(node, method, new object[] { domain, ct }); }
+        catch (Exception ex) { _logger.LogDebug(ex, "{Method} of {Domain} failed", method, domain); }
     }
 
     /// <summary>State of a site's Node.js process, or null when the plugin does not report one.</summary>
@@ -473,14 +499,14 @@ public sealed class SiteOrchestrator
     /// full ingress — handles the edge case where the user disables a
     /// site's tunnel and the rule must be removed from the tunnel config.
     /// </summary>
-    private async Task SyncCloudflareIfConfiguredAsync(CancellationToken ct)
+    private async Task<NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.Outcome?> SyncCloudflareIfConfiguredAsync(CancellationToken ct)
     {
         var pluginLoader = _sp.GetService<PluginLoader>();
         var cfPlugin = pluginLoader?.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.cloudflare");
         if (cfPlugin == null)
         {
             _logger.LogDebug("Cloudflare plugin not loaded — skipping auto-sync");
-            return;
+            return null;
         }
 
         // Resolve CloudflareApi + CloudflareConfig from the plugin's DI container.
@@ -491,7 +517,7 @@ public sealed class SiteOrchestrator
         if (apiType == null || cfgType == null)
         {
             _logger.LogDebug("Cloudflare plugin types not found");
-            return;
+            return null;
         }
 
         var api = _sp.GetService(apiType);
@@ -499,7 +525,7 @@ public sealed class SiteOrchestrator
         if (api == null || cfg == null)
         {
             _logger.LogDebug("Cloudflare services not registered in DI");
-            return;
+            return null;
         }
 
         var tunnelId = cfgType.GetProperty("TunnelId")?.GetValue(cfg) as string;
@@ -507,17 +533,18 @@ public sealed class SiteOrchestrator
         if (string.IsNullOrWhiteSpace(tunnelId) || string.IsNullOrWhiteSpace(accountId))
         {
             _logger.LogDebug("Cloudflare tunnel not set up — skipping sync");
-            return;
+            return null;
         }
 
         var outcome = await NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.RunAsync(
-            api, tunnelId, _sp.GetRequiredService<SiteManager>().Sites.Values,
+            api, tunnelId, _sp.GetRequiredService<SiteManager>(),
             NKS.WebDevConsole.Daemon.Cloudflare.CloudflareTunnelSync.WebServerPorts(_sp.GetServices<IServiceModule>()), ct);
         foreach (var host in outcome.Deleted)
             _logger.LogInformation("Deleted CNAME {Fqdn} of unpublished site {Domain}", host.Name, host.Domain);
         foreach (var failure in outcome.Failures)
             _logger.LogWarning("Cloudflare DNS update of {Fqdn} failed for {Domain}: {Error}", failure.Name, failure.Domain, failure.Error);
         _logger.LogInformation("Cloudflare sync complete: {Count} site(s) published", outcome.Published.Count);
+        return outcome;
     }
 
     /// <summary>
@@ -580,79 +607,42 @@ public sealed class SiteOrchestrator
     }
 
     /// <summary>
-    /// Removes a site: delete Apache vhost and reload Apache.
+    /// Takes a site deleted from the registry out of service: vhosts, Node.js process, per-site PHP
+    /// files, public address and hosts rows. Returns the outcome so the caller can report what stayed behind.
     /// </summary>
-    public async Task RemoveAsync(string domain, CancellationToken ct = default)
+    public async Task<SiteApplyResult> RemoveAsync(string domain, CancellationToken ct = default)
     {
-        _logger.LogInformation("Orchestrating removal of site {Domain}...", domain);
-        _lastApply.TryRemove(domain, out _);
-
-        var modules = _sp.GetServices<IServiceModule>().ToList();
-        var apacheModule = modules.FirstOrDefault(m =>
-            m.ServiceId.Equals("apache", StringComparison.OrdinalIgnoreCase));
-
-        if (apacheModule is not null)
-        {
-            try
-            {
-                await InvokeAsync(apacheModule, "RemoveVhostAsync", new object[] { domain, ct });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to remove vhost for {Domain}", domain);
-            }
-
-            try
-            {
-                var apacheStatus = await apacheModule.GetStatusAsync(ct);
-                if (apacheStatus.State == ServiceState.Running)
-                {
-                    await apacheModule.ReloadAsync(CancellationToken.None);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to reload Apache after removing {Domain}", domain);
-            }
-        }
-
-        // Stop any Node.js process for the removed site
-        var nodeModule = modules.FirstOrDefault(m =>
-            m.ServiceId.Equals("node", StringComparison.OrdinalIgnoreCase));
-        if (nodeModule is not null)
-        {
-            try
-            {
-                await InvokeAsync(nodeModule, "RemoveSiteAsync", new object[] { domain, ct });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Node process cleanup for removed site {Domain}", domain);
-            }
-        }
-
-        // Strip the removed site's rule from the tunnel ingress so a stale
-        // CNAME no longer resolves to a 502.
+        var gate = _applyLocks.GetOrAdd(domain, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
         try
         {
-            await SyncCloudflareIfConfiguredAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Cloudflare sync after remove failed: {Error}", ex.Message);
-        }
+            var result = new SiteApplyResult(domain);
+            // Created again under the same name while this waited for its turn.
+            if (_sp.GetService<SiteManager>()?.Get(domain) is not null) return result;
 
-        try
-        {
-            await UpdateHostsBlockAsync(Array.Empty<string>(), ct);
+            _logger.LogInformation("Orchestrating removal of site {Domain}...", domain);
+            _lastApply.TryRemove(domain, out _);
+            foreach (var (step, detail) in await RemoveVhostsForDisabledSiteAsync(domain, reloadWebServer: true, ct))
+                result.Fail(step, detail);
+            await StopNodeAsync("RemoveSiteAsync", domain, ct);
+            _sp.GetService<SitePhpIniWriter>()?.Remove(domain);
+            await SyncCloudflareStepAsync(domain, result, ct);
+            try
+            {
+                AddHostsStep(result, await UpdateHostsFileAsync([], ct));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Hosts file cleanup failed for {Domain}: {Error}", domain, ex.Message);
+                result.Fail("hosts", ex.Message);
+            }
+            _logger.LogInformation("Site {Domain} removed ({Failed} failed step(s))", domain, result.Steps.Count(s => s.Status == SiteApplyStep.Failed));
+            return result;
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.LogWarning("Hosts file cleanup failed for {Domain} (may need admin elevation): {Error}",
-                domain, ex.Message);
+            gate.Release();
         }
-
-        _logger.LogInformation("Site {Domain} removed", domain);
     }
 
     /// <summary>
@@ -717,12 +707,13 @@ public sealed class SiteOrchestrator
 
     /// <summary>
     /// Writes the hosts file once for sites applied with <c>updateHosts: false</c>, puts the
-    /// outcome into their results and announces the ones that failed because of it.
+    /// outcome into their results, announces those and returns the list with them.
     /// </summary>
-    public async Task UpdateHostsAfterBatchAsync(IReadOnlyCollection<SiteApplyResult> applied)
+    public async Task<List<SiteApplyResult>> UpdateHostsAfterBatchAsync(IReadOnlyCollection<SiteApplyResult> applied)
     {
-        var pending = applied.Where(r => r.Steps.Any(s => s is { Name: "hosts", Status: SiteApplyStep.Skipped })).ToList();
-        if (pending.Count == 0) return;
+        static bool Pending(SiteApplyResult r) => r.Steps.Any(s => s is { Name: "hosts", Status: SiteApplyStep.Skipped });
+        var pending = applied.Where(Pending).ToList();
+        if (pending.Count == 0) return [.. applied];
         HostsUpdateOutcome outcome;
         try
         {
@@ -733,12 +724,18 @@ public sealed class SiteOrchestrator
             _logger.LogWarning("[hosts] update after applying {Count} sites failed: {Error}", pending.Count, ex.Message);
             outcome = HostsUpdateOutcome.Failed;
         }
-        foreach (var result in pending)
+        var results = new List<SiteApplyResult>();
+        foreach (var result in applied)
         {
-            result.Clear("hosts");
-            AddHostsStep(result, outcome);
-            if (outcome == HostsUpdateOutcome.Failed) await PublishApplyResultAsync(result);
+            if (!Pending(result)) { results.Add(result); continue; }
+            var final = result.Without("hosts");
+            AddHostsStep(final, outcome);
+            results.Add(final);
+            // Applied again or deleted meanwhile: that outcome is newer than this one.
+            if (_lastApply.TryGetValue(result.Domain, out var last) && ReferenceEquals(last, result))
+                await PublishApplyResultAsync(final);
         }
+        return results;
     }
 
     private static void AddHostsStep(SiteApplyResult result, HostsUpdateOutcome outcome)
@@ -756,27 +753,25 @@ public sealed class SiteOrchestrator
 
     /// <summary>
     /// Collects all domains from all sites and writes them into the managed block of the hosts file.
-    /// Uses PowerShell with -Verb RunAs (UAC elevation) on Windows — ONLY when content would actually change.
+    /// Asks for elevation only when the content would actually change.
     /// </summary>
     private async Task<HostsUpdateOutcome> UpdateHostsFileAsync(IEnumerable<string> domainsToAdd, CancellationToken ct, bool includeSites = true)
     {
         // Shared with the hosts editor endpoints — see HostsFileWriter.
-        await NKS.WebDevConsole.Daemon.Hosts.HostsFileWriter.Gate.WaitAsync(ct);
+        await HostsFileWriter.Gate.WaitAsync(ct);
         try
         {
             return await UpdateHostsFileCoreAsync(domainsToAdd, includeSites, ct);
         }
         finally
         {
-            NKS.WebDevConsole.Daemon.Hosts.HostsFileWriter.Gate.Release();
+            HostsFileWriter.Gate.Release();
         }
     }
 
     private async Task<HostsUpdateOutcome> UpdateHostsFileCoreAsync(IEnumerable<string> domainsToAdd, bool includeSites, CancellationToken ct)
     {
-        var hostsPath = OperatingSystem.IsWindows()
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts")
-            : "/etc/hosts";
+        var hostsPath = HostsFileWriter.SystemPath;
 
         // Collect ALL managed domains (existing + new) so we can write the complete block.
         // Wildcard aliases (*.myapp.loc) are valid in Apache ServerAlias and mkcert certs but
@@ -823,215 +818,29 @@ public sealed class SiteOrchestrator
                 skippedWildcards.Count, string.Join(", ", skippedWildcards));
         }
 
-        // EARLY EXIT: read hosts file without elevation (most users can read it) and check if
-        // every required domain already maps to 127.0.0.1. If so, no UAC prompt is needed.
-        try
+        // Every user may read the hosts file, so an unchanged one needs no elevation prompt.
+        var (existing, encoding) = await HostsFileWriter.ReadAsync(hostsPath, ct);
+        if (AllDomainsAlreadyMapped(existing, allDomains))
         {
-            var existing = await File.ReadAllTextAsync(hostsPath, ct);
-            if (AllDomainsAlreadyMapped(existing, allDomains))
-            {
-                _logger.LogInformation("[hosts] already contains all {Count} managed domains — skipping elevation", allDomains.Count);
-                return HostsUpdateOutcome.Unchanged;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug("Hosts file pre-check failed ({Error}) — proceeding with elevated write", ex.Message);
+            _logger.LogInformation("[hosts] already contains all {Count} managed domains — skipping elevation", allDomains.Count);
+            return HostsUpdateOutcome.Unchanged;
         }
 
-        // ESCAPE HATCH for CI/e2e/autonomous runs: NKS_WDC_SKIP_HOSTS_UAC=1 skips the UAC
-        // prompt and logs what *would* have been written. This lets the integration test
-        // harness exercise the full site-creation code path without a human clicking UAC.
-        // NEVER set this in a normal interactive session — sites created this way won't
-        // resolve via DNS until the user re-runs reapply-all after elevating.
-        if (EnvFlags.IsTruthy(Environment.GetEnvironmentVariable("NKS_WDC_SKIP_HOSTS_UAC")))
+        var outcome = await HostsFileWriter.SaveAsync(hostsPath, RewriteManagedHostsContent(existing, allDomains), encoding, _logger, ct);
+        if (outcome == HostsWriteOutcome.Written)
+            _logger.LogInformation("[hosts] wrote {Count} entries: {List}", allDomains.Count, string.Join(", ", allDomains));
+        return outcome switch
         {
-            _logger.LogWarning(
-                "NKS_WDC_SKIP_HOSTS_UAC=1 is set — hosts file write skipped for {Count} domain(s). " +
-                "This is intended for CI/e2e tests only.",
-                allDomains.Count);
-            return HostsUpdateOutcome.Skipped;
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            // macOS/Linux: try direct write first (works when daemon runs as root or
-            // /etc/hosts is unexpectedly world-writable). If blocked, escalate via
-            // osascript (macOS) or pkexec (Linux) so the user gets a single native
-            // TouchID / password prompt per site-save.
-            try
-            {
-                await WriteHostsFileDirectAsync(hostsPath, allDomains, ct);
-                return HostsUpdateOutcome.Written;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                _logger.LogInformation("[hosts] direct write to {Path} denied — requesting elevation prompt for /etc/hosts write", hostsPath);
-            }
-            catch (IOException ex) when (IsPermissionDenied(ex))
-            {
-                _logger.LogInformation("[hosts] direct write to {Path} failed with permission error — requesting elevation prompt", hostsPath);
-            }
-
-            var ok = await WriteHostsFileWithElevationAsync(hostsPath, allDomains, ct);
-            if (ok)
-                _logger.LogInformation("[hosts] wrote {Count} entries via elevation: {List}", allDomains.Count, string.Join(", ", allDomains));
-            else
-                _logger.LogWarning("[hosts] elevation declined or failed — hosts file NOT updated. Sites will not resolve until the user runs NKS WDC with sudo or re-approves the prompt.");
-            return ok ? HostsUpdateOutcome.Written : HostsUpdateOutcome.Failed;
-        }
-
-        // FAST PATH: if the daemon is already running elevated (app manifest
-        // or admin shell), write the hosts file directly. Skips the
-        // PowerShell-Verb-RunAs ceremony, eliminating one UAC prompt per
-        // site during startup auto-reapply. Without this the daemon would
-        // spam N UAC prompts for N sites even when already admin.
-        if (IsCurrentProcessElevated())
-        {
-            _logger.LogInformation("Daemon is elevated — writing hosts file directly (no UAC spawn)");
-            try
-            {
-                await WriteHostsFileDirectAsync(hostsPath, allDomains, ct);
-                return HostsUpdateOutcome.Written;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Direct hosts write failed despite elevation — falling back to PowerShell");
-            }
-        }
-
-        // Build PowerShell command that writes managed block with elevation
-        var entries = string.Join("\\n", allDomains.Select(d => $"127.0.0.1\\t{d}"));
-        var psScript = $@"
-$hostsPath = '{hostsPath.Replace("'", "''")}'
-$begin = '{HostsBlockBegin}'
-$end = '{HostsBlockEnd}'
-$block = @""
-$begin
-{string.Join(Environment.NewLine, allDomains.Select(d => $"127.0.0.1\t{d}"))}
-$end
-""@
-
-# SAFETY: Read existing hosts file — ABORT completely if cannot read
-try {{
-    $content = Get-Content $hostsPath -Raw -ErrorAction Stop
-}} catch {{
-    Write-Error ""Cannot read hosts file: $_""
-    exit 1
-}}
-if ($null -eq $content -or $content.Length -eq 0) {{
-    Write-Error 'Hosts file is empty or unreadable — refusing to write'
-    exit 1
-}}
-
-# Rotate backups: keep last 5 versions (.wdc-backup.1 through .wdc-backup.5)
-for ($i = 4; $i -ge 1; $i--) {{
-    $src = ""$hostsPath.wdc-backup.$i""
-    $dst = ""$hostsPath.wdc-backup.$($i+1)""
-    if (Test-Path $src) {{ Move-Item $src $dst -Force }}
-}}
-Copy-Item $hostsPath ""$hostsPath.wdc-backup.1"" -Force
-
-# Snapshot original non-managed lines for post-write sanity check
-$originalLines = $content -split ""`r?`n""
-$inManagedBlock = $false
-$nonManagedOriginal = @()
-foreach ($ln in $originalLines) {{
-    if ($ln -match [regex]::Escape($begin)) {{ $inManagedBlock = $true; continue }}
-    if ($ln -match [regex]::Escape($end)) {{ $inManagedBlock = $false; continue }}
-    if (-not $inManagedBlock) {{ $nonManagedOriginal += $ln }}
-}}
-
-# Find existing managed block — find end AFTER begin, not from beginning
-$bi = $content.IndexOf($begin)
-if ($bi -ge 0) {{
-    $ei = $content.IndexOf($end, $bi)
-}} else {{
-    $ei = -1
-}}
-if ($bi -ge 0 -and $ei -ge 0) {{
-    # Replace ONLY the managed block, preserve everything before and after
-    $before = $content.Substring(0, $bi)
-    $after = $content.Substring($ei + $end.Length)
-    $newContent = $before.TrimEnd() + ""`r`n"" + $block + $after
-}} else {{
-    # No existing block — APPEND to end, never overwrite existing content
-    $newContent = $content.TrimEnd() + ""`r`n`r`n"" + $block + ""`r`n""
-}}
-
-# SANITY: every original non-managed, non-empty line MUST still appear in new content
-foreach ($origLine in $nonManagedOriginal) {{
-    $trimmed = $origLine.Trim()
-    if ($trimmed.Length -eq 0) {{ continue }}
-    if ($newContent -notmatch [regex]::Escape($trimmed)) {{
-        Write-Error ""SAFETY ABORT: original line would be lost: $trimmed""
-        exit 2
-    }}
-}}
-
-# SANITY: new content must not be drastically smaller than original
-if ($newContent.Length -lt ($content.Length / 4)) {{
-    Write-Error ""SAFETY ABORT: new content is suspiciously small (orig=$($content.Length), new=$($newContent.Length))""
-    exit 3
-}}
-
-Set-Content -Path $hostsPath -Value $newContent -Encoding ASCII -Force
-ipconfig /flushdns | Out-Null
-";
-        // Write script to temp file and execute with elevation
-        // Random name + CreateNew so nothing can pre-create or predict the path,
-        // and the file is held open with read-only sharing while the elevated
-        // PowerShell runs, so another process cannot swap its contents between
-        // the write and the UAC-approved execution.
-        var scriptPath = Path.Combine(Path.GetTempPath(), $"nks-wdc-hosts-update-{Guid.NewGuid():N}.ps1");
-        await NKS.WebDevConsole.Daemon.Config.SecretFile.WriteAllTextAsync(scriptPath, psScript, ct);
-        using var scriptLock = new FileStream(scriptPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-
-        var psi = new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = "powershell.exe",
-            Arguments = $"-ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
-            UseShellExecute = true,
-            Verb = "runas",
+            HostsWriteOutcome.Written => HostsUpdateOutcome.Written,
+            HostsWriteOutcome.Skipped => HostsUpdateOutcome.Skipped,
+            _ => HostsUpdateOutcome.Failed,
         };
-
-        try
-        {
-            // `using` so the elevated PowerShell's OS handle releases
-            // after WaitForExitAsync — previously leaked on every hosts
-            // update (UAC-elevated invocation so the daemon inherits the
-            // child's handle table entry and keeps it alive until GC).
-            using var proc = System.Diagnostics.Process.Start(psi);
-            if (proc is null) return HostsUpdateOutcome.Failed;
-            // Not cancellable: the script would be gone when the user agrees later.
-            await proc.WaitForExitAsync(CancellationToken.None);
-            if (proc.ExitCode == 0)
-            {
-                _logger.LogInformation("Hosts file updated with {Count} domains", allDomains.Count);
-                return HostsUpdateOutcome.Written;
-            }
-            _logger.LogWarning("Hosts update script exited with code {Code}", proc.ExitCode);
-            return HostsUpdateOutcome.Failed;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Hosts file write failed: {Error}. Try running NKS WDC as administrator.", ex.Message);
-            return HostsUpdateOutcome.Failed;
-        }
-        finally
-        {
-            scriptLock.Dispose();
-            try { File.Delete(scriptPath); } catch { /* best effort */ }
-        }
     }
 
     /// <summary>
     /// Checks whether the hosts file already matches the required domains: every one maps to 127.0.0.1
-    /// and the WDC block holds nothing else, so a domain left behind by a deleted site forces a rewrite.
+    /// or has a row in the WDC block, and the block holds nothing else, so a domain left behind by a
+    /// deleted site forces a rewrite.
     /// Works line-by-line, ignoring comments and whitespace. Used to skip UAC elevation when no write is needed.
     /// </summary>
     private static bool AllDomainsAlreadyMapped(string hostsContent, HashSet<string> requiredDomains)
@@ -1051,329 +860,21 @@ ipconfig /flushdns | Out-Null
 
         var mapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var managed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var inManagedBlock = false;
-        foreach (var rawLine in hostsContent.Split('\n'))
+        foreach (var entry in HostsEndpoints.ParseHostsEntries(hostsContent))
         {
-            var line = rawLine.Trim();
-            if (line.Contains(HostsBlockBegin, StringComparison.Ordinal)) { inManagedBlock = true; continue; }
-            if (line.Contains(HostsBlockEnd, StringComparison.Ordinal)) { inManagedBlock = false; continue; }
-            if (line.Length == 0 || line.StartsWith("#")) continue;
-
-            // Drop any inline comment BEFORE tokenising — a line like
-            // "127.0.0.1 foo.com # disabled bar.com" must not count bar.com as mapped.
-            var commentIdx = line.IndexOf('#');
-            if (commentIdx >= 0) line = line.Substring(0, commentIdx).TrimEnd();
-            if (line.Length == 0) continue;
-
-            // split on whitespace/tabs: first token IP, remaining tokens are hostnames
-            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2) continue;
-            var ip = parts[0];
-            if (ip != "127.0.0.1" && ip != "::1") continue;
-            for (int i = 1; i < parts.Length; i++)
-            {
-                var host = parts[i];
-                if (host.Length == 0) continue;
-                mapped.Add(host);
-                if (inManagedBlock) managed.Add(host);
-            }
+            var toThisPc = entry.Enabled && entry.Ip is "127.0.0.1" or "::1";
+            // In the WDC block a row the user turned off or sent elsewhere is their choice.
+            if (toThisPc || entry.Source == "wdc") mapped.Add(entry.Hostname);
+            if (toThisPc && entry.Source == "wdc") managed.Add(entry.Hostname);
         }
 
         return requiredDomains.All(mapped.Contains) && managed.All(requiredDomains.Contains);
     }
 
-    private async Task WriteHostsFileDirectAsync(string hostsPath, HashSet<string> allDomains, CancellationToken ct)
-    {
-        var content = await File.ReadAllTextAsync(hostsPath, ct);
-        var newContent = RewriteManagedHostsContent(content, allDomains);
-
-        RotateHostsBackups(hostsPath);
-        await NKS.WebDevConsole.Daemon.Hosts.HostsFileWriter.WriteAsync(hostsPath, newContent, HostsFileEncoding, ct);
-        await FlushDnsCacheAsync(ct);
-
-        _logger.LogInformation("[hosts] wrote {Count} entries directly to {Path}: {List}",
-            allDomains.Count, hostsPath, string.Join(", ", allDomains));
-    }
-
-    /// <summary>
-    /// Writes the hosts file via a native elevation prompt on macOS (osascript's
-    /// <c>with administrator privileges</c> TouchID/password dialog) or Linux
-    /// (pkexec on desktop sessions). Uses <see cref="ProcessStartInfo.ArgumentList"/>
-    /// so tmp/dest paths are passed as discrete args and never interpolated into
-    /// a shell string — avoids the double-quote-escaping fragility that bit the
-    /// previous plugin helper. Returns true when the user approved and the copy
-    /// succeeded, false on cancel/failure.
-    /// </summary>
-    private async Task<bool> WriteHostsFileWithElevationAsync(string hostsPath, HashSet<string> allDomains, CancellationToken ct)
-    {
-        string tmp = Path.Combine(Path.GetTempPath(), $"nks-wdc-hosts.{Guid.NewGuid():N}");
-        try
-        {
-            string existing;
-            try { existing = await File.ReadAllTextAsync(hostsPath, ct); }
-            catch (Exception ex)
-            {
-                _logger.LogWarning("[hosts] cannot read existing hosts file {Path}: {Err}", hostsPath, ex.Message);
-                return false;
-            }
-
-            string newContent;
-            try { newContent = RewriteManagedHostsContent(existing, allDomains); }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[hosts] refusing to write — safety check on managed-block rewrite failed");
-                return false;
-            }
-
-            await File.WriteAllTextAsync(tmp, newContent, HostsFileEncoding, ct);
-
-            if (OperatingSystem.IsMacOS())
-            {
-                // osascript -e 'do shell script "/bin/cp <tmp> <dest>" with prompt "..." with administrator privileges'
-                // We build the AppleScript once in managed code (with the real paths quoted via
-                // AppleScript's own 'quoted form of') and pass it as a SINGLE -e argument. Using
-                // ArgumentList means .NET emits one argv entry per item — no shell involved, no
-                // round of double-quote escaping, no risk of embedded spaces/quotes in the tmp
-                // path mangling the command.
-                var script =
-                    "do shell script \"/bin/cp \" & quoted form of \"" + EscapeForAppleScriptString(tmp) + "\" & \" \" & " +
-                    "quoted form of \"" + EscapeForAppleScriptString(hostsPath) + "\" " +
-                    "with prompt \"NKS WebDev Console needs permission to update " + EscapeForAppleScriptString(hostsPath) + ".\" " +
-                    "with administrator privileges";
-
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "/usr/bin/osascript",
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                };
-                psi.ArgumentList.Add("-e");
-                psi.ArgumentList.Add(script);
-
-                _logger.LogInformation("[hosts] spawning osascript for TouchID/password prompt (tmp={Tmp})", tmp);
-                using var p = System.Diagnostics.Process.Start(psi);
-                if (p is null)
-                {
-                    _logger.LogWarning("[hosts] failed to spawn /usr/bin/osascript");
-                    return false;
-                }
-
-                // Not cancellable: the file to copy would be gone when the user agrees later.
-                await p.WaitForExitAsync(CancellationToken.None);
-                if (p.ExitCode != 0)
-                {
-                    var err = (await p.StandardError.ReadToEndAsync(ct)).Trim();
-                    // exit 1 + "User canceled." is the TouchID-cancel / password-dismiss path.
-                    if (err.Contains("User canceled", StringComparison.OrdinalIgnoreCase)
-                        || err.Contains("(-128)", StringComparison.Ordinal))
-                        _logger.LogWarning("[hosts] user cancelled the elevation prompt: {Err}", err);
-                    else
-                        _logger.LogWarning("[hosts] osascript elevation failed (exit={Code}): {Err}", p.ExitCode, err);
-                    return false;
-                }
-
-                await FlushDnsCacheAsync(ct);
-                return true;
-            }
-
-            if (OperatingSystem.IsLinux())
-            {
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "pkexec",
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                };
-                psi.ArgumentList.Add("/bin/cp");
-                psi.ArgumentList.Add(tmp);
-                psi.ArgumentList.Add(hostsPath);
-
-                _logger.LogInformation("[hosts] spawning pkexec for desktop elevation (tmp={Tmp})", tmp);
-                using var p = System.Diagnostics.Process.Start(psi);
-                if (p is null) return false;
-                // Not cancellable: the file to copy would be gone when the user agrees later.
-                await p.WaitForExitAsync(CancellationToken.None);
-                if (p.ExitCode != 0)
-                {
-                    var err = (await p.StandardError.ReadToEndAsync(ct)).Trim();
-                    _logger.LogWarning("[hosts] pkexec elevation failed (exit={Code}): {Err}", p.ExitCode, err);
-                    return false;
-                }
-                await FlushDnsCacheAsync(ct);
-                return true;
-            }
-
-            return false;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "[hosts] elevation helper failed unexpectedly");
-            return false;
-        }
-        finally
-        {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best effort */ }
-        }
-    }
-
-    private static string EscapeForAppleScriptString(string value)
-    {
-        // AppleScript strings use backslash escapes for " and \ only.
-        return value.Replace("\\", "\\\\").Replace("\"", "\\\"");
-    }
-
-    private static bool IsPermissionDenied(IOException ex)
-    {
-        var m = ex.Message ?? string.Empty;
-        return m.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Access is denied", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("operation not permitted", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// True when the daemon process is running elevated (admin on Windows,
-    /// root on Unix). Used to skip the PowerShell-Verb-RunAs ceremony for
-    /// hosts-file writes when we already have the rights.
-    /// </summary>
-    private static bool IsCurrentProcessElevated()
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-#pragma warning disable CA1416 // WindowsIdentity only on Windows — we just checked.
-                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-                var principal = new System.Security.Principal.WindowsPrincipal(identity);
-                return principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-#pragma warning restore CA1416
-            }
-            // On Unix, check getuid() == 0
-            return Environment.UserName == "root";
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     internal static string RewriteManagedHostsContent(string content, IReadOnlyCollection<string> allDomains)
     {
-        var block = allDomains.Count == 0
-            ? string.Empty
-            : string.Join(Environment.NewLine,
-                new[] { HostsBlockBegin }
-                    .Concat(allDomains.Select(d => $"127.0.0.1\t{d}"))
-                    .Concat(new[] { HostsBlockEnd }));
-
-        var originalLines = content.Split(["\r\n", "\n"], StringSplitOptions.None);
-        var nonManagedOriginal = new List<string>();
-        var inManagedBlock = false;
-        foreach (var raw in originalLines)
-        {
-            if (raw.Contains(HostsBlockBegin, StringComparison.Ordinal))
-            {
-                inManagedBlock = true;
-                continue;
-            }
-            if (raw.Contains(HostsBlockEnd, StringComparison.Ordinal))
-            {
-                inManagedBlock = false;
-                continue;
-            }
-            if (!inManagedBlock)
-                nonManagedOriginal.Add(raw);
-        }
-
-        var beginIndex = content.IndexOf(HostsBlockBegin, StringComparison.Ordinal);
-        var endIndex = beginIndex >= 0
-            ? content.IndexOf(HostsBlockEnd, beginIndex, StringComparison.Ordinal)
-            : -1;
-
-        string newContent;
-        if (beginIndex >= 0 && endIndex >= 0)
-        {
-            var before = content[..beginIndex].TrimEnd();
-            var after = content[(endIndex + HostsBlockEnd.Length)..].TrimStart();
-            var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(before)) parts.Add(before);
-            if (!string.IsNullOrWhiteSpace(block)) parts.Add(block);
-            if (!string.IsNullOrWhiteSpace(after)) parts.Add(after);
-            newContent = parts.Count == 0
-                ? string.Empty
-                : string.Join($"{Environment.NewLine}{Environment.NewLine}", parts) + Environment.NewLine;
-        }
-        else if (string.IsNullOrWhiteSpace(block))
-        {
-            newContent = content;
-        }
-        else
-        {
-            newContent = content.TrimEnd() + $"{Environment.NewLine}{Environment.NewLine}{block}{Environment.NewLine}";
-        }
-
-        foreach (var originalLine in nonManagedOriginal)
-        {
-            var trimmed = originalLine.Trim();
-            if (trimmed.Length == 0) continue;
-            if (!newContent.Contains(trimmed, StringComparison.Ordinal))
-                throw new InvalidOperationException($"SAFETY ABORT: original line would be lost: {trimmed}");
-        }
-
-        if (content.Length > 0 && newContent.Length < (content.Length / 4))
-            throw new InvalidOperationException($"SAFETY ABORT: new content is suspiciously small (orig={content.Length}, new={newContent.Length})");
-
-        return newContent;
-    }
-
-    private static void RotateHostsBackups(string hostsPath)
-    {
-        for (var i = 4; i >= 1; i--)
-        {
-            var src = $"{hostsPath}.wdc-backup.{i}";
-            var dst = $"{hostsPath}.wdc-backup.{i + 1}";
-            if (File.Exists(src))
-                File.Move(src, dst, overwrite: true);
-        }
-
-        File.Copy(hostsPath, $"{hostsPath}.wdc-backup.1", overwrite: true);
-    }
-
-    private async Task FlushDnsCacheAsync(CancellationToken ct)
-    {
-        if (OperatingSystem.IsMacOS())
-        {
-            await RunBestEffortAsync("dscacheutil", "-flushcache", ct);
-            await RunBestEffortAsync("killall", "-HUP mDNSResponder", ct);
-            return;
-        }
-
-        if (OperatingSystem.IsLinux())
-        {
-            await RunBestEffortAsync("resolvectl", "flush-caches", ct);
-            await RunBestEffortAsync("systemd-resolve", "--flush-caches", ct);
-        }
-    }
-
-    private async Task RunBestEffortAsync(string fileName, string arguments, CancellationToken ct)
-    {
-        try
-        {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            });
-
-            if (process is not null)
-                await process.WaitForExitAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Best-effort command failed: {FileName} {Arguments}", fileName, arguments);
-        }
+        var parts = ManagedHostsBlock.Split(content, allDomains);
+        return ManagedHostsBlock.Compose(parts, ManagedHostsBlock.RowsFor(parts.Rows, allDomains));
     }
 
     /// <summary>

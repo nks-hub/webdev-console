@@ -934,7 +934,8 @@
     "folderPickerDesktopOnly": "Výběr složky je dostupný jen v desktopové aplikaci",
     "bindRequired": "Vyberte aspoň jednu IP adresu, nebo zvolte * pro všechny adresy.",
     "createdWithDb": "Web {domain} a databáze {db} jsou vytvořené",
-    "createdDbFailed": "Web {domain} vytvořen (vytvoření databáze selhalo)",
+    "createdDbFailed": "Web {domain} je vytvořený, databáze ne: {err}",
+    "createdDbExisted": "Web {domain} je vytvořený. Databáze {db} už existovala, nová nevznikla.",
     "createdSslMissing": "Web je vytvořen, ale certifikát pro HTTPS se nepodařilo vystavit. Nainstalujte mkcert a jeho certifikační autoritu na stránce SSL.",
     "created": "Web {domain} vytvořen",
     "createFailed": "Vytvoření selhalo: {err}",
@@ -942,6 +943,7 @@
     "noFramework": "Žádný framework nerozpoznán",
     "detectFailed": "Rozpoznání selhalo: {err}",
     "deleted": "Web {domain} smazán",
+    "deletedLeftovers": "Web {domain} je smazaný, ale něco po něm zůstalo: {list}",
     "deleteFailed": "Smazání selhalo: {err}",
     "deleteConfirm": "Smazat web {domain}? Odstraní se konfigurace webu a záznam v hosts. Soubory ve složce zůstanou."
   },
@@ -1016,6 +1018,7 @@
       "copyFilesAll": "Všechny soubory",
       "copyFilesTop": "Jen kořen webu",
       "copyFilesEmpty": "Prázdná složka",
+      "duplicateNote": "Kopie projektu vznikne vedle původní složky a ponese jméno nové domény. Aliasy a veřejná adresa přes tunel se nepřenášejí.",
       "duplicated": "Duplikováno: {name}"
     },
     "edit": {
@@ -1207,7 +1210,7 @@
       "delete": "Smazat…",
       "selectAll": "Vybrat všechny weby",
       "selectRow": "Vybrat web {domain}",
-      "deleteConfirm": "Odstraní se konfigurace vybraných webů a jejich záznamy v hosts (počet: {n}). Soubory ve složkách zůstanou.",
+      "deleteConfirm": "Smazat {n} web: {domains}? Odstraní se jeho konfigurace a záznam v hosts. Soubory ve složce zůstanou. | Smazat {n} weby: {domains}? Odstraní se jejich konfigurace a záznamy v hosts. Soubory ve složkách zůstanou. | Smazat {n} webů: {domains}? Odstraní se jejich konfigurace a záznamy v hosts. Soubory ve složkách zůstanou.",
       "deleted": "Smazán {n} web | Smazány {n} weby | Smazáno {n} webů",
       "done": {
         "enable": "Zapnut {n} web | Zapnuty {n} weby | Zapnuto {n} webů",
@@ -1234,7 +1237,7 @@
       "httpsNeedsCa": "Chybí certifikační autorita, HTTPS začne fungovat po její instalaci.",
       "installHttps": "Nainstalovat",
       "httpsHint": "Zapne HTTPS s místním certifikátem a přesměruje http na https.",
-      "mysqlMissing": "MySQL není nainstalovaný.",
+      "mysqlMissing": "MySQL není nainstalovaný. Databáze zakládá WDC jen v něm, ne v MariaDB.",
       "installMysql": "Nainstalovat MySQL",
       "dbName": "Název databáze",
       "more": "Další nastavení",
@@ -1263,11 +1266,11 @@
         },
         "nextjs": {
           "label": "Next.js (Node)",
-          "hint": "Apache přeposílá požadavky na port 3000. Aplikaci spusťte příkazem npm run dev."
+          "hint": "Apache přeposílá požadavky na port {port}. Aplikaci spusťte příkazem npm run dev."
         },
         "node-generic": {
           "label": "Node.js (obecná aplikace)",
-          "hint": "Apache přeposílá požadavky na port 3000. Aplikace může běžet v Node, Bun nebo Deno."
+          "hint": "Apache přeposílá požadavky na port {port}. Aplikace může běžet v Node, Bun nebo Deno."
         },
         "static": {
           "label": "Statický web (HTML)",
@@ -1335,6 +1338,7 @@
     "loadStructureFailed": "Načtení struktury tabulky selhalo",
     "portSwitchFailed": "Přepnutí portu selhalo",
     "createdToast": "Databáze {name} vytvořena",
+    "existedToast": "Databáze {name} už existuje, nová nevznikla",
     "createFailed": "Vytvoření selhalo",
     "dropConfirm": "Smazat databázi „{name}“? Tato akce smaže VŠECHNA data a nelze ji vrátit.",
     "dropFailed": "Smazání selhalo",
@@ -1717,8 +1721,8 @@
     "applySuccess": "Soubor hosts je uložený",
     "externalNotApplied": "{count} změna mimo blok WDC se nezapsala. Tyto řádky upravte přímo v souboru hosts. | {count} změny mimo blok WDC se nezapsaly. Tyto řádky upravte přímo v souboru hosts. | {count} změn mimo blok WDC se nezapsalo. Tyto řádky upravte přímo v souboru hosts.",
     "applyError": "Změny se nepodařilo uložit",
-    "adminRequired": "Vyžaduje práva správce. Restartujte WDC jako správce.",
-    "adminRequiredPrompt": "Démon WDC nemá práva správce. Restartovat ho jako správce? Windows zobrazí dialog Řízení uživatelských účtů.",
+    "adminRequired": "Soubor hosts se nezměnil, protože chybí práva správce. Zkuste to znovu a potvrďte dialog systému.",
+    "adminRequiredPrompt": "Soubor hosts se nezměnil, protože Windows nedal WDC práva správce. Buď uložte změny znovu a potvrďte dialog Řízení uživatelských účtů, nebo démona restartujte jako správce.",
     "restartAsAdmin": "Restartovat jako správce",
     "elevateUnavailable": "Restart s právy správce funguje jen v aplikaci, ne v prohlížeči.",
     "elevateDispatched": "Windows zobrazil dialog Řízení uživatelských účtů. Potvrďte ho a démon se restartuje jako správce.",

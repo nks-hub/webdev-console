@@ -91,8 +91,8 @@ export const useSiteStateStore = defineStore('siteState', () => {
     return view === 'crashed' || view === 'disabled' ? 'crashed' : 'stopped'
   })
 
-  /** MySQL or MariaDB, whichever the daemon manages. */
-  const databaseService = computed(() => pickService(['mysql', 'mariadb']))
+  /** The daemon creates and manages databases on its MySQL server only, so a running MariaDB does not count. */
+  const databaseService = computed(() => pickService(['mysql']))
   const databaseServer = computed<DatabaseServerKind>(() => {
     const svc = databaseService.value
     const view = svc ? serviceViewState(svc) : null
@@ -198,7 +198,7 @@ export const useSiteStateStore = defineStore('siteState', () => {
 
   async function startDatabase(): Promise<boolean> {
     const svc = databaseService.value
-    return svc ? services.act(svc.id, 'start', svc.id === 'mariadb' ? 'MariaDB' : 'MySQL') : false
+    return svc ? services.act(svc.id, 'start', 'MySQL') : false
   }
 
   async function latestVersion(app: string): Promise<string> {

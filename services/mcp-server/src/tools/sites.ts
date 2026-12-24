@@ -480,9 +480,9 @@ export function registerSitesTools(server: McpServer, opts: RegisterOptions): vo
     {
       title: 'Duplicate a site',
       description:
-        'Create a copy of a site under a new domain. The new document root is created next to the ' +
-        'source one (named after the new domain) and the config is copied (aliases cleared, Cloudflare ' +
-        'subdomain cleared).\n\n' +
+        'Create a copy of a site under a new domain. The project folder is copied next to the source one ' +
+        'and named after the new domain (for a site served from project/public the whole project is copied). ' +
+        'The config is copied without aliases and public tunnel address; a Node.js site gets a free port.\n\n' +
         'Args:\n' +
         '  domain: Source site.\n' +
         '  newDomain: Domain of the copy.\n' +

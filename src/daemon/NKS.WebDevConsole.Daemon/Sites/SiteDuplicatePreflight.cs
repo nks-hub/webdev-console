@@ -55,6 +55,27 @@ public static class SiteDuplicatePreflight
         foreach (var p in seq) yield return p;
     }
 
+    private static readonly string[] WebFolders = ["public", "web", "www", "webroot", "public_html", "pub", "htdocs"];
+
+    /// <summary>
+    /// The folder to copy for a site. A project served from its <c>public</c> folder runs code from the
+    /// folder above, so a copy of <c>public</c> alone would still run the original's code. A folder
+    /// that also holds other sites is not taken for one project.
+    /// </summary>
+    internal static string ProjectRoot(string documentRoot, IEnumerable<string> otherDocumentRoots)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(documentRoot));
+        if (Path.GetDirectoryName(root) is not { } parent
+            || !WebFolders.Contains(Path.GetFileName(root), StringComparer.OrdinalIgnoreCase)
+            || !(File.Exists(Path.Combine(parent, "composer.json")) || File.Exists(Path.Combine(parent, "artisan"))))
+            return root;
+        return otherDocumentRoots.Any(other => !string.IsNullOrWhiteSpace(other)
+                && !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(other)), root, StringComparison.OrdinalIgnoreCase)
+                && NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(parent, Path.GetFullPath(other)))
+            ? root
+            : parent;
+    }
+
     /// <summary>Shortcut used by the endpoint: only runs the scan on
     /// Windows when the copy isn't "empty" (nothing to copy).</summary>
     public static bool ShouldPreflight(string copyFiles) =>

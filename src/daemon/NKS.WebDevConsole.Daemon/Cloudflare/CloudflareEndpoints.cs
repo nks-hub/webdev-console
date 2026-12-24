@@ -14,6 +14,19 @@ namespace NKS.WebDevConsole.Daemon.Cloudflare;
 internal static class CloudflareEndpoints
 {
     /// <summary>
+    /// True when Cloudflare did not answer or answered with a server error. The plugin throws the same
+    /// exception type for an answer it did not like (a token without the needed permission), and that
+    /// one has to reach the user in its own words.
+    /// </summary>
+    internal static bool IsUnreachable(Exception ex) => ex switch
+    {
+        TaskCanceledException or TimeoutException => true,
+        HttpRequestException { StatusCode: { } status } => (int)status >= 500,
+        HttpRequestException http => http.HttpRequestError != HttpRequestError.Unknown || http.InnerException is not null,
+        _ => false,
+    };
+
+    /// <summary>
     /// Resolves a type from the Cloudflare plugin's ALC by simple name.
     /// Internal rather than a local function because the Simple Mode
     /// site-create path in Program.cs resolves CloudflareConfig the same way.
@@ -60,10 +73,9 @@ internal static class CloudflareEndpoints
 
         // Cloudflare being unreachable or slow is not the caller's fault: 502 with a
         // code the UI can word ("try again"), instead of a raw 400 in English.
-        static IResult CloudflareFailure(Exception ex) =>
-            ex is HttpRequestException or TaskCanceledException or TimeoutException
-                ? Results.Json(new { error = ex.Message, code = "cloudflare_unreachable" }, statusCode: StatusCodes.Status502BadGateway)
-                : Results.BadRequest(new { error = ex.Message });
+        static IResult CloudflareFailure(Exception ex) => IsUnreachable(ex)
+            ? Results.Json(new { error = ex.Message, code = "cloudflare_unreachable" }, statusCode: StatusCodes.Status502BadGateway)
+            : Results.BadRequest(new { error = ex.Message });
 
         // Settings: GET returns redacted config (secrets masked), PUT saves
         app.MapGet("/api/cloudflare/config", (IServiceProvider sp) =>
@@ -185,8 +197,13 @@ internal static class CloudflareEndpoints
             }
             var token = tokenEl.GetString()!;
 
-            // 1. Stage the token onto the live config so the API wrapper picks it up.
+            // 1. Stage the token onto the live config so the API wrapper picks it up. Until the
+            // whole setup is saved, a failure puts the working configuration back.
             var tCfg = cfg.GetType();
+            var staged = new[] { "ApiToken", "AccountId", "TunnelId", "TunnelName", "TunnelToken" }
+                .Select(tCfg.GetProperty).OfType<System.Reflection.PropertyInfo>()
+                .Select(p => (Property: p, Before: p.GetValue(cfg))).ToList();
+            var saved = false;
             tCfg.GetProperty("ApiToken")?.SetValue(cfg, token);
 
             try
@@ -241,6 +258,7 @@ internal static class CloudflareEndpoints
 
                 // 6. Persist everything
                 tCfg.GetMethod("Save")?.Invoke(cfg, null);
+                saved = true;
 
                 return Results.Ok(new
                 {
@@ -257,6 +275,11 @@ internal static class CloudflareEndpoints
             catch (Exception ex)
             {
                 return Results.BadRequest(new { error = ex.Message });
+            }
+            finally
+            {
+                if (!saved)
+                    foreach (var (property, before) in staged) property.SetValue(cfg, before);
             }
         });
 
@@ -280,7 +303,7 @@ internal static class CloudflareEndpoints
             try
             {
                 var outcome = await CloudflareTunnelSync.RunAsync(
-                    api, tunnelId, sm.Sites.Values, CloudflareTunnelSync.WebServerPorts(sp.GetServices<NKS.WebDevConsole.Core.Interfaces.IServiceModule>()), CancellationToken.None);
+                    api, tunnelId, sm, CloudflareTunnelSync.WebServerPorts(sp.GetServices<NKS.WebDevConsole.Core.Interfaces.IServiceModule>()), CancellationToken.None);
                 if (outcome.Failures.Count > 0)
                     return Results.BadRequest(new
                     {

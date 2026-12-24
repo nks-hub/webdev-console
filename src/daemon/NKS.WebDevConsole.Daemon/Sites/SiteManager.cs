@@ -5,6 +5,7 @@ using Tomlyn;
 using NKS.WebDevConsole.Core.Interfaces;
 using NKS.WebDevConsole.Core.Models;
 using NKS.WebDevConsole.Core.Services;
+using NKS.WebDevConsole.Daemon.Cloudflare;
 using NKS.WebDevConsole.Daemon.Config;
 using NKS.WebDevConsole.Daemon.Data;
 using Microsoft.Extensions.Logging;
@@ -23,7 +24,8 @@ public sealed class SiteManager : ISiteRegistry
     // a plain Dictionary could corrupt or throw mid-enumeration. LoadAll swaps
     // in a fully built map instead of clearing the live one, so readers never
     // observe a transient empty registry.
-    private volatile ConcurrentDictionary<string, SiteConfig> _sites = new();
+    // Letter case does not matter in a host name, nor in the file names on Windows and macOS.
+    private volatile ConcurrentDictionary<string, SiteConfig> _sites = new(StringComparer.OrdinalIgnoreCase);
     // Serialises mutations so the bind-conflict check and the write it guards
     // are atomic with respect to other creates/updates.
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
@@ -48,7 +50,7 @@ public sealed class SiteManager : ISiteRegistry
 
     public void LoadAll()
     {
-        var loaded = new ConcurrentDictionary<string, SiteConfig>();
+        var loaded = new ConcurrentDictionary<string, SiteConfig>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(_sitesDir))
         {
             _sites = loaded;
@@ -107,7 +109,8 @@ public sealed class SiteManager : ISiteRegistry
                 }
 
                 NormalizeSiteBindAddresses(model);
-                loaded[model.Domain] = model;
+                if (!loaded.TryAdd(model.Domain, model))
+                    _logger.LogWarning("{File} describes site {Domain} a second time and is ignored", Path.GetFileName(file), model.Domain);
             }
             catch (Exception ex)
             {
@@ -116,6 +119,15 @@ public sealed class SiteManager : ISiteRegistry
         }
         _sites = loaded;
         _logger.LogInformation("Loaded {Count} sites", loaded.Count);
+    }
+
+    /// <summary>First port from <paramref name="preferred"/> up that no other Node.js site is set to.</summary>
+    internal int FreeNodePort(int preferred)
+    {
+        var used = _sites.Values.Select(s => s.NodeUpstreamPort).ToHashSet();
+        var port = preferred;
+        while (used.Contains(port) && port < 65535) port++;
+        return port;
     }
 
     public SiteConfig? Get(string domain) => _sites.GetValueOrDefault(domain);
@@ -286,7 +298,9 @@ public sealed class SiteManager : ISiteRegistry
         if (site.Aliases is { Length: > 0 })
             foreach (var alias in site.Aliases)
                 ValidateAlias(alias);
-        ValidateBindConflicts(site);
+        if (_sites.ContainsKey(site.Domain))
+            throw new ArgumentException($"Site {site.Domain} already exists");
+        if (site.Enabled) ValidateBindConflicts(site);
         SitePhpIniWriter.Validate(site.PhpSettings);
 
         var toml = TomlSerializer.Serialize(site);
@@ -335,6 +349,8 @@ public sealed class SiteManager : ISiteRegistry
         // SECURITY: validate before building any path from domain (prevents traversal
         // via crafted PUT body). Same treatment as Delete/Create.
         ValidateDomain(site.Domain);
+        // The caller may spell the domain in another letter case; the files carry the original one.
+        if (_sites.TryGetValue(site.Domain, out var registered)) site.Domain = registered.Domain;
         ValidateDocumentRoot(site.DocumentRoot);
         ValidatePhpVersion(site.PhpVersion);
         NormalizeSiteBindAddresses(site);
@@ -342,7 +358,8 @@ public sealed class SiteManager : ISiteRegistry
         if (site.Aliases is { Length: > 0 })
             foreach (var alias in site.Aliases)
                 ValidateAlias(alias);
-        ValidateBindConflicts(site, site.Domain);
+        // A conflict matters only for a site that is served; refusing it would also keep the user from turning the site off.
+        if (site.Enabled) ValidateBindConflicts(site, site.Domain);
         SitePhpIniWriter.Validate(site.PhpSettings);
 
         var toml = TomlSerializer.Serialize(site);
@@ -358,6 +375,7 @@ public sealed class SiteManager : ISiteRegistry
 
         await _writer.WriteAsync(path, toml);
         _sites[site.Domain] = site;
+        if (previousToml is not null) RetirePublicHost(TryParse(previousToml), site);
 
         // Regenerate the Apache vhost under ~/.wdc/generated/ so the GUI config-history
         // view and rollback endpoint see the updated version; AtomicWriter archives the
@@ -386,10 +404,7 @@ public sealed class SiteManager : ISiteRegistry
     /// </summary>
     internal static SiteChange? DescribeChange(string previousToml, SiteConfig current)
     {
-        SiteConfig? previous;
-        try { previous = TomlSerializer.Deserialize<SiteConfig>(previousToml); }
-        catch (Exception) { return null; }
-        if (previous is null) return null;
+        if (TryParse(previousToml) is not { } previous) return null;
         NormalizeSiteBindAddresses(previous);
 
         var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
@@ -408,6 +423,27 @@ public sealed class SiteManager : ISiteRegistry
             newValues[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
         }
         return new SiteChange(fields, oldValues.ToJsonString(), newValues.ToJsonString());
+    }
+
+    private static SiteConfig? TryParse(string toml)
+    {
+        try { return TomlSerializer.Deserialize<SiteConfig>(toml); }
+        catch (Exception) { return null; }
+    }
+
+    // Public host names no site has any more (site deleted, subdomain changed). The next tunnel
+    // sync removes their DNS records and takes them off the list.
+    private readonly ConcurrentDictionary<string, CloudflareTunnelSync.Host> _retiredHosts = new(StringComparer.OrdinalIgnoreCase);
+
+    internal ICollection<CloudflareTunnelSync.Host> RetiredPublicHosts => _retiredHosts.Values;
+
+    internal void ForgetRetiredHost(string name) => _retiredHosts.TryRemove(name, out _);
+
+    private void RetirePublicHost(SiteConfig? previous, SiteConfig? current)
+    {
+        if (CloudflareTunnelSync.HostOf(previous) is { } old
+            && !string.Equals(old.Name, CloudflareTunnelSync.HostOf(current)?.Name, StringComparison.OrdinalIgnoreCase))
+            _retiredHosts[old.Name] = old;
     }
 
     private void RecordUpdate(SiteConfig site, string? previousToml, string currentToml)
@@ -432,6 +468,8 @@ public sealed class SiteManager : ISiteRegistry
         // SECURITY: validate domain before touching any path. Without this, a caller
         // could pass "../../something" and delete files outside the sites directory.
         ValidateDomain(domain);
+        if (!_sites.TryGetValue(domain, out var site)) return false;
+        domain = site.Domain;
 
         // Additional defense: resolve full paths and verify they live inside the
         // expected directories. Defends against TOCTOU / creative inputs even if
@@ -448,9 +486,10 @@ public sealed class SiteManager : ISiteRegistry
 
         if (File.Exists(path)) File.Delete(path);
         if (File.Exists(genPath)) File.Delete(genPath);
-        var removed = _sites.TryRemove(domain, out _);
-        if (removed) _history?.Record("site", domain, "DELETE");
-        return removed;
+        _sites.TryRemove(domain, out _);
+        RetirePublicHost(site, null);
+        _history?.Record("site", domain, "DELETE");
+        return true;
     }
 
     // ── Config history ────────────────────────────────────────────────
@@ -965,6 +1004,9 @@ public sealed class SiteManager : ISiteRegistry
         return null;
     }
 
+    private static readonly Regex PhpVersionFilePattern =
+        new(@"^\s*(?:php-?|v)?(\d{1,2}(?:\.\d{1,2})?)(?=[\s.#-]|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     /// <summary>
     /// Reads a <c>.php-version</c> file from the document root (or its
     /// parent directory). Returns the version string (e.g. "8.4") if
@@ -991,13 +1033,10 @@ public sealed class SiteManager : ISiteRegistry
 
             try
             {
-                var raw = File.ReadAllText(phpVersionFile).Trim();
-                if (string.IsNullOrEmpty(raw)) continue;
-                // Normalize "8.4.20" → "8.4", keep "8.4" as-is
-                var parts = raw.Split('.');
-                if (parts.Length >= 2)
-                    return $"{parts[0]}.{parts[1]}";
-                return raw;
+                // "8.4.20" → "8.4"; "php-8.3", a comment behind the version or another tool's
+                // syntax must not end up in the site as a version that does not exist.
+                var match = PhpVersionFilePattern.Match(File.ReadAllText(phpVersionFile));
+                if (match.Success) return match.Groups[1].Value;
             }
             catch { /* unreadable file */ }
         }

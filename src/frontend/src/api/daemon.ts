@@ -122,7 +122,7 @@ export class DaemonError extends Error {
 const PRELOAD_REFRESH_MS = 300 // a bit over preload.ts REFRESH_MS
 const TOKEN_WAIT_MS = 20_000 // daemon cold start writes the port file in ~5-15 s
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+async function json<T>(path: string, init?: RequestInit, onResponse?: (r: Response) => void): Promise<T> {
   // In Electron the token comes only from the port file. Until the daemon has
   // written it, a request would carry no token and come back 401. A page that
   // mounts during daemon start waits for the token instead of showing an error;
@@ -179,6 +179,7 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
     const prefix = `HTTP ${r.status} ${r.statusText}`
     throw new DaemonError(detail ? `${prefix}: ${detail}` : prefix, r.status, detail, parsed)
   }
+  onResponse?.(r)
   // DELETE endpoints (sites, binaries, …) answer 204 No Content. Calling
   // r.json() on an empty body throws, which made successful deletes surface
   // as "Delete failed" in the UI.
@@ -704,12 +705,19 @@ export type SiteUpdateResponse = SiteInfo | { site: SiteInfo; warnings?: string[
 export const createSite = (data: Partial<SiteInfo>) =>
   json<SiteCreateResponse>('/api/sites', { method: 'POST', body: JSON.stringify(data) })
 
-export const deleteSite = (id: string) =>
-  json<void>(`/api/sites/${encodeURIComponent(id)}`, { method: 'DELETE' })
+/** Resolves to what the daemon could not clean up (empty when everything is gone). */
+export const deleteSite = async (id: string): Promise<string[]> =>
+  (await json<{ warnings?: string[] } | undefined>(`/api/sites/${encodeURIComponent(id)}`, { method: 'DELETE' }))?.warnings ?? []
 
-/** Soft-enables or soft-disables a site (vhost removed, configuration kept). */
-export const setSiteEnabled = (id: string, enabled: boolean) =>
-  json<SiteInfo>(`/api/sites/${encodeURIComponent(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled }) })
+/** Soft-enables or soft-disables a site (vhost removed, configuration kept). Resolves to the steps that failed. */
+export const setSiteEnabled = async (id: string, enabled: boolean): Promise<string[]> =>
+  (await json<SiteInfo | { site: SiteInfo; warnings?: string[] }>(
+    `/api/sites/${encodeURIComponent(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled }) },
+  ) as { warnings?: string[] }).warnings ?? []
+
+/** `existed` is true when the database was there before and nothing was created. */
+export const createDatabase = (name: string): Promise<{ name: string; existed?: boolean }> =>
+  json('/api/databases', { method: 'POST', body: JSON.stringify({ name }) })
 
 export const updateSite = (id: string, data: Partial<SiteInfo>) =>
   json<SiteUpdateResponse>(`/api/sites/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) })
@@ -1468,19 +1476,12 @@ export const composerDiagnose = (domain: string): Promise<{ warnings: string[]; 
 
 // ── Site duplication ──────────────────────────────────────────────────
 
-export async function duplicateSite(
+export const duplicateSite = (
   domain: string,
   newDomain: string,
   copyFiles: 'all' | 'top' | 'empty' = 'all',
-): Promise<{ domain: string; documentRoot: string; sourceDomain: string; copyFiles: string; warnings: string[] }> {
-  const r = await fetch(`${daemonBaseUrl()}/api/sites/${encodeURIComponent(domain)}/duplicate`, {
-    method: 'POST',
-    headers: daemonAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ newDomain, copyFiles }),
-  })
-  if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`)
-  return r.json()
-}
+): Promise<{ domain: string; documentRoot: string; sourceDomain: string; copyFiles: string; warnings: string[] }> =>
+  json(`/api/sites/${encodeURIComponent(domain)}/duplicate`, { method: 'POST', body: JSON.stringify({ newDomain, copyFiles }) })
 
 // ── Hosts file management ─────────────────────────────────────────────
 
@@ -1503,8 +1504,12 @@ export interface HostApplyEntry {
   lineNumber?: number | null
 }
 
-export const fetchHosts = (): Promise<HostEntry[]> =>
-  json('/api/hosts')
+/** `blank` says the file holds nothing at all, not even the comments Windows ships it with. */
+export async function fetchHosts(): Promise<{ entries: HostEntry[]; blank: boolean }> {
+  let blank = false
+  const entries = await json<HostEntry[]>('/api/hosts', undefined, r => { blank = r.headers.get('X-Hosts-Blank') === 'true' })
+  return { entries, blank }
+}
 
 /** `baseline` is the list as it was loaded; the daemon answers 409 when the file's WDC block has changed since. */
 export const applyHosts = (

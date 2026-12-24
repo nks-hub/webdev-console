@@ -388,7 +388,7 @@ import { Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDaemonStore } from '../../stores/daemon'
 import { useUiModeStore } from '../../stores/uiMode'
-import { daemonBaseUrl, daemonAuthHeaders as authHeaders } from '../../api/daemon'
+import { createDatabase as requestDatabase, daemonBaseUrl, daemonAuthHeaders as authHeaders } from '../../api/daemon'
 import { errorMessage } from '../../utils/errors'
 import { stateOf } from '../../utils/services'
 import LogViewer from '../shared/LogViewer.vue'
@@ -658,13 +658,9 @@ async function createDatabase() {
   }
   creatingDatabase.value = true
   try {
-    const r = await fetch(`${daemonBaseUrl()}/api/databases`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ name }),
-    })
-    if (!r.ok) throw await httpError(r)
-    ElMessage.success(t('mysqlPlugin.databaseCreated', { name }))
+    const { existed } = await requestDatabase(name)
+    if (existed) ElMessage.info(t('databases.existedToast', { name }))
+    else ElMessage.success(t('mysqlPlugin.databaseCreated', { name }))
     newDatabaseName.value = ''
     await loadDatabases()
     await selectDatabase(name)

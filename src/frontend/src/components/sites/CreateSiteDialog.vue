@@ -74,6 +74,7 @@
               class="php-select"
               :aria-label="$t('sites.phpVersion')"
               :loading="siteState.phpVersions === null"
+              @change="phpTouched = true"
             >
               <el-option
                 v-for="v in siteState.phpVersions ?? []"
@@ -182,7 +183,7 @@
               :value="tpl.id"
             />
           </el-select>
-          <div v-if="form.template" class="field-note">{{ $t(`sites.new.template.${form.template}.hint`) }}</div>
+          <div v-if="form.template" class="field-note">{{ $t(`sites.new.template.${form.template}.hint`, { port: form.nodePort }) }}</div>
         </el-form-item>
 
         <el-form-item v-if="uiMode.isAdvanced" :label="$t('sites.aliases')">
@@ -242,7 +243,7 @@ import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Check, FolderOpened, WarningFilled } from '@element-plus/icons-vue'
 import FolderBrowser from '../shared/FolderBrowser.vue'
 import siteTemplatesConfig from '../../config/site-templates.json'
-import { daemonBaseUrl, fetchBindAddressOptions, fetchSystem, type BindAddressOption } from '../../api/daemon'
+import { createDatabase, fetchBindAddressOptions, fetchSystem, type BindAddressOption } from '../../api/daemon'
 import type { SiteInfo } from '../../api/types'
 import { useSitesStore } from '../../stores/sites'
 import { useSiteApplyStore } from '../../stores/siteApply'
@@ -321,8 +322,21 @@ function suggestedFolder(): string {
 }
 
 watch([() => form.domain, () => form.template, docRootBase], () => {
-  if (!docRootTouched.value) form.documentRoot = suggestedFolder()
+  form.documentRoot = docRootTouched.value ? withServedFolder(form.documentRoot) : suggestedFolder()
 })
+
+// The web server must not serve the root of a framework project (its .env and sources), so the
+// sub-folder of the template is added to a folder the user chose as well, and taken back with it.
+let addedSuffix = ''
+function withServedFolder(path: string): string {
+  let folder = path.trim().replace(/[\\/]+$/, '')
+  const lastPart = () => folder.split(/[\\/]/).pop()?.toLowerCase()
+  if (addedSuffix && lastPart() === addedSuffix) folder = folder.slice(0, -addedSuffix.length - 1)
+  const suffix = templateFields.value?.docRootSuffix ?? ''
+  addedSuffix = folder && suffix && lastPart() !== suffix ? suffix : ''
+  if (addedSuffix) return `${folder}${pathSeparator(folder)}${suffix}`
+  return folder.length < path.trim().length && !/[\\/]/.test(folder) ? path : folder
+}
 
 const folderState = useFolderState(toRef(form, 'documentRoot'))
 const folderOwner = useFolderOwner(toRef(form, 'documentRoot'))
@@ -334,7 +348,8 @@ async function pickFolder() {
 }
 
 function onFolderPicked(path: string) {
-  form.documentRoot = path
+  addedSuffix = ''
+  form.documentRoot = withServedFolder(path)
   docRootTouched.value = true
   if (!form.domain) {
     const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
@@ -348,19 +363,28 @@ function phpOptionLabel(v: InstalledPhp): string {
   return `PHP ${v.value}${v.isDefault ? ` (${t('sites.list.phpDefault')})` : ''}`
 }
 
+// Until the user picks a version, the form follows the default one, which may change between two openings.
+const phpTouched = ref(false)
 function ensurePhpVersion() {
-  const list = siteState.phpVersions ?? []
-  if (list.length && !list.some(p => p.value === form.phpVersion)) {
-    form.phpVersion = (list.find(p => p.isDefault) ?? list[0]).value
-  }
+  const list = siteState.phpVersions
+  if (!list || (phpTouched.value && list.some(p => p.value === form.phpVersion))) return
+  form.phpVersion = (list.find(p => p.isDefault) ?? list[0])?.value ?? ''
 }
 watch(() => siteState.phpVersions, ensurePhpVersion)
+
+// Two apps on one port would show the first one under both domains.
+function freeNodePort(from = 3000): number {
+  const used = new Set(sitesStore.sites.map(s => s.nodeUpstreamPort))
+  let port = from
+  while (used.has(port)) port++
+  return port
+}
 
 function applyTemplate(id: string) {
   const f = templates.find(tpl => tpl.id === id)?.fields
   // "No template" puts every templated value back to its default.
   form.runtime = f?.runtime ?? (siteState.phpVersions?.length ? 'php' : 'static')
-  form.nodePort = f?.nodePort ?? 3000
+  form.nodePort = freeNodePort(f?.nodePort)
   form.nodeStartCommand = f?.nodeStartCommand ?? ''
 }
 
@@ -448,6 +472,7 @@ const previewUrl = computed(() => {
 // ── Lifecycle ───────────────────────────────────────────────────────
 watch(open, (isOpen) => {
   if (!isOpen) return
+  form.nodePort = freeNodePort()
   void siteState.refresh().then(ensurePhpVersion)
   void loadBindOptions()
   void resolveDocRootBase()
@@ -465,6 +490,8 @@ function reset() {
   formRef.value?.resetFields()
   Object.assign(form, emptyForm())
   docRootTouched.value = false
+  addedSuffix = ''
+  phpTouched.value = false
   sslTouched.value = false
   ensurePhpVersion()
 }
@@ -477,25 +504,29 @@ function hintText(hint: string): string {
   return framework ? `${t('sites.composer.frameworkDetected', { framework })}. ${t('sites.composer.installPrompt')}.` : hint
 }
 
-async function createDatabase(domain: string, name: string): Promise<boolean> {
+async function addDatabase(domain: string, name: string) {
   try {
-    const res = await fetch(`${daemonBaseUrl()}/api/databases`, {
-      method: 'POST',
-      headers: { ...sitesStore.authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    ElMessage.success(t('sitesToast.createdWithDb', { domain, db: name }))
-    return true
-  } catch {
-    ElMessage.warning(t('sitesToast.createdDbFailed', { domain }))
-    return false
+    const { existed } = await createDatabase(name)
+    if (existed) ElMessage.warning({ message: t('sitesToast.createdDbExisted', { domain, db: name }), duration: 8000, showClose: true })
+    else ElMessage.success(t('sitesToast.createdWithDb', { domain, db: name }))
+  } catch (e) {
+    ElMessage.warning({ message: t('sitesToast.createdDbFailed', { domain, err: errorMessage(e) }), duration: 8000, showClose: true })
   }
 }
 
 async function submit() {
   if (creating.value) return
   try { await formRef.value?.validate() } catch { return }
+
+  // Without PHP the web server would hand out the source files.
+  if (form.runtime === 'php') {
+    if (siteState.phpVersions === null) await siteState.loadPhpVersions()
+    ensurePhpVersion()
+    if (!form.phpVersion) {
+      ElMessage.warning(t(siteState.phpVersions === null ? 'sites.list.loadFailedText' : 'sites.new.noPhp'))
+      return
+    }
+  }
 
   const domain = form.domain.trim().toLowerCase()
   const bind = normalizeBind(form.bindAddresses)
@@ -514,7 +545,7 @@ async function submit() {
       bindAddresses: bind,
       localhostLoopbackEnabled: domain === 'localhost',
       ...(form.runtime === 'node'
-        ? { nodeUpstreamPort: form.nodePort, nodeStartCommand: form.nodeStartCommand.trim() }
+        ? { nodeUpstreamPort: form.nodePort || freeNodePort(), nodeStartCommand: form.nodeStartCommand.trim() }
         : {}),
       ...(form.cloudflareTunnel ? { cloudflareTunnel: true } : {}),
     }
@@ -527,7 +558,7 @@ async function submit() {
     if (sslEnabled && created?.sslEnabled === false) {
       ElMessage.warning({ message: t('sitesToast.createdSslMissing'), duration: 8000, showClose: true })
     }
-    if (dbName) await createDatabase(domain, dbName)
+    if (dbName) await addDatabase(domain, dbName)
     else ElMessage.success(t('sitesToast.created', { domain }))
 
     open.value = false

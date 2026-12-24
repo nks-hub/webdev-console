@@ -22,33 +22,72 @@ internal static class CloudflareTunnelSync
     /// no vhost, so it is not published even with its tunnel on: the tunnel would hand visitors
     /// whatever Apache serves instead. A hostname another published site uses is never taken down.
     /// </summary>
-    internal static (List<SiteConfig> Published, List<Host> Unpublished) Plan(IEnumerable<SiteConfig> sites)
+    internal static (List<SiteConfig> Published, List<Host> Unpublished) Plan(IEnumerable<SiteConfig> sites, IEnumerable<Host>? retired = null)
     {
-        var withHost = sites.Where(s => s.Cloudflare is { } cf
-            && !string.IsNullOrWhiteSpace(cf.ZoneId)
-            && !string.IsNullOrWhiteSpace(cf.Subdomain)
-            && !string.IsNullOrWhiteSpace(cf.ZoneName)).ToList();
+        var withHost = sites.Where(s => HostOf(s) is not null).ToList();
         var published = withHost.Where(s => s.Enabled && s.Cloudflare!.Enabled).ToList();
         var inUse = published.Select(HostName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unpublished = withHost.Except(published)
-            .Select(s => new Host(s.Domain, s.Cloudflare!.ZoneId!, HostName(s)))
+            .Select(s => HostOf(s)!)
+            .Concat(retired ?? [])
             .Where(h => !inUse.Contains(h.Name))
+            .DistinctBy(h => h.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return (published, unpublished);
     }
 
+    /// <summary>The site's public host name, or null while its zone or subdomain is not filled in.</summary>
+    internal static Host? HostOf(SiteConfig? site) =>
+        site?.Cloudflare is { } cf && !string.IsNullOrWhiteSpace(cf.ZoneId)
+            && !string.IsNullOrWhiteSpace(cf.Subdomain) && !string.IsNullOrWhiteSpace(cf.ZoneName)
+            ? new Host(site.Domain, cf.ZoneId, HostName(site))
+            : null;
+
+    /// <summary>
+    /// Pushes all sites, including the host names that sites gave up since the last sync, and
+    /// fills in zone names that were never looked up.
+    /// </summary>
+    internal static async Task<Outcome> RunAsync(object api, string tunnelId, Sites.SiteManager sites, (int Http, int Https) ports, CancellationToken ct)
+    {
+        foreach (var cf in sites.Sites.Values.Select(s => s.Cloudflare).OfType<SiteCloudflareConfig>())
+        {
+            if (!cf.Enabled || string.IsNullOrWhiteSpace(cf.ZoneId) || !string.IsNullOrWhiteSpace(cf.ZoneName)) continue;
+            try { cf.ZoneName = await ZoneNameAsync(api, cf.ZoneId, ct) ?? ""; }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* reported below as an incomplete address */ }
+        }
+
+        var retired = sites.RetiredPublicHosts.ToList();
+        var outcome = await RunAsync(api, tunnelId, sites.Sites.Values, ports, ct, retired);
+        foreach (var host in retired.Where(h => !outcome.Failures.Any(f => f.Name == h.Name)))
+            sites.ForgetRetiredHost(host.Name);
+        return outcome;
+    }
+
+    /// <summary>Name of a zone ("example.com") by its id.</summary>
+    internal static async Task<string?> ZoneNameAsync(object api, string zoneId, CancellationToken ct)
+    {
+        var zone = await InvokeAsync(api, "GetZoneAsync", [zoneId, ct]);
+        if (zone.ValueKind != JsonValueKind.Object) return null;
+        return zone.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
+            ? Text(result, "name")
+            : Text(zone, "name");
+    }
+
     /// <param name="ports">Ports the web server listens on; every site is served there, whatever its own record says.</param>
     internal static async Task<Outcome> RunAsync(
-        object api, string tunnelId, IEnumerable<SiteConfig> sites, (int Http, int Https) ports, CancellationToken ct)
+        object api, string tunnelId, IEnumerable<SiteConfig> sites, (int Http, int Https) ports, CancellationToken ct, IEnumerable<Host>? retired = null)
     {
-        var (published, unpublished) = Plan(sites);
+        var all = sites.ToList();
+        var (published, unpublished) = Plan(all, retired);
         var done = new List<Host>();
         var deleted = new List<Host>();
-        var failures = new List<Failure>();
+        var failures = all.Where(s => s is { Enabled: true, Cloudflare.Enabled: true } && HostOf(s) is null)
+            .Select(s => new Failure(s.Domain, s.Domain, "the tunnel is on, but the site has no public address (subdomain and zone)"))
+            .ToList();
 
         foreach (var site in published)
         {
-            var host = new Host(site.Domain, site.Cloudflare!.ZoneId!, HostName(site));
+            var host = HostOf(site)!;
             try
             {
                 await InvokeAsync(api, "UpsertCnameToTunnelAsync", [host.ZoneId, host.Name, tunnelId, ct]);
@@ -67,7 +106,10 @@ internal static class CloudflareTunnelSync
                 var records = await InvokeAsync(api, "ListDnsRecordsAsync", [zone.Key, ct]);
                 foreach (var host in zone)
                 {
-                    foreach (var id in RecordsPointingAt(records, host.Name, target))
+                    var ids = RecordsPointingAt(records, host.Name, target);
+                    if (ids.Count == 0 && HasMorePages(records))
+                        failures.Add(new(host.Domain, host.Name, "the zone has too many DNS records to look through; delete this one in Cloudflare if it is there"));
+                    foreach (var id in ids)
                     {
                         await InvokeAsync(api, "DeleteDnsRecordAsync", [zone.Key, id, ct]);
                         deleted.Add(host);
@@ -144,6 +186,11 @@ internal static class CloudflareTunnelSync
         }
         return ids;
     }
+
+    private static bool HasMorePages(JsonElement response) =>
+        response.ValueKind == JsonValueKind.Object
+        && response.TryGetProperty("result_info", out var info) && info.ValueKind == JsonValueKind.Object
+        && info.TryGetProperty("total_pages", out var pages) && pages.TryGetInt32(out var count) && count > 1;
 
     private static string? Text(JsonElement record, string property) =>
         record.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

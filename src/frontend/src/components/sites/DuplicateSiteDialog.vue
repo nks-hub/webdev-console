@@ -10,6 +10,7 @@
           <el-radio value="top">{{ $t('sites.card.copyFilesTop') }}</el-radio>
           <el-radio value="empty">{{ $t('sites.card.copyFilesEmpty') }}</el-radio>
         </el-radio-group>
+        <div class="field-note">{{ $t('sites.card.duplicateNote') }}</div>
       </el-form-item>
     </el-form>
     <template #footer>
@@ -53,8 +54,9 @@ async function submit() {
   if (problem.value || busy.value) return
   busy.value = true
   try {
-    await duplicateSite(props.source, domain, copyFiles.value)
+    const { warnings } = await duplicateSite(props.source, domain, copyFiles.value)
     ElMessage.success(t('sites.card.duplicated', { name: domain }))
+    if (warnings?.length) ElMessage.warning({ message: warnings.join('; '), duration: 8000, showClose: true })
     await sitesStore.load()
     open.value = false
     emit('duplicated', domain)
@@ -69,4 +71,5 @@ async function submit() {
 <style scoped>
 /* Element Plus floats the error into the item margin, which is too small to hold it. */
 .duplicate-form :deep(.el-form-item__error) { position: static; padding-top: var(--wdc-space-1-5); }
+.field-note { margin-top: var(--wdc-space-1-5); color: var(--wdc-text-3); font-size: 0.8rem; line-height: 1.4; }
 </style>

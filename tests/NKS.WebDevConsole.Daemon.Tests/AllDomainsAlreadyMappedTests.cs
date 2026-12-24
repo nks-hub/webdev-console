@@ -143,6 +143,14 @@ public class AllDomainsAlreadyMappedTests
     }
 
     [Fact]
+    public void RowTheUserTurnedOffOrRedirected_IsTheirChoice()
+    {
+        var hosts = $"{Begin}\n# 127.0.0.1\tfoo.loc\n192.0.2.10\tbar.loc\n{End}\n";
+        Assert.True(Invoke(hosts, "foo.loc", "bar.loc"));
+        Assert.False(Invoke(hosts, "foo.loc", "bar.loc", "new.loc"));
+    }
+
+    [Fact]
     public void RewriteDropsLeftoverAndThenMatches()
     {
         var hosts = $"127.0.0.1 localhost\n{Begin}\n127.0.0.1\tfoo.loc\n127.0.0.1\told.loc\n{End}\n";

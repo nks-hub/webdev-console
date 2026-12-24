@@ -60,7 +60,7 @@ internal static class SslEndpoints
     /// installed from Binaries, ask it to look again so generating works
     /// without a daemon restart. Returns whether the plugin now has mkcert.
     /// </summary>
-    private static async Task<bool> EnsurePluginSeesMkcertAsync(object plugin, bool binaryInstalled)
+    internal static async Task<bool> EnsurePluginSeesMkcertAsync(object plugin, bool binaryInstalled)
     {
         var manager = plugin.GetType()
             .GetField("_mkcert", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
@@ -177,7 +177,7 @@ internal static class SslEndpoints
             return Results.Ok(new { certs = enriched, pluginLoaded = true, mkcertInstalled, caInstalled });
         });
 
-        app.MapPost("/api/ssl/install-ca", async () =>
+        app.MapPost("/api/ssl/install-ca", async (NKS.WebDevConsole.Daemon.Binaries.BinaryManager bm) =>
         {
             var sslPlugin = pluginLoader.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.ssl");
             if (sslPlugin == null) return Results.BadRequest(new { ok = false, code = "plugin_not_loaded", message = "SSL plugin not loaded" });
@@ -185,6 +185,7 @@ internal static class SslEndpoints
             if (method == null) return Results.BadRequest(new { ok = false, message = "InstallCA method not found" });
             try
             {
+                await EnsurePluginSeesMkcertAsync(sslPlugin.Instance, bm.ListInstalled("mkcert").Count > 0);
                 if (method.Invoke(sslPlugin.Instance, null) is not Task<bool> task)
                     return Results.BadRequest(new { ok = false, message = "InstallCA returned unexpected type" });
                 var success = await task;
@@ -199,7 +200,7 @@ internal static class SslEndpoints
             }
         });
 
-        app.MapPost("/api/ssl/generate", async (HttpContext ctx) =>
+        app.MapPost("/api/ssl/generate", async (HttpContext ctx, SiteManager sites, SiteOrchestrator orchestrator, NKS.WebDevConsole.Daemon.Binaries.BinaryManager bm) =>
         {
             Dictionary<string, object>? body;
             try
@@ -217,6 +218,20 @@ internal static class SslEndpoints
             var aliases = Array.Empty<string>();
             if (body.TryGetValue("aliases", out var aliasesObj) && aliasesObj is JsonElement aliasArr && aliasArr.ValueKind == JsonValueKind.Array)
                 aliases = aliasArr.EnumerateArray().Select(a => a.GetString() ?? "").Where(s => s.Length > 0).ToArray();
+            try
+            {
+                SiteManager.ValidateDomain(domain);
+                foreach (var alias in aliases) SiteManager.ValidateAlias(alias);
+            }
+            catch (ArgumentException ex) { return Results.BadRequest(new { ok = false, message = ex.Message }); }
+
+            // The new certificate replaces the site's current one, so it has to name every alias of the site.
+            var site = sites.Get(domain);
+            if (site is not null)
+            {
+                domain = site.Domain;
+                aliases = [.. aliases.Union(site.Aliases ?? [], StringComparer.OrdinalIgnoreCase)];
+            }
 
             var sslPlugin = pluginLoader.Plugins.FirstOrDefault(p => p.Instance.Id == "nks.wdc.ssl");
             if (sslPlugin == null) return Results.BadRequest(new { ok = false, code = "plugin_not_loaded", message = "SSL plugin not loaded" });
@@ -226,6 +241,7 @@ internal static class SslEndpoints
 
             try
             {
+                await EnsurePluginSeesMkcertAsync(sslPlugin.Instance, bm.ListInstalled("mkcert").Count > 0);
                 var task = (Task)method.Invoke(sslPlugin.Instance, new object[] { domain, aliases })!;
                 await task;
                 var resultProp = task.GetType().GetProperty("Result");
@@ -234,6 +250,10 @@ internal static class SslEndpoints
                 if (result == null)
                     return Results.BadRequest(new { ok = false, code = "generate_failed", message = "mkcert not installed or failed" });
 
+                // The web server reads certificates only when it (re)loads, and a vhost written while
+                // there was no certificate has no HTTPS part at all.
+                if (site is { Enabled: true, SslEnabled: true })
+                    await orchestrator.RefreshVhostsAsync([site]);
                 return Results.Ok(new { ok = true, domain, message = $"Certificate generated for {domain}" });
             }
             catch (Exception ex)

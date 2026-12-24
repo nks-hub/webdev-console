@@ -391,17 +391,20 @@ deleteSiteCmd.SetAction(async (parseResult, ct) =>
 
     if (!json && !AnsiConsole.Confirm($"Delete [red]{Markup.Escape(domain)}[/]?", false)) return;
 
-    try
+    var (status, body) = await client.DeleteRawAsync($"/api/sites/{domain}");
+    if (status is < 200 or >= 300) { Fail($"Failed to delete {domain}", DaemonErrorText(status, body)); return; }
+
+    // 200 instead of 204: the site is gone, but something could not be cleaned up.
+    string[] warnings = [];
+    if (body.Length > 0)
     {
-        await client.DeleteAsync($"/api/sites/{domain}");
-        if (json) PrintJson(new { deleted = domain });
-        else AnsiConsole.MarkupLine($"[yellow]Deleted:[/] {Markup.Escape(domain)}");
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.TryGetProperty("warnings", out var list))
+            warnings = list.EnumerateArray().Select(w => w.GetString() ?? "").ToArray();
     }
-    catch (HttpRequestException ex)
-    {
-        Environment.ExitCode = 1;
-        AnsiConsole.MarkupLine($"[red]Failed to delete {Markup.Escape(domain)}:[/] {Markup.Escape(ex.Message)}");
-    }
+    if (json) { PrintJson(new { deleted = domain, warnings }); return; }
+    AnsiConsole.MarkupLine($"[yellow]Deleted:[/] {Markup.Escape(domain)}");
+    foreach (var warning in warnings) AnsiConsole.MarkupLine($"[yellow]Left behind:[/] {Markup.Escape(warning)}");
 });
 sitesCommand.Add(deleteSiteCmd);
 
@@ -793,8 +796,10 @@ createDbCmd.SetAction(async (parseResult, ct) =>
     try
     {
         var content = JsonContent.Create(new { name });
-        await client.PostAsync("/api/databases", content);
-        AnsiConsole.MarkupLine($"[green]Database created:[/] {Markup.Escape(name)}");
+        var result = await client.PostAsync("/api/databases", content);
+        AnsiConsole.MarkupLine(result.TryGetProperty("existed", out var existed) && existed.ValueKind == JsonValueKind.True
+            ? $"[yellow]Database already exists, nothing was created:[/] {Markup.Escape(name)}"
+            : $"[green]Database created:[/] {Markup.Escape(name)}");
     }
     catch (HttpRequestException ex)
     {

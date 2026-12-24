@@ -89,14 +89,20 @@ public sealed class SiteOrchestratorApplyTests
         var result = await orchestrator.ApplyAsync(site, reloadWebServer: false, updateHosts: false);
         Assert.Contains("once after all sites", result.Steps.Single(s => s.Name == "hosts").Detail);
 
-        await orchestrator.UpdateHostsAfterBatchAsync([result]);
-        Assert.DoesNotContain("once after all sites", result.Steps.Single(s => s.Name == "hosts").Detail);
+        var final = Assert.Single(await orchestrator.UpdateHostsAfterBatchAsync([result]));
+        Assert.DoesNotContain("once after all sites", final.Steps.Single(s => s.Name == "hosts").Detail);
+        Assert.Same(final, Assert.Single(orchestrator.LastApplyResults));
+        // The result published first may be in the middle of being sent somewhere.
+        Assert.Contains("once after all sites", result.Steps.Single(s => s.Name == "hosts").Detail);
     }
 
-    private static SiteOrchestrator Build(params IServiceModule[] modules)
+    private static SiteOrchestrator Build(params IServiceModule[] modules) => Build(null, modules);
+
+    private static SiteOrchestrator Build(SiteManager? registry, params IServiceModule[] modules)
     {
         var services = new ServiceCollection();
         services.AddLogging();
+        if (registry is not null) services.AddSingleton(registry);
         foreach (var m in modules) services.AddSingleton(m);
         var sp = services.BuildServiceProvider();
         return new SiteOrchestrator(sp.GetRequiredService<ILogger<SiteOrchestrator>>(), sp);
@@ -190,6 +196,53 @@ public sealed class SiteOrchestratorApplyTests
         Assert.Contains("PHP 5.1 is not installed", Assert.Single(failed.Steps).Detail);
     }
 
+    [Fact]
+    public async Task RefreshVhosts_AnnouncesAVhostThatWorksAgain_AndKeepsTheOtherSteps()
+    {
+        var apache = new ControllableHttpdModule("apache") { RemoveError = new IOException("file locked") };
+        var orchestrator = Build(apache);
+        await orchestrator.ApplyAsync(Disabled("shop.loc"));
+        Assert.False(Assert.Single(orchestrator.LastApplyResults).Success);
+
+        await orchestrator.RefreshVhostsAsync([new SiteConfig { Domain = "shop.loc", DocumentRoot = "C:/sites/shop", PhpVersion = "none" }]);
+
+        var now = Assert.Single(orchestrator.LastApplyResults);
+        Assert.True(now.Success);
+        Assert.Equal(SiteApplyStep.Succeeded, Assert.Single(now.Steps, s => s.Name == "vhost").Status);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_UsesTheRegistry_NotTheObjectTheCallerStillHolds()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nks-apply-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var registry = new SiteManager(Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteManager>.Instance,
+                new NKS.WebDevConsole.Daemon.Config.TemplateEngine(), new NKS.WebDevConsole.Daemon.Config.AtomicWriter(),
+                Path.Combine(dir, "sites"), Path.Combine(dir, "generated"));
+            SiteConfig Site(string domain, bool enabled) => new() { Domain = domain, DocumentRoot = "C:/sites/" + domain, PhpVersion = "none", SslEnabled = false, Enabled = enabled };
+            var stale = await registry.CreateAsync(Site("shop.loc", enabled: true));
+            var deleted = await registry.CreateAsync(Site("old.loc", enabled: true));
+            await registry.SetEnabledAsync(stale, false);
+            registry.Delete("old.loc");
+            var apache = new ControllableHttpdModule("apache");
+            var orchestrator = Build(registry, apache);
+
+            foreach (var site in new[] { stale, deleted })
+                await orchestrator.ApplyAsync(site, reloadWebServer: false, updateHosts: false);
+
+            Assert.Empty(apache.Generated);
+            Assert.Equal(["shop.loc"], orchestrator.LastApplyResults.Select(r => r.Domain));
+
+            // Created again under the same name before the removal got its turn.
+            await registry.CreateAsync(Site("old.loc", enabled: true));
+            var removals = apache.RemoveCount;
+            await orchestrator.RemoveAsync("old.loc");
+            Assert.Equal(removals, apache.RemoveCount);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     /// <summary>Like the Node plugin: a failed start is recorded in the state, never thrown.</summary>
     private sealed class FakeNodeModule(ServiceState state) : IServiceModule
     {
@@ -198,6 +251,8 @@ public sealed class SiteOrchestratorApplyTests
         public string ServiceId => "node";
         public string DisplayName => "Node.js";
         public ServiceType Type => ServiceType.Other;
+        public List<string> Stopped { get; } = [];
+        public Task StopSiteAsync(string domain, CancellationToken ct) { Stopped.Add(domain); return Task.CompletedTask; }
         public Task StartSiteAsync(string domain, string documentRoot, int port, string startCommand, CancellationToken ct) => Task.CompletedTask;
         public SiteStatus? GetSiteStatus(string domain) => new(domain, state);
         public Task<ServiceStatus> GetStatusAsync(CancellationToken ct) =>
@@ -222,6 +277,28 @@ public sealed class SiteOrchestratorApplyTests
             PhpVersion = "none", NodeUpstreamPort = 3000,
         });
         Assert.Equal(expected, Assert.Single(result.Steps, s => s.Name == "node").Status);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_DisabledNodeSite_StopsItsApp()
+    {
+        var node = new FakeNodeModule(ServiceState.Running);
+        var site = Disabled("node.loc");
+        site.NodeUpstreamPort = 3000;
+
+        await Build(new ControllableHttpdModule("apache"), node).ApplyAsync(site);
+
+        Assert.Equal(["node.loc"], node.Stopped);
+    }
+
+    [Fact]
+    public async Task RemoveAsync_ReportsWhatStayedBehind()
+    {
+        var nginx = new ControllableHttpdModule("nginx") { RemoveError = new IOException("file locked") };
+
+        var result = await Build(nginx).RemoveAsync("shop.loc");
+
+        Assert.Contains("file locked", Assert.Single(result.Steps, s => s.Name == "vhost").Detail);
     }
 
     [Fact]
