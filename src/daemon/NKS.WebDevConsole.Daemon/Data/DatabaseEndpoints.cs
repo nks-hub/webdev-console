@@ -559,14 +559,19 @@ internal static class DatabaseEndpoints
                 "-p", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-U", "postgres",
                 "-d", "postgres",
+                "-X",
                 "-v", "ON_ERROR_STOP=1",
-                "-c", PostgreSqlHelper.BuildAlterUserSql(newPassword)
+                "-f", "-"
             };
 
             try
             {
+                // Through stdin, so the password does not show up in the process list.
                 var result = await CliWrap.Cli.Wrap(psql)
                     .WithArguments(args)
+                    .WithStandardInputPipe(CliWrap.PipeSource.FromString(
+                        PostgreSqlHelper.BuildAlterUserSql(newPassword), new System.Text.UTF8Encoding(false)))
+                    .WithEnvironmentVariables(env => env.Set("PGCLIENTENCODING", "UTF8"))
                     .WithValidation(CliWrap.CommandResultValidation.None)
                     .ExecuteBufferedAsync();
 
@@ -1857,7 +1862,7 @@ internal static class DatabaseEndpoints
         app.MapGet("/api/databases/v2/{db}/tables/{table}/columns", async (
             string db, string table, BinaryManager bm, SettingsStore settings, IServiceProvider sp, CancellationToken ct) =>
         {
-            if (!IsValidDatabaseName(db) || !IsValidDatabaseName(table))
+            if (!IsValidDatabaseName(db))
                 return Results.BadRequest(new { error = "Invalid identifier" });
             try
             {
@@ -1870,7 +1875,7 @@ internal static class DatabaseEndpoints
         app.MapGet("/api/databases/v2/{db}/tables/{table}/indexes", async (
             string db, string table, BinaryManager bm, SettingsStore settings, IServiceProvider sp, CancellationToken ct) =>
         {
-            if (!IsValidDatabaseName(db) || !IsValidDatabaseName(table))
+            if (!IsValidDatabaseName(db))
                 return Results.BadRequest(new { error = "Invalid identifier" });
             try
             {
@@ -1884,7 +1889,7 @@ internal static class DatabaseEndpoints
             string db, string table, HttpContext ctx, BinaryManager bm, SettingsStore settings, IServiceProvider sp,
             int? page, int? pageSize, string? orderBy, string? orderDir, string? where, CancellationToken ct) =>
         {
-            if (!IsValidDatabaseName(db) || !IsValidDatabaseName(table))
+            if (!IsValidDatabaseName(db))
                 return Results.BadRequest(new { error = "Invalid identifier" });
             if (McpBrowseFilterRejection(where) is { } filterRejected)
                 return filterRejected;

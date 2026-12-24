@@ -25,35 +25,42 @@ internal static class MysqlDumpCompat
     // GTID_EXECUTED). MariaDB's mysqldump has no such option, so it is passed
     // only when the client's --help lists it, like MysqlClientHardening does.
     private static readonly Regex SetGtidPurgedOption = new(@"^\s+--set-gtid-purged\b", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    // MySQL 8's mysqldump reads information_schema.COLUMN_STATISTICS by default.
+    // MariaDB has no such table, so dumping it with that client fails.
+    private static readonly Regex ColumnStatisticsOption = new(@"^\s+--column-statistics\b", RegexOptions.Multiline | RegexOptions.CultureInvariant);
     private static readonly ConcurrentDictionary<string, string[]> DumpOptionsCache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>mysqldump options supported according to its --help text.</summary>
-    internal static string[] DumpOptionsFromHelp(string? helpText) =>
-        helpText is not null && SetGtidPurgedOption.IsMatch(helpText) ? ["--set-gtid-purged=OFF"] : [];
+    internal static string[] DumpOptionsFromHelp(string? helpText)
+    {
+        var options = new List<string>();
+        if (helpText is not null && SetGtidPurgedOption.IsMatch(helpText)) options.Add("--set-gtid-purged=OFF");
+        if (helpText is not null && ColumnStatisticsOption.IsMatch(helpText)) options.Add("--skip-column-statistics");
+        return [.. options];
+    }
 
     /// <summary>Those options for one mysqldump binary, read once per binary and file time.</summary>
     internal static string[] DumpOptions(string mysqldump)
     {
         var key = $"{mysqldump}|{File.GetLastWriteTimeUtc(mysqldump).Ticks}";
-        return DumpOptionsCache.GetOrAdd(key, _ =>
+        if (DumpOptionsCache.TryGetValue(key, out var cached)) return cached;
+        try
         {
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var help = new StringBuilder();
-                Cli.Wrap(mysqldump)
-                    .WithArguments(["--help"])
-                    .WithStandardOutputPipe(PipeTarget.ToStringBuilder(help))
-                    .WithValidation(CommandResultValidation.None)
-                    .ExecuteAsync(cts.Token)
-                    .GetAwaiter().GetResult();
-                return DumpOptionsFromHelp(help.ToString());
-            }
-            catch (Exception)
-            {
-                return [];
-            }
-        });
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var help = new StringBuilder();
+            Cli.Wrap(mysqldump)
+                .WithArguments(["--help"])
+                .WithStandardOutputPipe(PipeTarget.ToStringBuilder(help))
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteAsync(cts.Token)
+                .GetAwaiter().GetResult();
+            return DumpOptionsCache[key] = DumpOptionsFromHelp(help.ToString());
+        }
+        catch (Exception)
+        {
+            return []; // not cached: the next dump asks again
+        }
     }
 
     // Statements that replay the source server's state rather than data. Dumps

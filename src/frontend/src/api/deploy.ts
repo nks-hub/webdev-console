@@ -387,6 +387,8 @@ export interface RestoreSnapshotResult {
   backupPath?: string
   backupSizeBytes?: number
   swappedTo?: string | null
+  /** MySQL and MariaDB: tables the snapshot does not hold, left in the database. */
+  keptTables?: string[]
 }
 
 /**

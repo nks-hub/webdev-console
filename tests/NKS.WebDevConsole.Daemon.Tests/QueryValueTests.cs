@@ -31,4 +31,25 @@ public sealed class QueryValueTests
         Assert.Equal("18446744073709551615", MySqlDriver.NormalizeValue(ulong.MaxValue));
         Assert.Equal(7UL, MySqlDriver.NormalizeValue(7UL));
     }
+
+    [Fact]
+    public void Dates_keep_microseconds()
+    {
+        Assert.Equal("2026-01-02T03:04:05.123456", MySqlDriver.NormalizeValue(new DateTime(2026, 1, 2, 3, 4, 5).AddMicroseconds(123456)));
+        Assert.Equal("2026-01-02T03:04:05", MySqlDriver.NormalizeValue(new DateTime(2026, 1, 2, 3, 4, 5)));
+    }
+
+    [Theory]
+    [InlineData("order items", "`order items`")]
+    [InlineData("objednávky", "`objednávky`")]
+    [InlineData("a`b", "`a``b`")]
+    public void Any_table_name_mysql_accepts_is_quoted(string name, string expected) =>
+        Assert.Equal(expected, MySqlDriver.QuoteIdentifier(name));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("a\0b")]
+    [InlineData("trailing ")]
+    public void Names_mysql_refuses_are_refused(string name) =>
+        Assert.Throws<ArgumentException>(() => MySqlDriver.QuoteIdentifier(name));
 }

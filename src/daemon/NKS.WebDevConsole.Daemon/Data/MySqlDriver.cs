@@ -15,7 +15,7 @@ namespace NKS.WebDevConsole.Daemon.Data;
 /// <see cref="QuoteIdentifier"/> after schema-membership validation so a
 /// caller cannot smuggle SQL via column-name abuse.
 /// </summary>
-public sealed class MySqlDriver : IDbDriver
+public sealed partial class MySqlDriver : IDbDriver
 {
     public const int MaxPageSize = 500;
     public const int DefaultPageSize = 50;
@@ -154,8 +154,7 @@ public sealed class MySqlDriver : IDbDriver
         ValidateIdentifier(table, nameof(table));
         await using var conn = await OpenAsync(database: null, allowMultiple: false, ct).ConfigureAwait(false);
         const string sql = """
-            SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, SEQ_IN_INDEX, COLUMN_NAME
-            FROM information_schema.STATISTICS
+            SELECT * FROM information_schema.STATISTICS
             WHERE TABLE_SCHEMA = @db AND TABLE_NAME = @t
             ORDER BY INDEX_NAME, SEQ_IN_INDEX
             """;
@@ -164,13 +163,18 @@ public sealed class MySqlDriver : IDbDriver
         cmd.Parameters.AddWithValue("@t", table);
         await using var rdr = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
+        var fields = Enumerable.Range(0, rdr.FieldCount).ToDictionary(rdr.GetName, i => i, StringComparer.OrdinalIgnoreCase);
+        string? Text(string field) =>
+            fields.TryGetValue(field, out var i) && !rdr.IsDBNull(i) ? rdr.GetString(i) : null;
+
         var grouped = new Dictionary<string, (bool unique, string type, List<string> cols)>(StringComparer.OrdinalIgnoreCase);
         while (await rdr.ReadAsync(ct).ConfigureAwait(false))
         {
-            var name = rdr.GetString(0);
-            var nonUnique = Convert.ToInt32(rdr.GetValue(1)) != 0;
-            var type = rdr.IsDBNull(2) ? "BTREE" : rdr.GetString(2);
-            var col = rdr.GetString(4);
+            var name = rdr.GetString(fields["INDEX_NAME"]);
+            var nonUnique = Convert.ToInt32(rdr.GetValue(fields["NON_UNIQUE"])) != 0;
+            var type = Text("INDEX_TYPE") ?? "BTREE";
+            // MySQL 8.0.13+ indexes an expression instead of a column; MariaDB has no EXPRESSION field.
+            var col = Text("COLUMN_NAME") ?? $"({Text("EXPRESSION")})";
             if (!grouped.TryGetValue(name, out var entry))
                 grouped[name] = (!nonUnique, type, new List<string> { col });
             else
@@ -192,7 +196,7 @@ public sealed class MySqlDriver : IDbDriver
 
         var page = Math.Max(1, options.Page);
         var pageSize = Math.Clamp(options.PageSize, 1, MaxPageSize);
-        var offset = (page - 1) * pageSize;
+        var offset = (page - 1L) * pageSize;
 
         // Build column / PK metadata up front so we can validate ORDER BY
         // and surface PK info to the frontend.
@@ -212,13 +216,14 @@ public sealed class MySqlDriver : IDbDriver
         var whereClause = string.Empty;
         if (!string.IsNullOrWhiteSpace(options.WhereClause))
         {
-            // Soft guard: reject statement terminators / DDL keywords in the
-            // free-form WHERE clause. This is NOT a security control — the
+            // Soft guard: reject statement terminators and comments outside
+            // quoted text in the free-form WHERE clause. This is NOT a security control — the
             // operator already has full root MySQL access and could DROP via
             // the SQL console — it's a usability guard against pasting
             // accidental multi-statement noise into a search box.
             var w = options.WhereClause.Trim().TrimEnd(';');
-            if (w.Contains(';') || w.Contains("--", StringComparison.Ordinal))
+            var unquoted = QuotedText().Replace(w, "''");
+            if (unquoted.Contains(';') || unquoted.Contains("--", StringComparison.Ordinal))
                 throw new InvalidOperationException("Filter expression must be a single boolean expression (no ';' or '--').");
             whereClause = " WHERE " + w;
         }
@@ -467,7 +472,7 @@ public sealed class MySqlDriver : IDbDriver
     internal static object? NormalizeValue(object? v) => v switch
     {
         null => null,
-        DateTime dt => dt.ToString("yyyy-MM-ddTHH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture),
+        DateTime dt => dt.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFF", System.Globalization.CultureInfo.InvariantCulture),
         MySqlDateTime { IsValidDateTime: true } mdt => NormalizeValue(mdt.GetDateTime()),
         MySqlDateTime mdt => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"{mdt.Year:0000}-{mdt.Month:00}-{mdt.Day:00}T{mdt.Hour:00}:{mdt.Minute:00}:{mdt.Second:00}"),
@@ -500,27 +505,28 @@ public sealed class MySqlDriver : IDbDriver
         return $"#{index}: {trimmed}";
     }
 
-    /// <summary>
-    /// Backtick-quote a MySQL identifier. Doubles any embedded backticks
-    /// per ANSI quoting rules, then validates the resulting identifier
-    /// against the same characters as IsValidDatabaseName so we never let a
-    /// non-ASCII / control character through into the SQL string.
-    /// </summary>
+    [System.Text.RegularExpressions.GeneratedRegex("""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`""",
+        System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex QuotedText();
+
+    /// <summary>Backtick-quotes a table or column name; an embedded backtick is doubled.</summary>
     public static string QuoteIdentifier(string identifier)
     {
-        if (string.IsNullOrEmpty(identifier))
-            throw new ArgumentException("Identifier cannot be empty", nameof(identifier));
         ValidateIdentifier(identifier, nameof(identifier));
         return "`" + identifier.Replace("`", "``") + "`";
     }
 
+    /// <summary>
+    /// What MySQL accepts as a quoted name: up to 64 characters, no NUL, no trailing space.
+    /// Spaces, diacritics and other punctuation are valid.
+    /// </summary>
     public static void ValidateIdentifier(string identifier, string paramName)
     {
         if (string.IsNullOrEmpty(identifier))
             throw new ArgumentException($"{paramName} required", paramName);
         if (identifier.Length > 64)
             throw new ArgumentException($"{paramName} exceeds 64 characters", paramName);
-        if (!System.Text.RegularExpressions.Regex.IsMatch(identifier, @"^[a-zA-Z0-9_$\-]+$"))
-            throw new ArgumentException($"{paramName} contains characters outside [a-zA-Z0-9_$-]", paramName);
+        if (identifier.Contains('\0') || identifier.EndsWith(' '))
+            throw new ArgumentException($"{paramName} is not a valid name", paramName);
     }
 }

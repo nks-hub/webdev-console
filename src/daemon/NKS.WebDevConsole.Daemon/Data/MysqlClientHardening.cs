@@ -41,7 +41,6 @@ internal static partial class MysqlClientHardening
         var stamp = File.Exists(mysqlCli) ? File.GetLastWriteTimeUtc(mysqlCli).Ticks : 0;
         var key = $"{mysqlCli}|{stamp}";
         if (Cache.TryGetValue(key, out var cached)) return cached;
-        string[] args;
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -50,13 +49,11 @@ internal static partial class MysqlClientHardening
                 .WithArguments(new[] { "--help" })
                 .WithValidation(CliWrap.CommandResultValidation.None)
                 .ExecuteBufferedAsync(cts.Token);
-            args = ArgsFromHelp(help.StandardOutput);
+            return Cache[key] = ArgsFromHelp(help.StandardOutput);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            args = Array.Empty<string>();
+            return Array.Empty<string>(); // not cached: the next import asks again
         }
-        Cache[key] = args;
-        return args;
     }
 }

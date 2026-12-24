@@ -1697,6 +1697,14 @@ async function onRestoreSnapshot(snapshot: DeploySnapshotEntry): Promise<void> {
     } else {
       ElMessage.success(t('deploySettings.snapshot.restoreOkGeneric'))
     }
+    if (result.keptTables?.length) {
+      ElNotification({
+        title: t('deploySettings.snapshot.keptTablesTitle'),
+        message: t('deploySettings.snapshot.keptTablesBody', { tables: result.keptTables.join(', ') }),
+        type: 'warning',
+        duration: 0,
+      })
+    }
     snapshots.value = await fetchDeploySnapshots(props.domain)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

@@ -596,7 +596,8 @@
       "allCalls": "All calls",
       "copyJson": "Copy JSON",
       "copied": "JSON copied to clipboard",
-      "avgMs": "avg {ms}ms"
+      "avgMs": "avg {ms}ms",
+      "truncated": "Shown and summed below: the newest {n} calls"
     },
     "danger": {
       "read": "read",
@@ -707,7 +708,8 @@
     "pluginMissingTitle": "The Composer plugin is not installed",
     "versionUnknown": "version unknown",
     "lockPresent": "composer.lock present",
-    "pathLabel": "Path"
+    "pathLabel": "Path",
+    "sitesFailed": "Could not load the sites: {err}"
   },
   "sidebar": {
     "servicesOnline": "services online"
@@ -1684,7 +1686,8 @@
       "postgresql": "PostgreSQL database server.",
       "redis": "Redis cache server with a managed redis.conf.",
       "ssl": "Creates HTTPS certificates with mkcert and installs the local certificate authority."
-    }
+    },
+    "loadFailed": "Could not load the plugins: {err}"
   },
   "hosts": {
     "title": "Hosts file",
@@ -1956,7 +1959,8 @@
       "dnsDeleteConfirmMessage": "Delete {type} record \"{name}\"?",
       "dnsDeleteConfirmTitle": "Confirm delete",
       "dnsDeleteBtn": "Delete",
-      "cloudflaredInstalled": "cloudflared {version} is installed"
+      "cloudflaredInstalled": "cloudflared {version} is installed",
+      "noTunnelTarget": "Set up a tunnel first, or fill in the record content"
     },
     "connecting": "Connecting to Cloudflare API…",
     "startTunnel": "Start tunnel",
@@ -2336,7 +2340,9 @@
       "restorePromptTitle": "Restore database snapshot",
       "restorePromptMessage": "Type \"{id}\" to confirm restore. This will OVERWRITE the live database for {domain} with the snapshot taken at {date}. SQLite restores create a .bak safety copy; SQL restores do NOT — make sure you have a separate backup.",
       "restorePromptMismatch": "Type exactly \"{id}\" to enable Restore",
-      "snapshotDone": "Database snapshot saved ({size})"
+      "snapshotDone": "Database snapshot saved ({size})",
+      "keptTablesTitle": "Some tables are not from the snapshot",
+      "keptTablesBody": "The snapshot does not contain these tables, so they stayed in the database: {tables}. If a migration created them, it will fail on the next deploy until you delete them."
     },
     "hooks": {
       "title": "Lifecycle hooks",

@@ -596,7 +596,8 @@
       "allCalls": "Všechna volání",
       "copyJson": "Kopírovat JSON",
       "copied": "JSON zkopírován do schránky",
-      "avgMs": "průměr {ms} ms"
+      "avgMs": "průměr {ms} ms",
+      "truncated": "Níže je vypsaných a sečtených {n} nejnovějších volání"
     },
     "danger": {
       "read": "čtení",
@@ -707,7 +708,8 @@
     "pluginMissingTitle": "Plugin Composer není nainstalovaný",
     "versionUnknown": "verze neznámá",
     "lockPresent": "composer.lock je k dispozici",
-    "pathLabel": "Cesta"
+    "pathLabel": "Cesta",
+    "sitesFailed": "Weby se nepodařilo načíst: {err}"
   },
   "sidebar": {
     "servicesOnline": "Služeb online"
@@ -1684,7 +1686,8 @@
       "postgresql": "Databázový server PostgreSQL.",
       "redis": "Cache server Redis se spravovaným souborem redis.conf.",
       "ssl": "Vytváří certifikáty pro HTTPS pomocí mkcert a instaluje lokální certifikační autoritu."
-    }
+    },
+    "loadFailed": "Pluginy se nepodařilo načíst: {err}"
   },
   "hosts": {
     "title": "Soubor hosts",
@@ -1956,7 +1959,8 @@
       "dnsDeleteConfirmMessage": "Smazat záznam {type} „{name}“?",
       "dnsDeleteConfirmTitle": "Potvrdit smazání",
       "dnsDeleteBtn": "Smazat",
-      "cloudflaredInstalled": "cloudflared {version} je nainstalovaný"
+      "cloudflaredInstalled": "cloudflared {version} je nainstalovaný",
+      "noTunnelTarget": "Nejdřív nastavte tunel, nebo vyplňte obsah záznamu"
     },
     "connecting": "Připojování k Cloudflare API…",
     "startTunnel": "Spustit tunel",
@@ -2336,7 +2340,9 @@
       "restorePromptTitle": "Obnovit snapshot databáze",
       "restorePromptMessage": "Pro potvrzení napište {id}. Živá databáze webu {domain} se PŘEPÍŠE snapshotem z {date}. Obnova SQLite vytvoří záložní kopii .bak, obnova SQL ne, mějte proto vlastní zálohu.",
       "restorePromptMismatch": "Napište přesně {id}, jinak obnovu nejde spustit",
-      "snapshotDone": "Snapshot databáze uložen ({size})"
+      "snapshotDone": "Snapshot databáze uložen ({size})",
+      "keptTablesTitle": "Některé tabulky nejsou ze snapshotu",
+      "keptTablesBody": "Snapshot tyto tabulky neobsahuje, proto v databázi zůstaly: {tables}. Pokud je vytvořila migrace, při dalším nasazení selže, dokud je nesmažete."
     },
     "hooks": {
       "title": "Hooky životního cyklu",

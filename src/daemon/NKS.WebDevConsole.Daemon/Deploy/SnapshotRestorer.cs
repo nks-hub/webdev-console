@@ -99,12 +99,12 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                     var mysql = TryFindMysqlClient()
                         ?? throw new InvalidOperationException(
                             "mysql client binary not found in WdcPaths.BinariesRoot or PATH.");
-                    var bytes = await RestoreMysqlAsync(mysql, envConn, archive, ct);
+                    var (bytes, kept) = await RestoreMysqlAsync(mysql, envConn, archive, ct);
                     sw.Stop();
                     _logger.LogInformation(
                         "Restored mysql snapshot for {Domain} into {Db}@{Host}:{Port} ({Bytes} bytes, {Ms} ms)",
                         domain, envConn.Database, envConn.Host, envConn.Port, bytes, sw.ElapsedMilliseconds);
-                    return new SnapshotRestoreResult("mysql", bytes, sw.Elapsed);
+                    return new SnapshotRestoreResult("mysql", bytes, sw.Elapsed) { KeptTables = kept };
                 }
                 if (envConn.Type is "pgsql")
                 {
@@ -188,7 +188,7 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
         return new FileInfo(livePath).Length;
     }
 
-    private async Task<long> RestoreMysqlAsync(
+    private static async Task<(long Bytes, IReadOnlyList<string> KeptTables)> RestoreMysqlAsync(
         string mysqlClient,
         EnvFileDatabaseResolver.DatabaseConnection conn,
         string archive,
@@ -217,7 +217,8 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                     $"--defaults-file={defaultsFile}",
                     conn.Database,
                 })
-                .WithStandardInputPipe(PipeSource.FromStream(gz))
+                .WithStandardInputPipe(PipeSource.Create((mysql, token) =>
+                    MysqlDumpCompat.CopyWithoutServerStateAsync(gz, mysql, token)))
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteBufferedAsync(ct);
             if (result.ExitCode != 0)
@@ -225,7 +226,18 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                 throw new InvalidOperationException(
                     $"mysql restore exit {result.ExitCode}: {result.StandardError.Trim()}");
             }
-            return new FileInfo(archive).Length;
+
+            var tables = await Cli.Wrap(mysqlClient)
+                .WithArguments([$"--defaults-file={defaultsFile}", "--default-character-set=utf8mb4", "-N", "-B", "-r",
+                    "-e", "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'", conn.Database])
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteBufferedAsync(Encoding.UTF8, ct);
+            var kept = tables.ExitCode != 0 ? [] : tables.StandardOutput
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Split('\t')[0])
+                .Except(await DumpedTablesAsync(archive, ct), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return (new FileInfo(archive).Length, kept);
         }
         finally
         {
@@ -234,6 +246,21 @@ public sealed class SnapshotRestorer : ISnapshotRestorer
                 try { File.Delete(defaultsFile); } catch { /* best effort */ }
             }
         }
+    }
+
+    /// <summary>Tables a mysqldump archive creates, from its CREATE TABLE lines.</summary>
+    internal static async Task<IReadOnlyList<string>> DumpedTablesAsync(string archive, CancellationToken ct)
+    {
+        const string prefix = "CREATE TABLE `";
+        await using var gz = new GZipStream(File.OpenRead(archive), CompressionMode.Decompress);
+        using var reader = new StreamReader(gz, Encoding.UTF8);
+        var tables = new List<string>();
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.StartsWith(prefix, StringComparison.Ordinal) && line.EndsWith("` (", StringComparison.Ordinal))
+                tables.Add(line[prefix.Length..^3].Replace("``", "`"));
+        }
+        return tables;
     }
 
     private async Task<long> RestorePgAsync(

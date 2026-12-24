@@ -1094,6 +1094,7 @@ internal static class DeployEndpoints
             if (string.IsNullOrWhiteSpace(target)) target = null;
             string? swappedTo = null;
             string mode;
+            IReadOnlyList<string> keptTables = [];
             try
             {
                 if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -1112,7 +1113,9 @@ internal static class DeployEndpoints
                     // Not while a deploy runs its migrations on the same database. Once started, the
                     // restore is finished even when the client disconnects: half a dump is no database.
                     using var held = target is null ? null : await new ReleaseTree(target).LockAsync(TimeSpan.FromSeconds(10), ct);
-                    mode = (await restorer.RestoreAsync(domain, snapshotId, CancellationToken.None)).Mode;
+                    var restored = await restorer.RestoreAsync(domain, snapshotId, CancellationToken.None);
+                    mode = restored.Mode;
+                    keptTables = restored.KeptTables;
                 }
                 else
                 {
@@ -1145,6 +1148,7 @@ internal static class DeployEndpoints
                 backupPath = file,
                 backupSizeBytes = sourceRow.PreDeployBackupSizeBytes ?? 0,
                 swappedTo,
+                keptTables,
             });
         }
 

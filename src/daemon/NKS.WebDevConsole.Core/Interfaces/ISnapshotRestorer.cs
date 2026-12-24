@@ -41,4 +41,11 @@ public interface ISnapshotRestorer
 public sealed record SnapshotRestoreResult(
     string Mode,        // "sqlite" | "mysql" | "pgsql"
     long BytesProcessed,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    /// <summary>
+    /// MySQL and MariaDB: tables that are in the database but not in the snapshot, typically added by a
+    /// migration of the deploy being undone. They are kept, and the same migration fails on them next time.
+    /// </summary>
+    public IReadOnlyList<string> KeptTables { get; init; } = [];
+}

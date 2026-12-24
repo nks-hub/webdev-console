@@ -176,8 +176,8 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
                 || conn.Database.Any(char.IsControl))
                 throw new InvalidOperationException($"Refusing database name '{conn.Database}' from .env");
             var result = await Cli.Wrap(mysqldump)
-                .WithArguments(new[]
-                {
+                .WithArguments(
+                [
                     $"--defaults-file={defaultsFile}",
                     "--single-transaction",
                     "--quick",
@@ -186,8 +186,9 @@ public sealed class PreDeploySnapshotter : IPreDeploySnapshotter
                     "--triggers",
                     "--events",
                     "--skip-lock-tables",
+                    .. MysqlDumpCompat.DumpOptions(mysqldump),
                     conn.Database,
-                })
+                ])
                 .WithStandardOutputPipe(PipeTarget.ToStream(gz))
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteBufferedAsync(ct);

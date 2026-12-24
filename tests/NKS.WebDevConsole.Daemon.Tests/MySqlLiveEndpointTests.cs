@@ -204,6 +204,79 @@ public sealed class MySqlLiveEndpointTests : IAsyncLifetime
         Assert.Equal("", (await Sql("SHOW DATABASES LIKE 'my-shop'")).Trim());
     }
 
+    private async Task<(HttpStatusCode Status, JsonElement Body)> Get(string path)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GuiToken);
+        using var res = await _client.SendAsync(req);
+        return (res.StatusCode, JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.Clone());
+    }
+
+    [MySqlLiveFact]
+    public async Task A_table_with_a_space_shows_its_columns_indexes_and_filtered_rows()
+    {
+        var expressionIndex = !File.Exists(Path.Combine(_bin, "mysql_install_db.exe"));
+        await Sql($"""
+            CREATE DATABASE shop; CREATE TABLE shop.`order items` (id INT PRIMARY KEY, note VARCHAR(50));
+            INSERT INTO shop.`order items` VALUES (1, 'a;b--c'), (2, 'other');
+            {(expressionIndex ? "CREATE INDEX upper_note ON shop.`order items` ((UPPER(note)));" : "")}
+            """);
+        var table = "/api/databases/v2/shop/tables/order%20items";
+
+        var (status, body) = await Get($"{table}/columns");
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(2, body.GetProperty("columns").GetArrayLength());
+
+        (status, body) = await Get($"{table}/indexes");
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        var columns = body.GetProperty("indexes").EnumerateArray().Select(i => i.GetProperty("columns")[0].GetString()!).ToList();
+        Assert.Contains("id", columns);
+        if (expressionIndex) Assert.Contains(columns, c => c.Contains("upper", StringComparison.OrdinalIgnoreCase));
+
+        (status, body) = await Get($"{table}/data?where={Uri.EscapeDataString("note = 'a;b--c'")}");
+        Assert.True(status == HttpStatusCode.OK, body.ToString());
+        Assert.Equal(1, body.GetProperty("totalRows").GetInt64());
+
+        (status, _) = await Get($"{table}/data?where={Uri.EscapeDataString("id = 1; DROP TABLE x")}");
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+    }
+
+    [MySqlLiveFact]
+    public async Task Restoring_a_snapshot_names_the_tables_it_does_not_hold()
+    {
+        await Sql("CREATE DATABASE site_db; CREATE TABLE site_db.t (v INT); INSERT INTO site_db.t VALUES (1)");
+        var project = Directory.CreateDirectory(Path.Combine(_temp, "project")).FullName;
+        File.WriteAllText(Path.Combine(project, ".env"),
+            $"DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT={_port}\nDB_DATABASE=site_db\nDB_USERNAME=root\n");
+        var sites = new Mock<ISiteRegistry>();
+        sites.Setup(s => s.GetSite("shop.loc")).Returns(new NKS.WebDevConsole.Core.Models.SiteConfig
+        {
+            Domain = "shop.loc",
+            DocumentRoot = Directory.CreateDirectory(Path.Combine(project, "www")).FullName,
+        });
+        var id = Guid.NewGuid().ToString("D");
+        var snapshot = await new NKS.WebDevConsole.Daemon.Deploy.PreDeploySnapshotter(sites.Object,
+            NullLogger<NKS.WebDevConsole.Daemon.Deploy.PreDeploySnapshotter>.Instance).CreateAsync("shop.loc", id, CancellationToken.None);
+        try
+        {
+            await Sql("UPDATE site_db.t SET v = 2; CREATE TABLE site_db.`added by migration` (id INT)");
+            var now = DateTimeOffset.UtcNow;
+            var runs = new Mock<IDeployRunsRepository>();
+            runs.Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(new DeployRunRow(
+                id, "shop.loc", "production", null, null, null, "completed", true, now, now, 0, null, 1, "gui", "test", now, now, snapshot.Path, 1));
+
+            var result = await new NKS.WebDevConsole.Daemon.Deploy.SnapshotRestorer(sites.Object, runs.Object,
+                NullLogger<NKS.WebDevConsole.Daemon.Deploy.SnapshotRestorer>.Instance).RestoreAsync("shop.loc", id, CancellationToken.None);
+
+            Assert.Equal(["added by migration"], result.KeptTables);
+            Assert.Equal("1", (await Sql("SELECT v FROM site_db.t")).Trim());
+        }
+        finally
+        {
+            NKS.WebDevConsole.Daemon.Deploy.SnapshotFiles.Delete(snapshot.Path);
+        }
+    }
+
     [MySqlLiveFact]
     public async Task Export_of_a_missing_database_is_an_error()
     {
