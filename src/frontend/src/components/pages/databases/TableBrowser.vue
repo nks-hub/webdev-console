@@ -79,7 +79,7 @@
           </template>
           <template #default="{ row }">
             <span v-if="row[col.name] === null" class="cell-null">NULL</span>
-            <span v-else-if="typeof row[col.name] === 'string' && row[col.name].startsWith('0x')" class="cell-blob">{{ formatBlob(row[col.name]) }}</span>
+            <span v-else-if="isBinary(col)" class="cell-blob" :title="blobTitle(row[col.name])">{{ formatBlob(row[col.name]) }}</span>
             <span v-else class="cell-value">{{ row[col.name] }}</span>
           </template>
         </el-table-column>
@@ -173,10 +173,21 @@ function onSortChange(payload: { prop: string | null; order: 'ascending' | 'desc
   })
 }
 
-function formatBlob(hex: string): string {
-  // Show 0x then up to 16 nibbles for a quick BLOB peek; full value lives in tooltip.
-  if (hex.length <= 18) return hex
-  return hex.slice(0, 18) + '…'
+// By column type: a text value may start with "0x" too.
+const isBinary = (col: DataColumn) => /blob|binary|geometry/i.test(col.type || '')
+
+const BLOB_PREVIEW = 18
+const BLOB_TITLE = 2000
+
+function formatBlob(value: unknown): string {
+  const hex = String(value)
+  return hex.length <= BLOB_PREVIEW ? hex : hex.slice(0, BLOB_PREVIEW) + '…'
+}
+
+/** The value behind a shortened cell; a whole image would freeze the native tooltip. */
+function blobTitle(value: unknown): string {
+  const hex = String(value)
+  return hex.length <= BLOB_TITLE ? hex : hex.slice(0, BLOB_TITLE) + '…'
 }
 
 /*

@@ -624,13 +624,18 @@ async function loadStructure() {
       fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/tables/${encodeURIComponent(selectedTable.value)}/columns`, { headers: authHeaders() }),
       fetch(`${daemonBaseUrl()}/api/databases/v2/${encodeURIComponent(selectedDb.value)}/tables/${encodeURIComponent(selectedTable.value)}/indexes`, { headers: authHeaders() }),
     ])
-    const columns = colsRes.ok ? (await colsRes.json() as { columns: ColumnInfo[] }).columns : []
-    const indexes = idxRes.ok ? (await idxRes.json() as { indexes: IndexInfo[] }).indexes : []
+    for (const res of [colsRes, idxRes]) if (!res.ok) throw await httpError(res)
+    const { columns } = await colsRes.json() as { columns: ColumnInfo[] }
+    const { indexes } = await idxRes.json() as { indexes: IndexInfo[] }
     if (seq !== structureRequestSeq) return
     structureColumns.value = columns
     structureIndexes.value = indexes
   } catch (e) {
-    if (seq === structureRequestSeq) ElMessage.error(`${t('databases.loadStructureFailed')}: ${errorMessage(e)}`)
+    if (seq !== structureRequestSeq) return
+    // Otherwise the structure of the previous table stays under this one's name.
+    structureColumns.value = []
+    structureIndexes.value = []
+    ElMessage.error(`${t('databases.loadStructureFailed')}: ${errorMessage(e)}`)
   } finally {
     if (seq === structureRequestSeq) structureLoading.value = false
   }
