@@ -59,9 +59,16 @@ internal static class PhpEndpoints
         return result;
     }
 
+    /// <summary>
+    /// The PHP version the user picked for new sites. <c>general.defaultPhp</c> is
+    /// where the Settings page kept its own copy up to 0.5.9.
+    /// </summary>
+    internal static string? PreferredVersion(SettingsStore settings) =>
+        settings.GetString("php", "activeVersion") is { Length: > 0 } active ? active : settings.GetString("general", "defaultPhp");
+
     private static void ApplyPreferredActiveVersion(object phpPlugin, SettingsStore settings, ILogger logger)
     {
-        var preferred = settings.GetString("php", "activeVersion");
+        var preferred = PreferredVersion(settings);
         if (string.IsNullOrEmpty(preferred)) return;
         try { phpPlugin.GetType().GetMethod("SetActiveVersion")?.Invoke(phpPlugin, [preferred]); }
         catch (Exception ex) { logger.LogDebug(ex, "Saved active PHP {Version} is not installed", preferred); }

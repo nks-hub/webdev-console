@@ -149,7 +149,7 @@ internal static class OnboardingEndpoints
                         DocumentRoot = docRoot,
                         PhpVersion = PickDefaultPhp(
                             installed.Where(b => b.App.Equals("php", StringComparison.OrdinalIgnoreCase)).Select(b => b.MajorMinor),
-                            settings.GetString("php", "activeVersion")),
+                            NKS.WebDevConsole.Daemon.Services.PhpEndpoints.PreferredVersion(settings)),
                         SslEnabled = MkcertCaInstalled()
                             && installed.Any(b => b.App.Equals("mkcert", StringComparison.OrdinalIgnoreCase)),
                         Enabled = true,
