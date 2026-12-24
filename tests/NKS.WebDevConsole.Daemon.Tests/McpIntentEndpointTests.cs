@@ -79,6 +79,24 @@ public sealed class McpIntentEndpointTests : IAsyncLifetime
             new { intentId, past = DateTimeOffset.UtcNow.AddMinutes(-1).ToString("o") });
     }
 
+    [Fact]
+    public async Task ImportedRules_KeepTheirCooldown_AndRevokedOnesStayAway()
+    {
+        var (status, body) = await Post("/api/mcp/grants/import", new
+        {
+            formatVersion = 1,
+            entries = new object[]
+            {
+                new { id = "kept", scopeType = "always", kindPattern = "deploy", minCooldownSeconds = 60, revokedAt = (string?)null },
+                new { id = "revoked", scopeType = "always", kindPattern = "*", revokedAt = "2030-01-01T00:00:00Z" },
+            },
+        });
+
+        Assert.Equal((HttpStatusCode.OK, 1, 1), (status, body.GetProperty("imported").GetInt32(), body.GetProperty("skipped").GetInt32()));
+        using var conn = _db.CreateConnection();
+        Assert.Equal(("kept", 60), conn.QuerySingle<(string, int)>("SELECT id, min_cooldown_seconds FROM mcp_session_grants"));
+    }
+
     [Theory]
     [InlineData("expires_at = @past", HttpStatusCode.Gone, "expired")]
     [InlineData("used_at = @past, revoked_at = @past", HttpStatusCode.Conflict, "already_used")]

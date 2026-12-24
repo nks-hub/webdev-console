@@ -187,7 +187,7 @@ describe('wrapHandler', () => {
 describe('audit summary redaction', () => {
   it.each([
     'password', 'Password', 'newPwd', 'newPassword', 'currentPwd', 'rootPassword',
-    'apiToken', 'tunnelToken', 'intentToken', 'clientSecret', 'PWD',
+    'apiToken', 'tunnelToken', 'intentToken', 'clientSecret', 'PWD', 'DB_PASS', 'APP_KEY', 'apiKey',
   ])('treats %s as a secret key', key => {
     expect(isSecretKey(key)).toBe(true)
   })
@@ -210,6 +210,23 @@ describe('audit summary redaction', () => {
       tunnelToken: REDACTED,
     })
     for (const secret of ['hunter2-secret', 'r00t-pass', 'cf-token', 'shape']) expect(json).not.toContain(secret)
+  })
+
+  it.each([
+    "CREATE USER 'app'@'localhost' IDENTIFIED BY 'hunter2xx'",
+    "ALTER USER app IDENTIFIED WITH mysql_native_password AS 'hunter2xx' REQUIRE NONE",
+    "SET PASSWORD FOR 'app'@'%' = PASSWORD('hunter2xx')",
+    'mysql://app:hunter2xx@127.0.0.1/shop',
+  ])('redacts the secret inside %s', async sql => {
+    const wrapped = wrapHandler('wdc_execute', vi.fn(async () => {
+      throw new Error("You have an error near ''hunter2xx'' at line 1")
+    }))
+    await expect(wrapped({ sql })).rejects.toThrow()
+    await flush()
+    const body = auditBody()
+    expect(JSON.stringify(body)).not.toContain('hunter2xx')
+    expect(JSON.parse(body.argsSummary).sql.slice(0, 6)).toBe(sql.slice(0, 6))
+    expect(body.errorMessage).toContain('You have an error')
   })
 
   it('never posts a password to the audit log, nor hashes it', async () => {

@@ -113,9 +113,10 @@ public static partial class SqlReadOnlyGuard
                 i = end < 0 ? sql.Length : end + 2;
                 continue;
             }
-            // MySQL starts a -- comment only when whitespace follows.
+            // MySQL starts a -- comment only when a space or control character follows
+            // (char.IsWhiteSpace would also accept U+00A0, which MySQL does not).
             var dashComment = ch == '-' && i + 1 < sql.Length && sql[i + 1] == '-'
-                && (i + 2 >= sql.Length || char.IsWhiteSpace(sql[i + 2]));
+                && (i + 2 >= sql.Length || sql[i + 2] is <= ' ' or '\x7f');
             if (dashComment || ch == '#')
             {
                 var nl = sql.IndexOf('\n', i);

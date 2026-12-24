@@ -86,9 +86,9 @@ function stripLiteralsAndComments(sql: string): string {
       i = end < 0 ? sql.length : end + 2
       continue
     }
-    // MySQL starts a `--` comment only when whitespace follows (`1--1` is
-    // arithmetic), so anything else stays visible to the keyword check.
-    const dashComment = ch === '-' && sql[i + 1] === '-' && (i + 2 >= sql.length || /\s/.test(sql[i + 2]!))
+    // MySQL starts a `--` comment only when a space or control character follows
+    // (`1--1` is arithmetic; `\s` would also accept U+00A0, which MySQL does not).
+    const dashComment = ch === '-' && sql[i + 1] === '-' && (i + 2 >= sql.length || sql[i + 2]! <= ' ' || sql[i + 2] === '\x7f')
     if (dashComment || ch === '#') {
       const nl = sql.indexOf('\n', i)
       out += ' '

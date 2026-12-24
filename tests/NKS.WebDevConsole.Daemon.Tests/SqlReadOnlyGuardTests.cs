@@ -44,5 +44,7 @@ public class SqlReadOnlyGuardTests
     [InlineData(@"SELECT id INTO @x FROM users LIMIT 1")]
     [InlineData(@"SELECT * FROM users LOCK IN SHARE MODE")]
     [InlineData(@"SELECT NEXTVAL(seq)")]
+    [InlineData("SELECT 'x' --\u0001'\n INTO OUTFILE '/tmp/x.php'")]
+    [InlineData("SELECT 1 --\u00a0INTO OUTFILE '/tmp/x'")]
     public void Rejects_statements_that_can_write(string sql) => Assert.False(SqlReadOnlyGuard.IsReadOnly(sql));
 }

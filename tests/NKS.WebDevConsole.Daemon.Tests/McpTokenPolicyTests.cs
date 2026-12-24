@@ -365,6 +365,17 @@ public class McpTokenPolicyTests
     }
 
     [Fact]
+    public async Task Site_update_leaving_out_an_advanced_field_needs_site_advanced_fields()
+    {
+        // The endpoint replaces the whole site, so httpPort and environment would be reset.
+        const string body = """{"domain":"a.loc","documentRoot":"/srv/a","phpVersion":"8.3"}""";
+        var denial = await PutSite(body, AllOff);
+        AssertCapabilityDisabled(denial, McpCapabilities.SiteAdvancedFields);
+        Assert.Contains("httpPort, environment", BodyOf(denial!).GetProperty("detail").GetString());
+        Assert.Null(await PutSite(body, Only(McpCapabilities.SiteAdvancedFields)));
+    }
+
+    [Fact]
     public async Task Site_update_changing_an_advanced_field_needs_site_advanced_fields()
     {
         const string body = """{"domain":"a.loc","httpPort":9090,"nodeStartCommand":"npm start"}""";

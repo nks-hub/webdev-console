@@ -95,16 +95,35 @@ export function classify(toolName: string): 'read' | 'mutate' | 'destructive' {
  * The daemon applies the same rule before storing an audit row
  * (McpAuditRedactor.cs); keep the two in step.
  */
-const SECRET_KEY = /password|pwd|secret|token/i
+const SECRET_KEY = /pass|pwd|secret|token|credential|salt|(api|app|access|private|encryption|signing|auth)[_-]?key/i
+// The quoted value after IDENTIFIED BY / IDENTIFIED WITH x AS / PASSWORD = / PASSWORD( in SQL.
+const SQL_PASSWORD =
+  /(\b(?:identified\s+(?:with\s+\S+\s+)?(?:by|as)(?:\s+password)?|password(?:\s+for\s+\S+(?=\s*=))?\s*=?\s*(?:password\s*)?)\s*\(?\s*)('|(?<=[\s=(])")(?:(?!\2)[\s\S]|\2\2)*(?:\2)?/gi
+// scheme://user:password@host, as in DATABASE_URL.
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]*:)[^\s@'"]+(?=@)/gi
 export const REDACTED = '[redacted]'
 
 export function isSecretKey(key: string): boolean {
   return SECRET_KEY.test(key)
 }
 
-/** JSON.stringify replacer that replaces the value of every secret key, at any depth. */
+function redactText(text: string): string {
+  return text.replace(SQL_PASSWORD, `$1$2${REDACTED}$2`).replace(URL_PASSWORD, `$1${REDACTED}`)
+}
+
+/** JSON.stringify replacer: hides the value of every secret key and secrets inside SQL and URLs, at any depth. */
 function redactSecrets(this: unknown, key: string, value: unknown): unknown {
-  return key !== '' && isSecretKey(key) ? REDACTED : value
+  if (key !== '' && isSecretKey(key)) return REDACTED
+  return typeof value === 'string' ? redactText(value) : value
+}
+
+/**
+ * The error text of a call. When its arguments held a secret, the statement
+ * excerpt MySQL quotes in a syntax error goes too: it may start inside the secret.
+ */
+export function redactedError(message: string, argsSummary: string): string {
+  const text = redactText(message)
+  return (argsSummary.includes(REDACTED) ? text.replace(/\bnear '[\s\S]*' at line \d+/, `near ${REDACTED}`) : text).slice(0, 500)
 }
 
 /** Serialises tool arguments for the audit log with secret values redacted. */
@@ -166,7 +185,7 @@ export function wrapHandler<TArgs extends Record<string, unknown>, TResult>(
         resultCode = 'error'
         const text = r.content?.[0]?.text
         if (typeof text === 'string') {
-          errorMessage = text.slice(0, 500)
+          errorMessage = text
         } else {
           errorMessage = 'tool returned isError without text body'
         }
@@ -174,7 +193,7 @@ export function wrapHandler<TArgs extends Record<string, unknown>, TResult>(
       return result
     } catch (err) {
       resultCode = 'error'
-      errorMessage = err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500)
+      errorMessage = err instanceof Error ? err.message : String(err)
       throw err
     } finally {
       const duration = Date.now() - start
@@ -192,7 +211,7 @@ export function wrapHandler<TArgs extends Record<string, unknown>, TResult>(
           dangerLevel: danger,
           durationMs: duration,
           resultCode,
-          errorMessage,
+          errorMessage: errorMessage && redactedError(errorMessage, summary),
           argsSummary: summary,
           argsHash: hash,
         })

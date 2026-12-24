@@ -22,6 +22,9 @@ public sealed class McpAuditRedactorTests
     [InlineData("tunnelToken")]
     [InlineData("intentToken")]
     [InlineData("clientSecret")]
+    [InlineData("DB_PASS")]
+    [InlineData("APP_KEY")]
+    [InlineData("apiKey")]
     public void Secret_keys_are_recognised(string key) => Assert.True(McpAuditRedactor.IsSecretKey(key));
 
     [Theory]
@@ -47,6 +50,31 @@ public sealed class McpAuditRedactorTests
         Assert.Equal(3306, root.GetProperty("port").GetInt32());
         foreach (var secret in new[] { "hunter2xx", "r00tpass", "cf-tok", "inner-secret", "12345678" })
             Assert.DoesNotContain(secret, redacted);
+    }
+
+    [Theory]
+    [InlineData("CREATE USER 'app'@'localhost' IDENTIFIED BY 'hunter2xx'")]
+    [InlineData("ALTER USER app IDENTIFIED WITH mysql_native_password AS 'hunter2xx' REQUIRE NONE")]
+    [InlineData("SET PASSWORD FOR 'app'@'%' = PASSWORD('hunter2xx')")]
+    [InlineData("CREATE ROLE app PASSWORD 'hunter2xx")]
+    [InlineData("CREATE USER app IDENTIFIED BY \"hunter2xx\"")]
+    [InlineData("mysql://app:hunter2xx@127.0.0.1/shop")]
+    public void Secrets_inside_a_value_are_redacted(string value)
+    {
+        var whole = McpAuditRedactor.Redact(JsonSerializer.Serialize(new { sql = value }))!;
+        Assert.DoesNotContain("hunter2xx", whole);
+        Assert.StartsWith(value[..6], JsonDocument.Parse(whole).RootElement.GetProperty("sql").GetString());
+        // Cut short by the MCP server: no longer JSON.
+        Assert.DoesNotContain("hunter2xx", McpAuditRedactor.Redact($$"""{"sql":"{{value.Replace("\"", "\\\"")}}..."""));
+        Assert.DoesNotContain("hunter2xx", McpAuditRedactor.RedactError("failed: " + value, null));
+    }
+
+    [Fact]
+    public void Statement_excerpt_of_a_syntax_error_goes_only_when_the_arguments_held_a_secret()
+    {
+        const string error = "You have an error in your SQL syntax; check the manual near ''hunter2xx'' at line 1";
+        Assert.DoesNotContain("hunter2xx", McpAuditRedactor.RedactError(error, """{"sql":"[redacted]"}"""));
+        Assert.Equal(error, McpAuditRedactor.RedactError(error, """{"sql":"SELECT 1"}"""));
     }
 
     [Fact]

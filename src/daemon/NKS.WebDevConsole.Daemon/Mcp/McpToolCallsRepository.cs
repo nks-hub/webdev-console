@@ -25,6 +25,7 @@ public sealed class McpToolCallsRepository
             ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
             : row.CalledAt;
 
+        var argsSummary = McpAuditRedactor.Redact(row.ArgsSummary);
         using var conn = _db.CreateConnection();
         await conn.OpenAsync(ct);
         await conn.ExecuteAsync(
@@ -40,11 +41,11 @@ public sealed class McpToolCallsRepository
                 row.SessionId,
                 Caller = string.IsNullOrEmpty(row.Caller) ? "unknown" : row.Caller,
                 row.ToolName,
-                ArgsSummary = McpAuditRedactor.Redact(row.ArgsSummary),
+                ArgsSummary = argsSummary,
                 row.ArgsHash,
                 row.DurationMs,
                 ResultCode = string.IsNullOrEmpty(row.ResultCode) ? "ok" : row.ResultCode,
-                row.ErrorMessage,
+                ErrorMessage = McpAuditRedactor.RedactError(row.ErrorMessage, argsSummary),
                 DangerLevel = string.IsNullOrEmpty(row.DangerLevel) ? "read" : row.DangerLevel,
                 row.IntentId,
             });

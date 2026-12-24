@@ -1019,11 +1019,19 @@ public static class McpEndpoints
                         GrantedAt: e.TryGetProperty("grantedAt", out var ga) ? (ga.GetString() ?? "") : "",
                         ExpiresAt: e.TryGetProperty("expiresAt", out var ea) ? ea.GetString() : null,
                         GrantedBy: e.TryGetProperty("grantedBy", out var gb) ? (gb.GetString() ?? "import") : "import",
-                        RevokedAt: null, // imported grants always start active; ignore source revoked_at
+                        RevokedAt: e.TryGetProperty("revokedAt", out var ra) ? ra.GetString() : null,
                         Note: e.TryGetProperty("note", out var note) ? note.GetString() : null)
                     {
                         HostPattern = e.TryGetProperty("hostPattern", out var hp) ? (hp.GetString() ?? "*") : "*",
+                        MinCooldownSeconds = e.TryGetProperty("minCooldownSeconds", out var mc)
+                            && mc.ValueKind == System.Text.Json.JsonValueKind.Number ? mc.GetInt32() : 0,
                     };
+                    // A rule revoked at the source must not come back to life here.
+                    if (!string.IsNullOrEmpty(row.RevokedAt))
+                    {
+                        skipped++;
+                        continue;
+                    }
                     await grants.InsertAsync(row, ct);
                     imported++;
                 }

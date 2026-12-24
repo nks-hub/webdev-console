@@ -54,6 +54,8 @@ describe('isReadOnlySql', () => {
     "SELECT id INTO @x FROM users LIMIT 1",
     "SELECT * FROM users LOCK IN SHARE MODE",
     "SELECT NEXTVAL(seq)",
+    "SELECT 'x' --\u0001'\n INTO OUTFILE '/tmp/x.php'",
+    "SELECT 1 --\u00a0INTO OUTFILE '/tmp/x'",
   ])('rejects %s', (sql) => {
     expect(isReadOnlySql(sql)).toBe(false)
   })

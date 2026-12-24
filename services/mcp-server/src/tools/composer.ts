@@ -53,11 +53,17 @@ export function registerComposerTools(server: McpServer, opts: RegisterOptions):
       description:
         'Run `composer outdated` for a site (queries Packagist).\n\n' +
         'Args:\n  domain: Site domain.\n\n' +
-        'Returns: { installed: [{ name, version, latest, ... }] }.',
+        'Returns: { installed: [{ name, version, latest, latestStatus }], composerAvailable }, only the direct ' +
+        'dependencies with a newer version.',
       inputSchema: { domain: DomainSchema },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ domain }) => safe(() => daemonClient.get(`/api/sites/${encodeURIComponent(domain)}/composer/outdated`)),
+    async ({ domain }) => safe(async () => {
+      // The route lists every direct dependency with its latest version.
+      const result = await daemonClient.get<{ installed?: { latestStatus?: string | null }[] }>(
+        `/api/sites/${encodeURIComponent(domain)}/composer/outdated`)
+      return { ...result, installed: (result.installed ?? []).filter(p => p.latestStatus !== 'up-to-date') }
+    }),
   )
 
   if (opts.readonly) return

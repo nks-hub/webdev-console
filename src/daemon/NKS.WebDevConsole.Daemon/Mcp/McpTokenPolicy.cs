@@ -210,7 +210,7 @@ public static class McpTokenPolicy
         else if (key == SitePost || key == SitePut)
         {
             if (key == SitePut && currentSite is not null)
-                body = ChangedProperties(body, currentSite(ExpandTarget("{domain}", ctx, body)));
+                body = ChangedProperties(body, currentSite(ExpandTarget("{domain}", ctx, body)), DefaultSite);
             var setsStartCommand = body.Any(p =>
                 p.Name.Equals("nodeStartCommand", StringComparison.OrdinalIgnoreCase)
                 && !(p.Kind == JsonValueKind.Null || p.Kind == JsonValueKind.String && string.IsNullOrWhiteSpace(p.Text)));
@@ -355,12 +355,17 @@ public static class McpTokenPolicy
         });
     }
 
+    private static readonly JsonElement DefaultSite =
+        JsonSerializer.SerializeToElement(new NKS.WebDevConsole.Core.Models.SiteConfig(), JsonSerializerOptions.Web);
+
     /// <summary>
     /// The body properties whose value differs from the same property (by
     /// name, ignoring case) of <paramref name="current"/>; all of them when
     /// there is no current object. A null value equals a missing property.
+    /// The endpoint replaces the whole object, so a property left out counts
+    /// too when that resets it to its value in <paramref name="defaults"/>.
     /// </summary>
-    internal static IReadOnlyList<BodyProperty> ChangedProperties(IReadOnlyList<BodyProperty> body, JsonElement? current)
+    internal static IReadOnlyList<BodyProperty> ChangedProperties(IReadOnlyList<BodyProperty> body, JsonElement? current, JsonElement defaults)
     {
         if (current is not { ValueKind: JsonValueKind.Object } cur) return body;
         var existing = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
@@ -371,7 +376,12 @@ public static class McpTokenPolicy
                 return p.Kind != JsonValueKind.Null;
             if (p.Kind == JsonValueKind.Null && was.ValueKind == JsonValueKind.Null) return false;
             return !JsonElement.DeepEquals(p.Value, was);
-        }).ToList();
+        }).Concat(defaults.EnumerateObject()
+            .Where(d => !body.Any(p => p.Name.Equals(d.Name, StringComparison.OrdinalIgnoreCase))
+                        && existing.TryGetValue(d.Name, out var was) && !JsonElement.DeepEquals(d.Value, was))
+            .Select(d => new BodyProperty(
+                d.Name, d.Value.ValueKind, d.Value.ValueKind == JsonValueKind.String ? d.Value.GetString() : null, d.Value)))
+        .ToList();
     }
 
     /// <summary>Top-level properties of the JSON body; null when the body is not readable UTF-8 JSON.</summary>
