@@ -131,15 +131,17 @@ public sealed class SiteOrchestrator
     /// php.ini writing still run (no harm, they are not routed to).
     /// With <paramref name="reloadWebServer"/> false the Apache reload is left to
     /// the caller (<see cref="ReloadWebServerAsync"/>), so applying many sites
-    /// restarts Apache once instead of once per site.
+    /// restarts Apache once instead of once per site. <paramref name="updateHosts"/>
+    /// does the same for the hosts file (<see cref="UpdateHostsAfterBatchAsync"/>),
+    /// whose write may ask for elevation.
     /// </summary>
-    public async Task<SiteApplyResult> ApplyAsync(SiteConfig site, CancellationToken ct = default, bool reloadWebServer = true)
+    public async Task<SiteApplyResult> ApplyAsync(SiteConfig site, CancellationToken ct = default, bool reloadWebServer = true, bool updateHosts = true)
     {
         var gate = _applyLocks.GetOrAdd(site.Domain, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
-            return await ApplyCoreAsync(site, ct, reloadWebServer);
+            return await ApplyCoreAsync(site, ct, reloadWebServer, updateHosts);
         }
         finally
         {
@@ -147,7 +149,7 @@ public sealed class SiteOrchestrator
         }
     }
 
-    private async Task<SiteApplyResult> ApplyCoreAsync(SiteConfig site, CancellationToken ct, bool reloadWebServer)
+    private async Task<SiteApplyResult> ApplyCoreAsync(SiteConfig site, CancellationToken ct, bool reloadWebServer, bool updateHosts)
     {
         _logger.LogInformation("Orchestrating site {Domain}...", site.Domain);
         var result = new SiteApplyResult(site.Domain);
@@ -382,18 +384,19 @@ public sealed class SiteOrchestrator
         // 4. Hosts file — add domain + aliases to system hosts (requires elevation on Windows/macOS/Linux)
         try
         {
-            var domains = new List<string> { site.Domain };
-            if (site.Aliases is { Length: > 0 })
-                domains.AddRange(site.Aliases);
-
-            _logger.LogInformation("[hosts] site apply requesting {Count} entries for {Domain}: {List}",
-                domains.Count, site.Domain, string.Join(", ", domains));
-            switch (await UpdateHostsFileAsync(domains, ct))
+            if (!updateHosts)
             {
-                case HostsUpdateOutcome.Unchanged: result.Ok("hosts", "already up to date"); break;
-                case HostsUpdateOutcome.Written: result.Ok("hosts"); break;
-                case HostsUpdateOutcome.Skipped: result.Skip("hosts", "NKS_WDC_SKIP_HOSTS_UAC is set"); break;
-                default: result.Fail("hosts", "hosts file not updated — elevation declined or failed"); break;
+                result.Skip("hosts", "the hosts file is updated once after all sites are applied");
+            }
+            else
+            {
+                var domains = new List<string> { site.Domain };
+                if (site.Aliases is { Length: > 0 })
+                    domains.AddRange(site.Aliases);
+
+                _logger.LogInformation("[hosts] site apply requesting {Count} entries for {Domain}: {List}",
+                    domains.Count, site.Domain, string.Join(", ", domains));
+                AddHostsStep(result, await UpdateHostsFileAsync(domains, ct));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -712,6 +715,43 @@ public sealed class SiteOrchestrator
     public Task ClearHostsBlockAsync(CancellationToken ct) =>
         UpdateHostsFileAsync(Array.Empty<string>(), ct, includeSites: false);
 
+    /// <summary>
+    /// Writes the hosts file once for sites applied with <c>updateHosts: false</c>, puts the
+    /// outcome into their results and announces the ones that failed because of it.
+    /// </summary>
+    public async Task UpdateHostsAfterBatchAsync(IReadOnlyCollection<SiteApplyResult> applied)
+    {
+        var pending = applied.Where(r => r.Steps.Any(s => s is { Name: "hosts", Status: SiteApplyStep.Skipped })).ToList();
+        if (pending.Count == 0) return;
+        HostsUpdateOutcome outcome;
+        try
+        {
+            outcome = await UpdateHostsFileAsync([], CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[hosts] update after applying {Count} sites failed: {Error}", pending.Count, ex.Message);
+            outcome = HostsUpdateOutcome.Failed;
+        }
+        foreach (var result in pending)
+        {
+            result.Clear("hosts");
+            AddHostsStep(result, outcome);
+            if (outcome == HostsUpdateOutcome.Failed) await PublishApplyResultAsync(result);
+        }
+    }
+
+    private static void AddHostsStep(SiteApplyResult result, HostsUpdateOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case HostsUpdateOutcome.Unchanged: result.Ok("hosts", "already up to date"); break;
+            case HostsUpdateOutcome.Written: result.Ok("hosts"); break;
+            case HostsUpdateOutcome.Skipped: result.Skip("hosts", "NKS_WDC_SKIP_HOSTS_UAC is set"); break;
+            default: result.Fail("hosts", "hosts file not updated — elevation declined or failed"); break;
+        }
+    }
+
     private enum HostsUpdateOutcome { Unchanged, Written, Skipped, Failed }
 
     /// <summary>
@@ -963,7 +1003,8 @@ ipconfig /flushdns | Out-Null
             // child's handle table entry and keeps it alive until GC).
             using var proc = System.Diagnostics.Process.Start(psi);
             if (proc is null) return HostsUpdateOutcome.Failed;
-            await proc.WaitForExitAsync(ct);
+            // Not cancellable: the script would be gone when the user agrees later.
+            await proc.WaitForExitAsync(CancellationToken.None);
             if (proc.ExitCode == 0)
             {
                 _logger.LogInformation("Hosts file updated with {Count} domains", allDomains.Count);
@@ -1118,7 +1159,8 @@ ipconfig /flushdns | Out-Null
                     return false;
                 }
 
-                await p.WaitForExitAsync(ct);
+                // Not cancellable: the file to copy would be gone when the user agrees later.
+                await p.WaitForExitAsync(CancellationToken.None);
                 if (p.ExitCode != 0)
                 {
                     var err = (await p.StandardError.ReadToEndAsync(ct)).Trim();
@@ -1150,7 +1192,8 @@ ipconfig /flushdns | Out-Null
                 _logger.LogInformation("[hosts] spawning pkexec for desktop elevation (tmp={Tmp})", tmp);
                 using var p = System.Diagnostics.Process.Start(psi);
                 if (p is null) return false;
-                await p.WaitForExitAsync(ct);
+                // Not cancellable: the file to copy would be gone when the user agrees later.
+                await p.WaitForExitAsync(CancellationToken.None);
                 if (p.ExitCode != 0)
                 {
                     var err = (await p.StandardError.ReadToEndAsync(ct)).Trim();

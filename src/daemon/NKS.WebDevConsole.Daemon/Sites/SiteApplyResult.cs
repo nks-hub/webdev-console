@@ -35,6 +35,9 @@ public sealed class SiteApplyResult
         steps = _steps.Select(st => new { name = st.Name, status = st.Status, detail = st.Detail }).ToList(),
     };
 
+    /// <summary>Drops a step recorded earlier, so its real outcome can be added.</summary>
+    public void Clear(string step) => _steps.RemoveAll(s => s.Name == step);
+
     public void Ok(string step, string? detail = null) => _steps.Add(new(step, SiteApplyStep.Succeeded, detail));
     public void Skip(string step, string? detail = null) => _steps.Add(new(step, SiteApplyStep.Skipped, detail));
     public void Fail(string step, string detail) => _steps.Add(new(step, SiteApplyStep.Failed, detail));

@@ -55,6 +55,31 @@ public class SiteManagerTests : IDisposable
         Assert.Contains("mysite.loc", content);
     }
 
+    [Theory]
+    [InlineData("8.4\nCustomLog \"|calc\" x")]
+    [InlineData("8.4 x")]
+    public async Task PhpVersion_CannotCarryADirectiveIntoTheVhost(string version)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a", PhpVersion = version }));
+        var site = await _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a", PhpVersion = "none" });
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _manager.UpdateAsync(new SiteConfig { Domain = site.Domain, DocumentRoot = site.DocumentRoot, PhpVersion = version }));
+    }
+
+    [Fact]
+    public async Task SetEnabledAsync_KeepsTheSiteOff_WhenItsAliasBelongsToAnotherSite()
+    {
+        await _manager.CreateAsync(new SiteConfig { Domain = "a.loc", DocumentRoot = "C:/htdocs/a", Aliases = ["www.shop.loc"], Enabled = false });
+        await _manager.CreateAsync(new SiteConfig { Domain = "b.loc", DocumentRoot = "C:/htdocs/b", Aliases = ["www.shop.loc"] });
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _manager.SetEnabledAsync(_manager.Get("a.loc")!, true));
+
+        Assert.False(_manager.Get("a.loc")!.Enabled);
+        await _manager.UpdateAsync(_manager.Get("b.loc")!); // would be refused if a.loc counted as enabled
+        Assert.False((await _manager.SetEnabledAsync(_manager.Get("b.loc")!, false)).Enabled);
+    }
+
     [Fact]
     public async Task CreateAsync_AddsSiteToInMemoryCollection()
     {

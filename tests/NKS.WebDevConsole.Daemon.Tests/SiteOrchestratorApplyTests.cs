@@ -80,6 +80,19 @@ public sealed class SiteOrchestratorApplyTests
             Task.FromResult<IReadOnlyList<string>>([]);
     }
 
+    [Fact]
+    public async Task Batch_LeavesTheHostsFileToOneUpdateAtTheEnd()
+    {
+        var orchestrator = Build(new ControllableHttpdModule("apache"));
+        var site = new SiteConfig { Domain = "a.loc", DocumentRoot = "/srv/a", PhpVersion = "none", SslEnabled = false };
+
+        var result = await orchestrator.ApplyAsync(site, reloadWebServer: false, updateHosts: false);
+        Assert.Contains("once after all sites", result.Steps.Single(s => s.Name == "hosts").Detail);
+
+        await orchestrator.UpdateHostsAfterBatchAsync([result]);
+        Assert.DoesNotContain("once after all sites", result.Steps.Single(s => s.Name == "hosts").Detail);
+    }
+
     private static SiteOrchestrator Build(params IServiceModule[] modules)
     {
         var services = new ServiceCollection();

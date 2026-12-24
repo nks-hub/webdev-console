@@ -788,10 +788,9 @@ internal static class SiteEndpoints
             if (enabled is null)
                 return Results.BadRequest(new { error = "Body must be {\"enabled\": true|false}" });
 
-            site.Enabled = enabled.Value;
             try
             {
-                var updated = await sm.UpdateAsync(site);
+                var updated = await sm.SetEnabledAsync(site, enabled.Value);
                 await orchestrator.ApplyAsync(updated);
                 return Results.Ok(updated);
             }

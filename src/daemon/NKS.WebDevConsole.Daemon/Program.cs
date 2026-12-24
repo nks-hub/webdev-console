@@ -1273,6 +1273,7 @@ else
 {
     reapplySitesAsync = async () =>
     {
+        var applied = new List<SiteApplyResult>();
         foreach (var domain in startupSitesSnapshot.Select(s => s.Domain))
         {
             // Service start can take a minute before this runs; the site may have
@@ -1282,10 +1283,11 @@ else
             {
                 Console.WriteLine($"[startup-bg] re-applying site {siteToApply.Domain}...");
                 // Cooperative cancel at 25 s plus a 27 s wall-clock guard. Before,
-                // a timed-out apply kept running in the background (holding the
-                // hosts-file gate or an elevation prompt) while the loop moved on.
+                // a timed-out apply kept running in the background while the loop
+                // moved on. The hosts file is written once after the loop: its
+                // elevation prompt may wait for the user longer than any timeout.
                 using var applyCts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                var applyTask = startupOrchestrator.ApplyAsync(siteToApply, applyCts.Token, reloadWebServer: false);
+                var applyTask = startupOrchestrator.ApplyAsync(siteToApply, applyCts.Token, reloadWebServer: false, updateHosts: false);
                 var timeoutTask = Task.Delay(TimeSpan.FromSeconds(27));
                 var completed = await Task.WhenAny(applyTask, timeoutTask);
                 if (completed == timeoutTask || applyTask.IsCanceled)
@@ -1295,7 +1297,7 @@ else
                     Console.WriteLine($"[startup-bg] site {siteToApply.Domain} re-apply timed out after 25s — cancelled; re-apply via UI");
                     continue;
                 }
-                await applyTask;
+                applied.Add(await applyTask);
                 Console.WriteLine($"[startup-bg] site {siteToApply.Domain} re-applied");
             }
             catch (Exception ex)
@@ -1306,6 +1308,8 @@ else
         // One Apache restart for all sites instead of one per site (36 sites used to
         // mean 36 restarts and several minutes during which sites flapped).
         await startupOrchestrator.ReloadWebServerAsync();
+        // Not awaited: an unanswered elevation prompt must not hold up what follows.
+        _ = startupOrchestrator.UpdateHostsAfterBatchAsync(applied);
         Console.WriteLine("[startup-bg] all site re-apply complete");
     };
 }

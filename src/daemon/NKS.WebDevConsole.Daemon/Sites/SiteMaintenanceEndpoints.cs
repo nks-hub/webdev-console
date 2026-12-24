@@ -55,14 +55,14 @@ internal static class SiteMaintenanceEndpoints
                 // list but had no Apache vhost, hosts entry or certificate until the
                 // user happened to save each one. Apply them like a normal create.
                 var applied = new List<object>();
+                var done = new List<SiteApplyResult>();
                 foreach (var domain in imported)
                 {
                     var site = sm.Get(domain);
                     if (site is null) continue;
                     try
                     {
-                        var r = await orchestrator.ApplyAsync(site, reloadWebServer: false);
-                        applied.Add(new { domain, ok = r.Success, steps = r.Steps });
+                        done.Add(await orchestrator.ApplyAsync(site, reloadWebServer: false, updateHosts: false));
                     }
                     catch (Exception ex)
                     {
@@ -70,6 +70,8 @@ internal static class SiteMaintenanceEndpoints
                     }
                 }
                 if (imported.Count > 0) await orchestrator.ReloadWebServerAsync();
+                await orchestrator.UpdateHostsAfterBatchAsync(done);
+                applied.AddRange(done.Select(r => new { domain = r.Domain, ok = r.Success, steps = r.Steps }));
                 return Results.Ok(new { count = imported.Count, imported, applied });
             }
             catch (Exception ex)
@@ -81,12 +83,12 @@ internal static class SiteMaintenanceEndpoints
         app.MapPost("/api/sites/reapply-all", async (SiteManager sm, SiteOrchestrator orchestrator) =>
         {
             var results = new List<object>();
+            var done = new List<SiteApplyResult>();
             foreach (var site in sm.Sites.Values)
             {
                 try
                 {
-                    var r = await orchestrator.ApplyAsync(site, reloadWebServer: false);
-                    results.Add(new { domain = site.Domain, ok = r.Success, steps = r.Steps });
+                    done.Add(await orchestrator.ApplyAsync(site, reloadWebServer: false, updateHosts: false));
                 }
                 catch (Exception ex)
                 {
@@ -94,6 +96,8 @@ internal static class SiteMaintenanceEndpoints
                 }
             }
             await orchestrator.ReloadWebServerAsync();
+            await orchestrator.UpdateHostsAfterBatchAsync(done);
+            results.AddRange(done.Select(r => new { domain = r.Domain, ok = r.Success, steps = r.Steps }));
             return Results.Ok(results);
         });
     }

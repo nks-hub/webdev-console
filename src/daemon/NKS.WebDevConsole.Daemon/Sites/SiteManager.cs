@@ -175,6 +175,14 @@ public sealed class SiteManager : ISiteRegistry
             throw new ArgumentException($"Alias '{alias}' is not a valid hostname pattern");
     }
 
+    /// <summary>The PHP version is printed into the vhost header, where a line break would start a new Apache directive.</summary>
+    public static void ValidatePhpVersion(string? phpVersion)
+    {
+        if (string.IsNullOrEmpty(phpVersion)) return;
+        if (phpVersion.Length > 32 || !phpVersion.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
+            throw new ArgumentException("PhpVersion must be a version such as 8.4, or none");
+    }
+
     /// <summary>
     /// Validates a DocumentRoot path. Rejects characters that would break out of the
     /// quoted DocumentRoot directive in the generated Apache vhost (quotes, newlines,
@@ -272,6 +280,7 @@ public sealed class SiteManager : ISiteRegistry
     {
         ValidateDomain(site.Domain);
         ValidateDocumentRoot(site.DocumentRoot);
+        ValidatePhpVersion(site.PhpVersion);
         NormalizeSiteBindAddresses(site);
         ValidateBindAddresses(site.BindAddresses);
         if (site.Aliases is { Length: > 0 })
@@ -303,6 +312,17 @@ public sealed class SiteManager : ISiteRegistry
         return site;
     }
 
+    /// <summary>
+    /// Turns a site on or off. Works on a copy, so the registry keeps the old
+    /// state when the change is refused (an alias another site took meanwhile).
+    /// </summary>
+    public Task<SiteConfig> SetEnabledAsync(SiteConfig site, bool enabled)
+    {
+        var changed = System.Text.Json.JsonSerializer.Deserialize<SiteConfig>(System.Text.Json.JsonSerializer.Serialize(site))!;
+        changed.Enabled = enabled;
+        return UpdateAsync(changed);
+    }
+
     public async Task<SiteConfig> UpdateAsync(SiteConfig site)
     {
         await _mutationLock.WaitAsync();
@@ -316,6 +336,7 @@ public sealed class SiteManager : ISiteRegistry
         // via crafted PUT body). Same treatment as Delete/Create.
         ValidateDomain(site.Domain);
         ValidateDocumentRoot(site.DocumentRoot);
+        ValidatePhpVersion(site.PhpVersion);
         NormalizeSiteBindAddresses(site);
         ValidateBindAddresses(site.BindAddresses);
         if (site.Aliases is { Length: > 0 })
