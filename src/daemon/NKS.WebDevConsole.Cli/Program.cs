@@ -1091,7 +1091,7 @@ binariesCommand.Add(catalogCmd);
 // NKS_WDC_CATALOG_URL or the hardcoded localhost fallback take over.
 var catalogUrlArg = new Argument<string?>("url")
 {
-    Description = "New catalog URL (http/https), or `reset` to clear and use default. Omit to print current value.",
+    Description = "New catalog URL (https), or `reset` to clear and use default. Omit to print current value.",
     Arity = ArgumentArity.ZeroOrOne,
     DefaultValueFactory = _ => null,
 };
@@ -1126,13 +1126,12 @@ catalogUrlCmd.SetAction(async (parseResult, ct) =>
 
     if (!isReset)
     {
-        // Validate URL format upfront so we never persist garbage. Must be
-        // an absolute http/https URI — catalog-api has no other protocol.
+        // Same rule as the daemon: HTTPS, plain HTTP only for this computer.
         if (!Uri.TryCreate(newUrl, UriKind.Absolute, out var parsed)
-            || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+            || !(parsed.Scheme == Uri.UriSchemeHttps || parsed.Scheme == Uri.UriSchemeHttp && parsed.IsLoopback))
         {
             AnsiConsole.MarkupLine($"[red]Invalid URL:[/] {Markup.Escape(newUrl)}");
-            AnsiConsole.MarkupLine("[dim]Expected absolute http:// or https:// URL. Use `reset` to clear the override.[/]");
+            AnsiConsole.MarkupLine("[dim]Expected an absolute https:// URL (http:// only for this computer). Use `reset` to clear the override.[/]");
             // Environment.Exit terminates the process immediately with the
             // given code. Setting Environment.ExitCode and returning would
             // also work now that the entry point honours it.
@@ -1250,21 +1249,18 @@ outdatedCmd.SetAction(async (parseResult, ct) =>
     using var client = new DaemonClient();
     if (!EnsureConnected(client)) return;
     var installed = await client.GetJsonAsync("/api/binaries/installed");
-    var catalog = await client.GetJsonAsync("/api/binaries/catalog");
+    var catalog = await client.GetJsonAsync("/api/binaries/catalog?currentPlatform=true");
 
+    // Both lists hold one row per version; an app is outdated when the catalog has a newer one than the newest installed.
+    static Dictionary<string, string> Newest(JsonElement rows) => rows.EnumerateArray()
+        .GroupBy(r => r.GetProperty("app").GetString() ?? "", r => r.GetProperty("version").GetString() ?? "", StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g.Key, g => g.Max(SemverVersionComparer.Instance)!, StringComparer.OrdinalIgnoreCase);
+    var available = Newest(catalog);
     var outdated = new List<(string app, string current, string latest)>();
-    var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    foreach (var bin in installed.EnumerateArray())
+    foreach (var (app, ver) in Newest(installed))
     {
-        var app = bin.GetProperty("app").GetString() ?? "";
-        if (!seenApps.Add(app)) continue;
-        var ver = bin.GetProperty("version").GetString() ?? "";
-        if (catalog.TryGetProperty(app, out var releases) && releases.GetArrayLength() > 0)
-        {
-            var latestVer = releases[0].GetProperty("version").GetString() ?? "";
-            if (latestVer != ver && SemverVersionComparer.CompareAscending(latestVer, ver) > 0)
-                outdated.Add((app, ver, latestVer));
-        }
+        if (available.TryGetValue(app, out var latestVer) && SemverVersionComparer.CompareAscending(latestVer, ver) > 0)
+            outdated.Add((app, ver, latestVer));
     }
 
     if (json) { PrintJson(outdated.Select(o => new { o.app, o.current, o.latest })); return; }
@@ -1742,10 +1738,11 @@ doctorCommand.SetAction(async (parseResult, ct) =>
             var sys = await client.GetJsonAsync("/api/system");
             var hasCat = sys.TryGetProperty("catalog", out var cat);
             var catOk = hasCat
-                && cat.TryGetProperty("healthy", out var h) && h.GetBoolean();
+                && cat.TryGetProperty("reachable", out var h) && h.GetBoolean();
             var catUrl = hasCat && cat.TryGetProperty("url", out var u)
                 ? u.GetString() ?? "" : "";
-            checks.Add(("Catalog API", catOk, catOk ? catUrl : "Unreachable or not configured"));
+            var catError = hasCat && cat.TryGetProperty("error", out var ce) ? ce.GetString() : null;
+            checks.Add(("Catalog API", catOk, catOk ? catUrl : catError ?? $"Unreachable: {catUrl}"));
         }
         catch { checks.Add(("Catalog API", false, "System info query failed")); }
     }
@@ -2700,7 +2697,7 @@ migrateCommand.SetAction(async (parseResult, ct) =>
 
 // --- wdc backup ---
 var backupCommand = new Command("backup", "Create a zip backup of NKS WDC state (sites, certs, db)");
-var backupOutOption = new Option<string?>("--out") { Description = "Also save the zip to this path (moved out of ~/.wdc/backups/; default: keep it there as wdc-backup-<timestamp>.zip)" };
+var backupOutOption = new Option<string?>("--out") { Description = "Save the zip to this path instead, replacing an existing file (default: keep it there as wdc-backup-<timestamp>.zip)" };
 backupCommand.Add(backupOutOption);
 backupCommand.SetAction(async (parseResult, ct) =>
 {
@@ -2716,9 +2713,9 @@ backupCommand.SetAction(async (parseResult, ct) =>
     if (!string.IsNullOrEmpty(outPath))
     {
         destination = Path.GetFullPath(outPath);
-        if (File.Exists(destination) || Directory.Exists(destination))
+        if (Directory.Exists(destination))
         {
-            AnsiConsole.MarkupLine($"[red]Backup failed:[/] {Markup.Escape(destination)} already exists");
+            AnsiConsole.MarkupLine($"[red]Backup failed:[/] {Markup.Escape(destination)} is a folder");
             Environment.Exit(1);
             return;
         }
@@ -2733,8 +2730,18 @@ backupCommand.SetAction(async (parseResult, ct) =>
                 ?? throw new InvalidOperationException("daemon did not report the backup path");
             var destDir = Path.GetDirectoryName(destination);
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+            // Through a temporary file, so the previous backup survives a failed copy.
             // File.Copy keeps the archive's owner-only mode on Unix.
-            File.Copy(created, destination, overwrite: false);
+            var partial = $"{destination}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.Copy(created, partial);
+                File.Move(partial, destination, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(partial);
+            }
             try { File.Delete(created); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -3156,9 +3163,11 @@ cfDnsCmd.SetAction(async (parseResult, ct) =>
     if (!EnsureConnected(client)) return;
     try
     {
-        var records = await client.GetJsonAsync($"/api/cloudflare/zones/{zoneId}/dns");
-        if (json) { PrintJson(records); return; }
-        if (records.ValueKind != System.Text.Json.JsonValueKind.Array || records.GetArrayLength() == 0)
+        // The answer is Cloudflare's own envelope: { success, result: [...] }.
+        var answer = await client.GetJsonAsync($"/api/cloudflare/zones/{zoneId}/dns");
+        if (json) { PrintJson(answer); return; }
+        if (!answer.TryGetProperty("result", out var records)
+            || records.ValueKind != System.Text.Json.JsonValueKind.Array || records.GetArrayLength() == 0)
         {
             if (!Console.IsOutputRedirected) AnsiConsole.MarkupLine("[dim]No DNS records.[/]");
             return;

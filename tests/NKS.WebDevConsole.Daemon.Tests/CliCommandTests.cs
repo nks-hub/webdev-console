@@ -49,6 +49,19 @@ public sealed class CliCommandTests : IAsyncLifetime
             }
             return Results.Ok(new { restored = 3, safetyBackup = "before.zip" });
         });
+        _app.MapGet("/api/binaries/installed", () => Results.Text(
+            """[{"app":"php","version":"8.3.9"},{"app":"php","version":"8.4.2"},{"app":"redis","version":"7.2.0"}]""", "application/json"));
+        _app.MapGet("/api/binaries/catalog", (bool? currentPlatform) => currentPlatform == true ? Results.Text(
+            """[{"app":"php","version":"8.3.9"},{"app":"php","version":"8.4.10"},{"app":"redis","version":"7.2.0"}]""", "application/json")
+            : Results.BadRequest());
+        _app.MapGet("/api/cloudflare/zones/{id}/dns", () => Results.Text(
+            """{"success":true,"result":[{"type":"CNAME","name":"shop.example.com","content":"x.cfargotunnel.com","proxied":true}]}""", "application/json"));
+        _app.MapPost("/api/backup", () =>
+        {
+            var created = Path.Combine(_dir, "created.zip");
+            File.WriteAllText(created, "new-backup");
+            return Results.Ok(new { path = created, files = 1, size = 10 });
+        });
         await _app.StartAsync();
         var portFile = Path.Combine(_dir, "nks-wdc-daemon.port");
         File.WriteAllLines(portFile, [new Uri(_app.Urls.First()).Port.ToString(), "token"]);
@@ -98,6 +111,47 @@ public sealed class CliCommandTests : IAsyncLifetime
         using var original = JsonDocument.Parse(Site);
         foreach (var field in original.RootElement.EnumerateObject())
             Assert.Equal(field.Name == "phpVersion" ? "\"8.3\"" : field.Value.GetRawText(), sent.GetProperty(field.Name).GetRawText());
+    }
+
+    [Fact]
+    public async Task BinariesOutdated_ComparesTheNewestInstalledWithTheNewestAvailable()
+    {
+        var (exit, output) = await Wdc("binaries", "outdated");
+
+        Assert.True(exit == 0, output);
+        Assert.Equal("php\t8.4.2\t8.4.10", output.Trim());
+    }
+
+    [Fact]
+    public async Task CloudflareDns_ListsTheRecordsOfTheAnswer()
+    {
+        var (exit, output) = await Wdc("cloudflare", "dns", "zone-1");
+
+        Assert.True(exit == 0, output);
+        Assert.Equal("CNAME\tshop.example.com\tx.cfargotunnel.com\tproxied", output.Trim());
+    }
+
+    [Fact]
+    public async Task Backup_ReplacesTheFileFromThePreviousRun()
+    {
+        var target = Path.Combine(_dir, "daily.zip");
+        File.WriteAllText(target, "old-backup");
+
+        var (exit, output) = await Wdc("backup", "--out", target);
+
+        Assert.True(exit == 0, output);
+        Assert.Equal("new-backup", File.ReadAllText(target));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task CatalogUrl_RefusesPlainHttpToAnotherComputer()
+    {
+        var (exit, output) = await Wdc("binaries", "catalog-url", "http://catalog.example.com");
+
+        Assert.Equal(1, exit);
+        Assert.Contains("https://", output);
+        Assert.Empty(_requests);
     }
 
     [Fact]
