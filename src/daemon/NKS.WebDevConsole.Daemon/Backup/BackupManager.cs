@@ -938,16 +938,34 @@ public sealed class BackupManager
                 }
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    entry.ExtractToFile(target, overwrite: true);
+                    ReplaceFile(entry, target);
                     files++;
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
                 {
                     skipped.Add(new(BackupContentFlags.Docroots, $"{domain}: {rel}: {ex.Message}"));
                 }
             }
             items.Add(new(BackupContentFlags.Docroots, domain, files));
+        }
+    }
+
+    /// <summary>
+    /// Unpacks next to the target and swaps it in, so a full disk or a damaged entry leaves the
+    /// current file whole.
+    /// </summary>
+    internal static void ReplaceFile(ZipArchiveEntry entry, string target)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var unpacked = $"{target}.{Guid.NewGuid():N}.wdc-restore";
+        try
+        {
+            entry.ExtractToFile(unpacked);
+            File.Move(unpacked, target, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(unpacked);
         }
     }
 
@@ -1031,7 +1049,7 @@ public sealed class BackupManager
             .Select(p =>
             {
                 var manifest = ReadManifest(p);
-                return new BackupEntry(p, new FileInfo(p).Length, File.GetCreationTimeUtc(p),
+                return new BackupEntry(p, new FileInfo(p).Length, manifest.Created ?? File.GetCreationTimeUtc(p),
                     manifest.Flags, manifest.Databases, manifest.Docroots, manifest.Readable);
             })
             .OrderByDescending(x => x.Created)

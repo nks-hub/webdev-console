@@ -308,6 +308,26 @@ public class BackupRestoreTests : IDisposable
     }
 
     [Fact]
+    public void A_damaged_entry_leaves_the_current_file_whole()
+    {
+        var archive = Path.Combine(_tempRoot, "damaged.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        using (var s = zip.CreateEntry("index.php", CompressionLevel.Optimal).Open()) s.Write(new byte[4096]);
+        var bytes = File.ReadAllBytes(archive);
+        bytes[30 + "index.php".Length] = 0x07; // first byte after the local header: a deflate block type that does not exist
+        File.WriteAllBytes(archive, bytes);
+        var folder = Directory.CreateDirectory(Path.Combine(_tempRoot, "damaged-site")).FullName;
+        var target = Path.Combine(folder, "index.php");
+        File.WriteAllText(target, "current");
+
+        using (var zip = ZipFile.OpenRead(archive))
+            Assert.Throws<InvalidDataException>(() => BackupManager.ReplaceFile(zip.Entries[0], target));
+
+        Assert.Equal("current", File.ReadAllText(target));
+        Assert.Equal([target], Directory.GetFiles(folder));
+    }
+
+    [Fact]
     public void Site_files_never_land_outside_the_recorded_folder()
     {
         var archive = CraftedArchive(_siteRoot,
@@ -410,6 +430,7 @@ public class BackupRestoreTests : IDisposable
 
     private const string MySqlDumpHelp = """
         mysqldump  Ver 9.7.1 for Win64 on x86_64 (MySQL Community Server - GPL)
+          --column-statistics Add an ANALYZE TABLE statement to regenerate any existing
           --single-transaction
                               Creates a consistent snapshot by dumping all tables in a
           --set-gtid-purged[=name]
@@ -425,7 +446,7 @@ public class BackupRestoreTests : IDisposable
     [Fact]
     public void Mysql_dumps_leave_out_the_gtid_set_and_mariadb_gets_no_unknown_option()
     {
-        Assert.Equal(new[] { "--set-gtid-purged=OFF" }, MysqlDumpCompat.DumpOptionsFromHelp(MySqlDumpHelp));
+        Assert.Equal(new[] { "--set-gtid-purged=OFF", "--skip-column-statistics" }, MysqlDumpCompat.DumpOptionsFromHelp(MySqlDumpHelp));
         Assert.Empty(MysqlDumpCompat.DumpOptionsFromHelp(MariaDbDumpHelp));
         Assert.Empty(MysqlDumpCompat.DumpOptionsFromHelp(""));
         Assert.Empty(MysqlDumpCompat.DumpOptionsFromHelp(null));
@@ -436,7 +457,7 @@ public class BackupRestoreTests : IDisposable
             MysqlBackupClient.DumpArgs("shop"), MysqlDumpCompat.DumpOptionsFromHelp(MySqlDumpHelp));
         Assert.Equal(new[]
         {
-            "--no-defaults", "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--set-gtid-purged=OFF",
+            "--no-defaults", "-h", "127.0.0.1", "-P", "3306", "-u", "root", "--set-gtid-purged=OFF", "--skip-column-statistics",
             "--single-transaction", "--routines", "--events", "--triggers", "--databases", "shop",
         }, args);
     }
