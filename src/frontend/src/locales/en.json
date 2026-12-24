@@ -1212,7 +1212,8 @@
         "enable": "{n} site enabled | {n} sites enabled",
         "disable": "{n} site disabled | {n} sites disabled",
         "apply": "Configuration applied to {n} site | Configuration applied to {n} sites"
-      }
+      },
+      "stepFailed": "one of the steps failed"
     },
     "new": {
       "lead": "Enter a domain and the folder of the site. Everything else has sensible defaults.",
@@ -1740,7 +1741,8 @@
     "removeEntry": "Remove",
     "readOnlyHint": "WDC changes only its own block (source “wdc”). A new entry is written at the end of the file; after that you change or remove it in the hosts file itself, like every other line outside the WDC block.",
     "reapplied": "Site entries written to the hosts file again",
-    "removeEntryAria": "Remove entry {hostname}"
+    "removeEntryAria": "Remove entry {hostname}",
+    "changedElsewhere": "The hosts file has changed in the meantime. The current rows are loaded and your changes kept; check them and save again."
   },
   "apache": {
     "title": "Apache",
@@ -1894,7 +1896,7 @@
     "zonePlaceholder": "Pick a Cloudflare zone…",
     "advancedLabel": "Advanced",
     "localServiceLabel": "Local service",
-    "localServiceHint": "Auto-derived from this site's port + SSL setting. Override only if you know your tunnel needs a different upstream.",
+    "localServiceHint": "Leave empty to publish this site. Fill in an address such as localhost:3000 to send visitors to another service.",
     "publicUrl": "Public URL",
     "applyNow": "Apply tunnel",
     "applyAgain": "Apply again",
@@ -1905,7 +1907,8 @@
     "notConfiguredBody": "Set the API token, account and tunnel in the Cloudflare page first.",
     "openSetup": "Open Cloudflare setup",
     "syncedStatus": "Synced {n} site(s) — {url}",
-    "zoneFallback": "(zone)"
+    "zoneFallback": "(zone)",
+    "savedOnly": "Saved, but Cloudflare was not updated: {err}"
   },
   "cloudflare": {
     "title": "Cloudflare Tunnel",
@@ -2082,7 +2085,7 @@
     "openPlugins": "Open Plugins",
     "httpPort": "HTTP port",
     "httpsPort": "HTTPS port",
-    "portsHint": "The defaults are 80 for HTTP and 443 for HTTPS.",
+    "portsHint": "The web server uses the same ports for every site.",
     "bindUnavailable": "saved, not available now",
     "tunnelLabel": "Make the site reachable through a Cloudflare tunnel",
     "tunnelNotConfigured": "The Cloudflare page has no tunnel yet. Choose one there.",
@@ -2127,7 +2130,9 @@
       },
       "on": "On"
     },
-    "httpsToggle": "Serve the site over HTTPS"
+    "httpsToggle": "Serve the site over HTTPS",
+    "openPorts": "Change ports",
+    "composeStatus": "Status"
   },
   "deploySettings": {
     "tabs": {
@@ -3593,6 +3598,9 @@
     "createSampleSite": "Create sample localhost site",
     "sampleSiteOk": "Sample localhost site created",
     "sampleSiteWarn": "The sample site may not have been created. Check the Sites page.",
+    "sampleSiteFailed": "The sample localhost site was not created: {err}",
+    "sampleSitePartial": "The sample localhost site was created, but not everything is set up: {err}",
+    "sampleSiteExists": "The localhost site already exists",
     "dontShowAgain": "Don't show again",
     "later": "Later",
     "laterHint": "You can reopen the wizard from Help.",

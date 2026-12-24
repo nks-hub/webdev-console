@@ -1212,7 +1212,8 @@
         "enable": "Zapnut {n} web | Zapnuty {n} weby | Zapnuto {n} webů",
         "disable": "Vypnut {n} web | Vypnuty {n} weby | Vypnuto {n} webů",
         "apply": "Konfigurace použita u {n} webu | Konfigurace použita u {n} webů | Konfigurace použita u {n} webů"
-      }
+      },
+      "stepFailed": "některý krok se nepovedl"
     },
     "new": {
       "lead": "Zadejte doménu a složku s webem. Ostatní volby mají rozumné výchozí hodnoty.",
@@ -1740,7 +1741,8 @@
     "removeEntry": "Odebrat",
     "readOnlyHint": "WDC mění jen svůj blok (zdroj „wdc“). Nový záznam zapíše na konec souboru a potom ho změníte nebo smažete přímo v souboru hosts, stejně jako ostatní řádky mimo blok WDC.",
     "reapplied": "Záznamy webů jsou znovu zapsané do souboru hosts",
-    "removeEntryAria": "Odebrat záznam {hostname}"
+    "removeEntryAria": "Odebrat záznam {hostname}",
+    "changedElsewhere": "Soubor hosts se mezitím změnil. Načetly se aktuální řádky a vaše změny zůstaly. Zkontrolujte je a uložte znovu."
   },
   "apache": {
     "title": "Apache",
@@ -1894,7 +1896,7 @@
     "zonePlaceholder": "Vyberte zónu Cloudflare…",
     "advancedLabel": "Pokročilé",
     "localServiceLabel": "Lokální služba",
-    "localServiceHint": "Odvozuje se z portu webu a nastavení SSL. Měňte jen tehdy, když víte, že váš tunel potřebuje jinou cílovou adresu.",
+    "localServiceHint": "Nechte prázdné, má-li tunel vést na tento web. Adresou, třeba localhost:3000, pošlete návštěvníky na jinou službu.",
     "publicUrl": "Veřejná adresa",
     "applyNow": "Použít tunel",
     "applyAgain": "Použít znovu",
@@ -1905,7 +1907,8 @@
     "notConfiguredBody": "Nejdřív nastavte API token, účet a tunel na stránce Cloudflare.",
     "openSetup": "Otevřít nastavení Cloudflare",
     "syncedStatus": "Synchronizováno webů: {n} · {url}",
-    "zoneFallback": "(zóna)"
+    "zoneFallback": "(zóna)",
+    "savedOnly": "Uloženo, ale v Cloudflare se změna neprojevila: {err}"
   },
   "cloudflare": {
     "title": "Cloudflare Tunnel",
@@ -2082,7 +2085,7 @@
     "openPlugins": "Otevřít Pluginy",
     "httpPort": "Port HTTP",
     "httpsPort": "Port HTTPS",
-    "portsHint": "Výchozí jsou porty 80 pro HTTP a 443 pro HTTPS.",
+    "portsHint": "Webový server používá pro všechny weby stejné porty.",
     "bindUnavailable": "uloženo, teď nedostupné",
     "tunnelLabel": "Zpřístupnit web přes tunel Cloudflare",
     "tunnelNotConfigured": "Na stránce Cloudflare chybí tunel. Vyberte ho tam.",
@@ -2127,7 +2130,9 @@
       },
       "on": "Zapnuto"
     },
-    "httpsToggle": "Obsluhovat web přes HTTPS"
+    "httpsToggle": "Obsluhovat web přes HTTPS",
+    "openPorts": "Změnit porty",
+    "composeStatus": "Stav"
   },
   "deploySettings": {
     "tabs": {
@@ -3593,6 +3598,9 @@
     "createSampleSite": "Vytvořit ukázkový web localhost",
     "sampleSiteOk": "Ukázkový web localhost byl vytvořen",
     "sampleSiteWarn": "Ukázkový web možná nebyl vytvořen. Zkontrolujte stránku Weby.",
+    "sampleSiteFailed": "Ukázkový web localhost se nepodařilo vytvořit: {err}",
+    "sampleSitePartial": "Ukázkový web localhost je vytvořený, ale něco se nepodařilo nastavit: {err}",
+    "sampleSiteExists": "Web localhost už existuje",
     "dontShowAgain": "Už nezobrazovat",
     "later": "Později",
     "laterHint": "Průvodce znovu otevřete v Nápovědě.",
