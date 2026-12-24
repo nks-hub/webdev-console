@@ -168,7 +168,7 @@ const cloudflareRunning = computed(() =>
   daemonStore.visibleServices.some(s => s.id === 'cloudflare' && isRunning(s))
 )
 const exposedSiteCount = computed(() =>
-  sitesStore.sites.filter(s => s.cloudflare?.enabled).length
+  sitesStore.sites.filter(s => s.enabled !== false && s.cloudflare?.enabled).length
 )
 
 // Pages of the app itself. Plugins contribute nav entries for some of them

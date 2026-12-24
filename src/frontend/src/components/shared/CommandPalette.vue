@@ -89,7 +89,7 @@ const sitesStore = useSitesStore()
 
 const visible = ref(false)
 const query = ref('')
-const selectedIndex = ref(0)
+const selectedId = ref('')
 // Template ref to the Element Plus <el-input> wrapper. We only call
 // focus() on it, so pinning to a structural shape with that single
 // method captures what the component actually uses without coupling to
@@ -179,13 +179,13 @@ const navigation = computed<Command[]>(() => {
 })
 
 const siteCommands = computed<Command[]>(() => sitesStore.sites.flatMap(site => [
-  {
+  ...(site.enabled === false ? [] : [{
     id: `open-site:${site.domain}`,
     group: 'sites' as const,
     label: t('commandPalette.openSite', { domain: site.domain }),
     icon: Link,
     action: () => { openUrl(siteUrl(site)) },
-  },
+  }]),
   {
     id: `edit-site:${site.domain}`,
     group: 'sites' as const,
@@ -302,6 +302,12 @@ function highlight(label: string): Array<{ text: string; hit: boolean }> {
     { text: label.slice(end), hit: false },
   ].filter(p => p.text)
 }
+
+// By id: services and sites refresh under an open palette and shift the positions.
+const selectedIndex = computed({
+  get: () => Math.max(0, results.value.findIndex(e => e.cmd.id === selectedId.value)),
+  set: (i) => { selectedId.value = results.value[i]?.cmd.id ?? '' },
+})
 
 watch(query, () => { selectedIndex.value = 0 })
 

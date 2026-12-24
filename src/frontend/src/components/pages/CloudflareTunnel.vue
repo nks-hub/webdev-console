@@ -378,7 +378,7 @@
                   />
                 </el-form-item>
                 <el-form-item>
-                  <el-switch v-model="newDns.proxied" :active-text="$t('cloudflare.proxied')" />
+                  <el-switch v-model="newDns.proxied" :disabled="!canProxy" :active-text="$t('cloudflare.proxied')" />
                 </el-form-item>
                 <el-form-item>
                   <el-button type="primary" :loading="creatingDns" @click="createDnsRecord">
@@ -549,7 +549,7 @@ function openTokenPage() {
 // ── Per-site exposed sites (from site configs) ───────────────────────
 const exposedSites = computed(() =>
   sitesStore.sites.filter(s =>
-    s.cloudflare?.enabled && s.cloudflare?.subdomain && s.cloudflare?.zoneName
+    s.enabled !== false && s.cloudflare?.enabled && s.cloudflare?.subdomain && s.cloudflare?.zoneName
   )
 )
 
@@ -664,22 +664,37 @@ const tunnelCnameTarget = computed(() =>
   config.tunnelId ? `${config.tunnelId}.cfargotunnel.com` : '<tunnel-id>.cfargotunnel.com'
 )
 
+// Cloudflare proxies web traffic only; it refuses the flag on other record types.
+const canProxy = computed(() => ['A', 'AAAA', 'CNAME'].includes(newDns.type))
+
+let dnsRequestSeq = 0
+let dnsRecordsZone = ''
+
 async function loadDns() {
-  if (!selectedDnsZoneId.value) return
+  const zone = selectedDnsZoneId.value
+  if (!zone) return
+  const seq = ++dnsRequestSeq
+  if (zone !== dnsRecordsZone) dnsRecords.value = []
   loadingDns.value = true
   try {
-    const res = await fetchCloudflareDns(selectedDnsZoneId.value)
+    const res = await fetchCloudflareDns(zone)
+    if (seq !== dnsRequestSeq) return
     dnsRecords.value = res?.result ?? []
+    dnsRecordsZone = zone
   } catch (e) {
-    ElMessage.error(t('cloudflare.toast.loadDnsFailed', { err: errorMessage(e) }))
+    if (seq === dnsRequestSeq) ElMessage.error(t('cloudflare.toast.loadDnsFailed', { err: errorMessage(e) }))
   } finally {
-    loadingDns.value = false
+    if (seq === dnsRequestSeq) loadingDns.value = false
   }
 }
 
 async function createDnsRecord() {
   if (!selectedDnsZoneId.value) {
     ElMessage.warning(t('cloudflare.toast.pickZoneFirst'))
+    return
+  }
+  if (newDns.type === 'CNAME' && !newDns.content && !config.tunnelId) {
+    ElMessage.warning(t('cloudflare.toast.noTunnelTarget'))
     return
   }
   creatingDns.value = true
@@ -689,7 +704,7 @@ async function createDnsRecord() {
       type: newDns.type,
       name: newDns.name,
       content,
-      proxied: newDns.proxied,
+      proxied: canProxy.value && newDns.proxied,
     })
     ElMessage.success(t('cloudflare.toast.dnsCreated', { type: newDns.type, name: newDns.name }))
     newDns.name = ''
@@ -703,6 +718,7 @@ async function createDnsRecord() {
 }
 
 async function deleteDnsRecord(row: CfDnsRecord) {
+  const zone = dnsRecordsZone
   try {
     await ElMessageBox.confirm(
       t('cloudflare.toast.dnsDeleteConfirmMessage', { type: row.type, name: row.name }),
@@ -714,7 +730,7 @@ async function deleteDnsRecord(row: CfDnsRecord) {
     return
   }
   try {
-    await deleteCloudflareDns(selectedDnsZoneId.value, row.id)
+    await deleteCloudflareDns(zone, row.id)
     ElMessage.success(t('cloudflare.toast.dnsDeleted'))
     await loadDns()
   } catch (e) {

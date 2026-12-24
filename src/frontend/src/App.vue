@@ -415,6 +415,8 @@ function handleKeydown(e: KeyboardEvent) {
     return
   }
   if (isEditableTarget(target)) return
+  // Element Plus marks the body while a dialog or drawer is open; the page under it must not change.
+  if (document.body.classList.contains('el-popup-parent--hidden')) return
 
   if (letter === 'n') {
     e.preventDefault()
