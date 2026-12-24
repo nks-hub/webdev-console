@@ -261,7 +261,8 @@ const filteredKinds = computed<McpKindRow[]>(() => {
   return kinds.value.filter((k) => {
     if (pluginFilter.value && k.pluginId !== pluginFilter.value) return false
     if (dangerFilter.value !== 'all' && k.danger !== dangerFilter.value) return false
-    if (q && !k.id.toLowerCase().includes(q) && !k.label.toLowerCase().includes(q)) return false
+    if (q && !k.id.toLowerCase().includes(q) && !k.label.toLowerCase().includes(q)
+      && !humanLabel(k).toLowerCase().includes(q)) return false
     return true
   })
 })

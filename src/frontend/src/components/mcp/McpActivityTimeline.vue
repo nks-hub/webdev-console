@@ -205,10 +205,20 @@ function fillBuckets(raw: McpToolCallTimelineBucket[]): McpToolCallTimelineBucke
   return out
 }
 
+// A busy AI client sends many calls a second; one reload covers them all.
+const EVENT_REFRESH_MS = 2_000
+let pendingRefresh: ReturnType<typeof setTimeout> | null = null
+function refreshSoon(): void {
+  pendingRefresh ??= setTimeout(() => {
+    pendingRefresh = null
+    void refresh()
+  }, EVENT_REFRESH_MS)
+}
+
 onMounted(() => {
   void refresh()
   unsubscribe = subscribeEventsMap({
-    'mcp:tool-call': () => { void refresh() },
+    'mcp:tool-call': refreshSoon,
   })
   // Hour boundary slow tick — chart only changes meaningfully when an
   // hour rolls over.
@@ -218,6 +228,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (unsubscribe) unsubscribe()
   if (pollTimer) clearInterval(pollTimer)
+  if (pendingRefresh) clearTimeout(pendingRefresh)
 })
 </script>
 

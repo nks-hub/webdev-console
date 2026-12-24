@@ -630,7 +630,10 @@ async function exportCsv(): Promise<void> {
   }
 }
 
+let refreshSeq = 0
+
 async function refresh(): Promise<void> {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const offset = (currentPage.value - 1) * pageSize.value
@@ -638,14 +641,15 @@ async function refresh(): Promise<void> {
       fetchMcpToolCalls(pageSize.value, offset, dangerFilter.value, toolFilter.value || null, sessionFilter.value || null, searchQuery.value || null),
       fetchMcpToolCallStats(STATS_WINDOW_MINUTES),
     ])
+    if (seq !== refreshSeq) return
     entries.value = list.entries
     totalCount.value = list.total
     stats.value = s
     loadError.value = ''
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : String(err)
+    if (seq === refreshSeq) loadError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 

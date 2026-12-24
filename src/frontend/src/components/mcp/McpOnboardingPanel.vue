@@ -44,7 +44,7 @@
           :type="isActive(profile) ? 'default' : profile.id === DEFAULT_PROFILE ? 'primary' : profile.id === 'permissive' ? 'warning' : 'default'"
           :plain="profile.id === 'permissive'"
           :loading="pending === profile.id"
-          :disabled="isActive(profile) || (pending !== null && pending !== profile.id)"
+          :disabled="isBlocked(profile)"
           class="profile-cta"
           @click="apply(profile)"
         >
@@ -56,11 +56,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowReactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Warning } from '@element-plus/icons-vue'
-import { createMcpGrant, listMcpGrants, subscribeEventsMap } from '../../api/daemon'
+import { createMcpGrant, listMcpGrants, subscribeEventsMap, type McpGrantCreateBody } from '../../api/daemon'
 import { DEFAULT_PROFILE, MCP_PROFILES, type McpProfileDefinition } from './mcpProfiles'
 
 const { t, tm, rt } = useI18n()
@@ -68,6 +68,8 @@ const { t, tm, rt } = useI18n()
 const dismissed = ref(false)
 const grantsCount = ref<number | null>(null)
 const pending = ref<string | null>(null)
+// Rules of a profile that was applied only in part; a retry skips them.
+const created = shallowReactive(new Set<McpGrantCreateBody>())
 
 const ONBOARDING_KEY = 'mcp.onboarding.dismissed.v1'
 
@@ -82,13 +84,13 @@ function tBullets(id: string): string[] {
 const visible = computed(() => {
   if (dismissed.value) return false
   if (grantsCount.value === null) return false
-  return grantsCount.value === 0
+  return grantsCount.value === 0 || created.size > 0
 })
 
 async function refresh(): Promise<void> {
   try {
     const data = await listMcpGrants()
-    grantsCount.value = data.entries.length
+    grantsCount.value = data.total ?? data.entries.length
   } catch {
     grantsCount.value = null
   }
@@ -122,16 +124,17 @@ async function apply(profile: McpProfileDefinition): Promise<void> {
       dismiss()
       return
     }
-    let okCount = 0
     for (const grant of profile.grants) {
+      if (created.has(grant)) continue
       try {
         await createMcpGrant(grant)
-        okCount++
+        created.add(grant)
       } catch (err) {
         console.warn('[McpOnboardingPanel] create failed:', err)
       }
     }
     const name = t(`mcpOnboarding.profiles.${profile.id}.name`)
+    const okCount = profile.grants.filter((g) => created.has(g)).length
     if (okCount < profile.grants.length) {
       // Keep the panel so the operator can retry; say how far it got.
       ElMessage.error(t('mcpOnboarding.applyFailed', { profile: name, ok: okCount, total: profile.grants.length }))
@@ -145,8 +148,9 @@ async function apply(profile: McpProfileDefinition): Promise<void> {
   }
 }
 
-// The panel only shows with no grants, which is exactly the Minimal profile.
-const isActive = (p: McpProfileDefinition) => p.grants.length === 0
+const isActive = (p: McpProfileDefinition) => p.grants.length === 0 && grantsCount.value === 0
+// "Ask every time" is not true once some rules exist.
+const isBlocked = (p: McpProfileDefinition) => p.grants.length === 0 || (pending.value !== null && pending.value !== p.id)
 
 const cardProfiles = MCP_PROFILES.filter((p) => p.id !== 'custom')
 

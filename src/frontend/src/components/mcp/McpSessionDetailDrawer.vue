@@ -15,7 +15,10 @@
         </div>
         <div v-if="entries.length > 0" class="summary-row">
           <span class="muted">{{ t('mcpActivity.sessionDetail.callCount') }}</span>
-          <span>{{ entries.length }}</span>
+          <span>{{ total }}</span>
+        </div>
+        <div v-if="total > entries.length" class="summary-row muted">
+          {{ t('mcpActivity.sessionDetail.truncated', { n: entries.length }) }}
         </div>
         <div v-if="totalDurationMs > 0" class="summary-row">
           <span class="muted">{{ t('mcpActivity.sessionDetail.totalDuration') }}</span>
@@ -87,6 +90,7 @@ const open = computed({
 })
 
 const entries = ref<McpToolCallEntry[]>([])
+const total = ref(0)
 
 const totalDurationMs = computed(() =>
   entries.value.reduce((s, e) => s + e.durationMs, 0),
@@ -109,16 +113,21 @@ const byToolBreakdown = computed<ToolBreakdown[]>(() => {
     .sort((a, b) => b.count - a.count)
 })
 
+// The newest calls of the session; the counts below describe only these.
+const MAX_CALLS = 1000
+
 async function loadSession(sid: string): Promise<void> {
   try {
-    // Pull up to 1000 entries for this session — well above the
-    // typical session size (a long Claude Code conversation).
-    const data = await fetchMcpToolCalls(1000, 0, null, null, sid)
+    const data = await fetchMcpToolCalls(MAX_CALLS, 0, null, null, sid)
+    if (sid !== props.sessionId) return
     // Reverse so chronological (oldest first) — easier to follow.
     entries.value = [...data.entries].reverse()
+    total.value = data.total
   } catch (err) {
     console.warn('[McpSessionDetailDrawer] load failed:', err)
+    if (sid !== props.sessionId) return
     entries.value = []
+    total.value = 0
   }
 }
 

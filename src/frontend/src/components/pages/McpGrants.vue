@@ -152,7 +152,7 @@
     <el-table
       v-if="filteredGrants.length > 0"
       ref="tableRef"
-      :data="filteredGrants" stripe size="small" class="grants-table"
+      :data="pagedGrants" stripe size="small" class="grants-table"
       :row-class-name="rowClassName"
       @selection-change="onSelectionChange"
     >
@@ -251,18 +251,14 @@
       </el-table-column>
     </el-table>
 
-    <!-- Phase 7.5+++ — pagination. Hidden when total fits on one page;
-         shows when filtered set crosses pageSize. -->
     <el-pagination
-      v-if="totalGrants > pageSize"
+      v-if="filteredGrants.length > PAGE_SIZES[0]"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
-      :total="totalGrants"
-      :page-sizes="[20, 50, 100, 200]"
+      :total="filteredGrants.length"
+      :page-sizes="PAGE_SIZES"
       layout="total, sizes, prev, pager, next, jumper"
       class="grants-pagination"
-      @current-change="refresh"
-      @size-change="refresh"
     />
 
     <!-- Phase 7.5+++ — Test match dialog. Dry-run query that hits the
@@ -401,7 +397,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Plus, Delete, Search, Download, Upload } from '@element-plus/icons-vue'
 import {
-  listMcpGrants, createMcpGrant, revokeMcpGrant, sweepMcpGrantsNow,
+  listAllMcpGrants, createMcpGrant, revokeMcpGrant, sweepMcpGrantsNow,
   testMatchMcpGrant, importMcpGrants, subscribeEventsMap,
   listMcpKinds, fetchIntentInventory, fetchMcpToolCalls,
   type McpGrantRow, type McpGrantScopeType, type McpGrantTestMatchResult, type McpKindRow,
@@ -443,12 +439,10 @@ const tableRef = ref<unknown>(null)
 // Phase 7.5+++ — manual sweep trigger ("clean now" button).
 const sweeping = ref(false)
 
-// Phase 7.5+++ — pagination state. `totalGrants` comes from server's
-// `total` field; `grants` is the current page only. Page changes
-// trigger refresh. Default 50 to match daemon default.
+// All rules are loaded, so the filters, counts, export and bulk actions cover every page.
+const PAGE_SIZES = [20, 50, 100, 200]
 const currentPage = ref(1)
 const pageSize = ref(50)
-const totalGrants = ref(0)
 
 // Phase 7.5+++ — audit view: when on, fetches with ?includeRevoked=true
 // so soft-revoked rows appear too (visually muted in the table).
@@ -604,7 +598,7 @@ function rowClassName({ row }: { row: McpGrantRow }): string {
 }
 
 function isDeadweight(g: McpGrantRow): boolean {
-  if ((g.matchCount ?? 0) > 0) return false
+  if (g.revokedAt || (g.matchCount ?? 0) > 0) return false
   try {
     const ageMs = Date.now() - new Date(g.grantedAt).getTime()
     return ageMs > DEADWEIGHT_AGE_DAYS * 86_400_000
@@ -705,6 +699,12 @@ const filteredGrants = computed<McpGrantRow[]>(() => {
     case 'deadweight': return rows.filter(isDeadweight)
     default: return rows
   }
+})
+
+// Clamped by hand: revoking the last rows of the last page left an empty table.
+const pagedGrants = computed(() => {
+  const page = Math.min(currentPage.value, Math.max(1, Math.ceil(filteredGrants.value.length / pageSize.value)))
+  return filteredGrants.value.slice((page - 1) * pageSize.value, page * pageSize.value)
 })
 
 const revokingDeadweight = ref(false)
@@ -852,18 +852,18 @@ onBeforeUnmount(() => {
   if (unsubscribeGrantSse) { unsubscribeGrantSse(); unsubscribeGrantSse = null }
 })
 
+let refreshSeq = 0
+
 async function refresh(): Promise<void> {
+  const seq = ++refreshSeq
   loading.value = true
   try {
-    // Phase 7.5+++ — pass includeRevoked + page/pageSize so audit view
-    // sees full set and pagination works server-side.
-    const r = await listMcpGrants(includeRevoked.value, currentPage.value, pageSize.value)
-    grants.value = r.entries
-    totalGrants.value = r.total ?? r.count
+    const rows = await listAllMcpGrants(includeRevoked.value)
+    if (seq === refreshSeq) grants.value = rows
   } catch (e) {
-    ElMessage.error(t('mcpGrants.toastLoadFailed', { error: (e as Error).message }))
+    if (seq === refreshSeq) ElMessage.error(t('mcpGrants.toastLoadFailed', { error: (e as Error).message }))
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 

@@ -182,7 +182,8 @@ import { useUiModeStore } from '../../stores/uiMode'
 import {
   fetchIntentInventory,
   fetchMcpGrantsStats,
-  listMcpGrants,
+  listAllMcpGrants,
+  type McpGrantRow,
   listMcpKinds,
   subscribeEventsMap,
   type McpGrantsStats,
@@ -237,7 +238,7 @@ function onTabChange(name: string | number): void {
 const counts = reactive({ intents: 0, grants: 0, kinds: 0 })
 const grantsStats = ref<McpGrantsStats | null>(null)
 const alwaysConfirmCount = ref<number>(0)
-const grantsRaw = ref<{ kindPattern: string; targetPattern: string }[]>([])
+const grantsRaw = ref<McpGrantRow[]>([])
 
 // The onboarding profile the active grants match ('custom' otherwise).
 const trustTier = computed(() => detectProfile(grantsRaw.value))
@@ -269,21 +270,21 @@ async function refreshCounts(): Promise<void> {
   try {
     const [intents, grants, kinds, stats] = await Promise.all([
       fetchIntentInventory(200).catch(() => ({ entries: [] })),
-      listMcpGrants().catch(() => ({ entries: [] })),
+      listAllMcpGrants().catch(() => null),
       listMcpKinds().catch(() => ({ entries: [] })),
       fetchMcpGrantsStats().catch(() => null),
     ])
     // Only the requests still waiting for the operator, not the approved
     // ones the AI has yet to use.
     counts.intents = intents.entries.filter((e) => e.state === 'pending_confirmation').length
-    counts.grants = grants.entries.length
     counts.kinds = kinds.entries.length
     alwaysConfirmCount.value = kinds.entries.filter((k) => k.alwaysConfirm === true).length
     grantsStats.value = stats
-    grantsRaw.value = grants.entries.map(g => ({
-      kindPattern: g.kindPattern ?? '',
-      targetPattern: g.targetPattern ?? '',
-    }))
+    // A failed read is not "no rules": the profile would turn into "ask every time".
+    if (grants) {
+      grantsRaw.value = grants
+      counts.grants = grants.length
+    }
   } catch { /* badges stay stale rather than disrupt the page */ }
 }
 
