@@ -5,6 +5,9 @@
     width="560px"
     align-center
     class="create-site-dialog"
+    :show-close="!creating"
+    :close-on-click-modal="!creating"
+    :close-on-press-escape="!creating"
     @opened="onOpened"
     @closed="reset"
   >
@@ -223,7 +226,7 @@
 
     <template #footer>
       <span v-if="creating" class="creating-note" role="status">{{ $t('sites.new.creating') }}</span>
-      <el-button @click="open = false">{{ $t('common.cancel') }}</el-button>
+      <el-button :disabled="creating" @click="open = false">{{ $t('common.cancel') }}</el-button>
       <el-button type="primary" :loading="creating" @click="submit">{{ $t('sites.simple.submit') }}</el-button>
     </template>
 
@@ -439,7 +442,7 @@ const previewUrl = computed(() => {
   const d = form.domain.trim().toLowerCase()
   const labels = d.split('.')
   if (!d || !labels.every(l => DOMAIN_LABEL_RE.test(l))) return ''
-  return siteUrl({ domain: d, sslEnabled: form.sslEnabled, httpPort: 80, httpsPort: 443 })
+  return siteUrl({ domain: d, sslEnabled: form.sslEnabled })
 })
 
 // ── Lifecycle ───────────────────────────────────────────────────────
@@ -474,8 +477,7 @@ function hintText(hint: string): string {
   return framework ? `${t('sites.composer.frameworkDetected', { framework })}. ${t('sites.composer.installPrompt')}.` : hint
 }
 
-async function createDatabase(domain: string): Promise<boolean> {
-  const name = form.dbName.trim() || dbNameSuggestion.value
+async function createDatabase(domain: string, name: string): Promise<boolean> {
   try {
     const res = await fetch(`${daemonBaseUrl()}/api/databases`, {
       method: 'POST',
@@ -497,13 +499,16 @@ async function submit() {
 
   const domain = form.domain.trim().toLowerCase()
   const bind = normalizeBind(form.bindAddresses)
+  // Fields stay editable while the site is being created; go by what was submitted.
+  const { sslEnabled } = form
+  const dbName = form.createDb ? form.dbName.trim() || dbNameSuggestion.value : ''
   creating.value = true
   try {
     const payload: Partial<SiteInfo> & { cloudflareTunnel?: boolean } = {
       domain,
       documentRoot: form.documentRoot.trim(),
       phpVersion: form.runtime === 'php' ? form.phpVersion : 'none',
-      sslEnabled: form.sslEnabled,
+      sslEnabled,
       aliases: form.aliases.map(a => a.trim()).filter(Boolean),
       bindAddress: bind[0] ?? '*',
       bindAddresses: bind,
@@ -519,10 +524,10 @@ async function submit() {
     for (const w of sitesStore.lastCreateWarnings) ElMessage.warning({ message: w, duration: 8000, showClose: true })
     for (const h of sitesStore.lastCreateHints) ElMessage.info({ message: hintText(h), duration: 6000, showClose: true })
     // The daemon creates the site without HTTPS when no certificate could be issued.
-    if (form.sslEnabled && created?.sslEnabled === false) {
+    if (sslEnabled && created?.sslEnabled === false) {
       ElMessage.warning({ message: t('sitesToast.createdSslMissing'), duration: 8000, showClose: true })
     }
-    if (form.createDb) await createDatabase(domain)
+    if (dbName) await createDatabase(domain, dbName)
     else ElMessage.success(t('sitesToast.created', { domain }))
 
     open.value = false
@@ -605,7 +610,7 @@ async function submit() {
 .toggle-item .inline-callout,
 .toggle-item .db-name { margin-top: var(--wdc-space-1-5); }
 .toggle-item .field-note { padding-left: 0; }
-.db-name { max-width: 280px; }
+.db-name { display: flex; max-width: 280px; }
 
 .more-options {
   margin: var(--wdc-space-1) 0 0;

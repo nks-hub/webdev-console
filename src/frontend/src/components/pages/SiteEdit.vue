@@ -246,14 +246,11 @@
                   </el-select>
                   <div class="hint">{{ $t('sites.bindIpHint') }}</div>
                 </el-form-item>
-                <div class="port-grid">
-                  <el-form-item :label="$t('siteEdit.httpPort')">
-                    <el-input-number v-model="site.httpPort" :min="1" :max="65535" controls-position="right" />
-                  </el-form-item>
-                  <el-form-item v-if="site.sslEnabled" :label="$t('siteEdit.httpsPort')">
-                    <el-input-number v-model="site.httpsPort" :min="1" :max="65535" controls-position="right" />
-                  </el-form-item>
-                </div>
+                <dl class="port-grid">
+                  <div><dt>{{ $t('siteEdit.httpPort') }}</dt><dd class="mono">{{ daemonStore.webPorts.http }}</dd></div>
+                  <div v-if="site.sslEnabled"><dt>{{ $t('siteEdit.httpsPort') }}</dt><dd class="mono">{{ daemonStore.webPorts.https }}</dd></div>
+                  <el-button size="small" @click="router.push({ path: '/settings', query: { tab: 'ports' } })">{{ $t('siteEdit.openPorts') }}</el-button>
+                </dl>
                 <div class="hint">{{ $t('siteEdit.portsHint') }}</div>
               </el-form>
             </EditCard>
@@ -286,7 +283,7 @@
                   <el-button size="small" type="primary" :loading="composeLoading" @click="runCompose('up')">{{ $t('siteEdit.composeUp') }}</el-button>
                   <el-button size="small" :loading="composeLoading" @click="runCompose('down')">{{ $t('siteEdit.composeDown') }}</el-button>
                   <el-button size="small" :loading="composeLoading" @click="runCompose('restart')">{{ $t('common.restart') }}</el-button>
-                  <el-button size="small" :loading="composeLoading" @click="runCompose('ps')">{{ $t('common.status') }}</el-button>
+                  <el-button size="small" :loading="composeLoading" @click="runCompose('ps')">{{ $t('siteEdit.composeStatus') }}</el-button>
                 </div>
                 <pre v-if="composeOutput" class="compose-output">{{ composeOutput }}</pre>
               </div>
@@ -309,10 +306,8 @@
         <PluginSlot
           v-if="uiMode.isAdvanced"
           name="site-edit-tabs"
-          :context="{ domain, site, redirectHttps, activeTab }"
+          :context="{ domain, site, activeTab }"
           @update:site="onPluginSiteUpdate"
-          @update:redirectHttps="(v: boolean) => redirectHttps = v"
-          @dirty="markDirty"
         />
 
         <el-tab-pane v-if="uiMode.isAdvanced" name="history" :label="`${$t('siteEdit.history')} (${history.length})`">
@@ -369,7 +364,7 @@
 // this page — SiteEdit is parametric by :domain and MUST refresh state on
 // every navigation, unlike Dashboard/Sites/Binaries which benefit from cache.
 defineOptions({ name: 'SiteEdit' })
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { Check, Folder, FolderOpened, InfoFilled, Search, TopRight, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -386,6 +381,7 @@ import SiteMetrics from '../sites/SiteMetrics.vue'
 import SiteOverview from '../sites/SiteOverview.vue'
 import SiteStatusBadge from '../sites/SiteStatusBadge.vue'
 import { useFolderOwner, useFolderState } from '../sites/folderCheck'
+import { useDaemonStore } from '../../stores/daemon'
 import { useSitesStore } from '../../stores/sites'
 import { useUiModeStore } from '../../stores/uiMode'
 import { useFeatureFlagsStore } from '../../stores/featureFlags'
@@ -406,6 +402,7 @@ import { displayPath, openUrl, revealFolder, siteUrl } from '../../utils/siteUrl
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const daemonStore = useDaemonStore()
 const sitesStore = useSitesStore()
 const uiMode = useUiModeStore()
 const featureFlagsStore = useFeatureFlagsStore()
@@ -420,9 +417,7 @@ const exampleDomain = computed(() => t('sites.new.domainExample'))
 const site = ref<SiteInfo | null>(null)
 const loading = ref(false)
 const saving = ref(false)
-const dirty = ref(false)
 const toggling = ref(false)
-const redirectHttps = ref(true)
 
 const state = computed(() => (site.value ? siteState.stateOf(site.value) : { kind: 'running' as const }))
 const url = computed(() => (site.value ? siteUrl(site.value) : ''))
@@ -521,14 +516,22 @@ async function goToSetting(section: string) {
 
 // ── Working copy of the site ───────────────────────────────────────────
 // The page edits a copy and sends it whole on save. `storeBaseline` is the store
-// entry the copy was last synced from, so a later change of the store entry
-// (a plugin tab saved, a rollback) can be diffed against it without losing
-// the user's unsaved edits.
-let storeBaseline: SiteInfo | null = null
-let seeding = false
+// entry the copy was last synced from: whatever differs from it is unsaved, and a
+// later change of the store entry (a plugin tab saved, a rollback) is merged in
+// field by field, so it never replaces the user's unsaved edits.
+type Fields = Record<string, unknown>
+const storeBaseline = shallowRef<SiteInfo | null>(null)
+const deleted = ref(false)
+
+// Aliases and the Node fields have their own inputs; draft() folds them back in.
+const aliases = ref<string[]>([])
+const nodePort = ref(3000)
+const nodeCommand = ref('')
+watch(() => site.value?.aliases, (al) => { aliases.value = [...(al ?? [])] }, { immediate: true, flush: 'sync' })
+watch(() => site.value?.nodeUpstreamPort, (v) => { if (typeof v === 'number' && v > 0) nodePort.value = v }, { immediate: true, flush: 'sync' })
+watch(() => site.value?.nodeStartCommand, (v) => { nodeCommand.value = v ?? '' }, { immediate: true, flush: 'sync' })
 
 const cloneSite = (s: SiteInfo): SiteInfo => JSON.parse(JSON.stringify(s)) as SiteInfo
-const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 function normalizeBind(values: string[] | undefined): string[] {
   const selected = [...new Set((values ?? []).map(v => String(v).trim()).filter(Boolean))]
@@ -536,67 +539,87 @@ function normalizeBind(values: string[] | undefined): string[] {
   return selected[selected.length - 1] === '*' ? ['*'] : selected.filter(v => v !== '*')
 }
 
-function normalizeSiteCopy(s: SiteInfo) {
+/** A copy of a site the way this page writes it, so two of them can be compared field by field. */
+function normalizedCopy(source: SiteInfo): SiteInfo {
+  const s = cloneSite(source)
   s.documentRoot = displayPath(s.documentRoot)
   s.bindAddresses = normalizeBind(s.bindAddresses?.length ? s.bindAddresses : [s.bindAddress || '*'])
   s.bindAddress = s.bindAddresses[0] ?? '*'
+  s.aliases = s.aliases ?? []
+  s.nodeUpstreamPort = s.nodeUpstreamPort ?? 0
+  s.nodeStartCommand = s.nodeStartCommand ?? ''
   if (s.domain?.toLowerCase() === 'localhost') s.localhostLoopbackEnabled = true
+  return s
+}
+
+/** The site as the form shows it right now; this is what a save sends. */
+function draft(s: SiteInfo): SiteInfo {
+  const node = !!s.nodeUpstreamPort && s.nodeUpstreamPort > 0
+  return {
+    ...cloneSite(s),
+    aliases: [...aliases.value],
+    nodeUpstreamPort: node ? nodePort.value : 0,
+    nodeStartCommand: node ? nodeCommand.value : '',
+  }
+}
+
+// Key order and missing vs. null must not count as a difference.
+function sameValue(a: unknown, b: unknown): boolean {
+  if ((a ?? null) === (b ?? null)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false
+  return Object.keys({ ...a, ...b }).every(k => sameValue((a as Fields)[k], (b as Fields)[k]))
+}
+
+/** What the user has not saved yet, as `stored` would be written with those edits. */
+const dirty = computed(() =>
+  !deleted.value && !!site.value && !!storeBaseline.value
+  && !sameValue(draft(site.value), draftOfStored(storeBaseline.value)))
+
+function draftOfStored(stored: SiteInfo): SiteInfo {
+  const s = normalizedCopy(stored)
+  if (!s.nodeUpstreamPort) s.nodeStartCommand = ''
+  return s
 }
 
 function seedFromStore(found: SiteInfo | undefined) {
-  seeding = true
-  storeBaseline = found ? cloneSite(found) : null
-  const copy = found ? cloneSite(found) : null
-  if (copy) normalizeSiteCopy(copy)
-  site.value = copy
-  dirty.value = false
-  // Watchers triggered by the seed run before this resolves.
-  void nextTick(() => { seeding = false; dirty.value = false })
+  storeBaseline.value = found ? cloneSite(found) : null
+  site.value = found ? normalizedCopy(found) : null
 }
 
-function markDirty() { if (!seeding) dirty.value = true }
-
-// Any edit of the copy marks the page dirty; aliases and the Node fields live
-// in their own refs and are folded back into the copy on save.
-const aliases = ref<string[]>([])
-const nodePort = ref(3000)
-const nodeCommand = ref('')
-watch(() => site.value?.aliases, (al) => { aliases.value = [...(al ?? [])] }, { immediate: true })
-watch(() => site.value?.nodeUpstreamPort, (v) => { if (typeof v === 'number' && v > 0) nodePort.value = v }, { immediate: true })
-watch(() => site.value?.nodeStartCommand, (v) => { nodeCommand.value = v ?? '' }, { immediate: true })
-watch([site, aliases, nodePort, nodeCommand], markDirty, { deep: true })
-
-function mergeStoreChanges(next: SiteInfo) {
-  if (!site.value || !storeBaseline) return
-  const prev = storeBaseline as unknown as Record<string, unknown>
-  const incoming = next as unknown as Record<string, unknown>
-  const local = site.value as unknown as Record<string, unknown>
-  for (const key of new Set([...Object.keys(prev), ...Object.keys(incoming)])) {
-    if (sameValue(prev[key], incoming[key])) continue
-    if (key === 'cloudflare') {
-      const before = (prev.cloudflare ?? {}) as Record<string, unknown>
-      const after = (next.cloudflare ?? {}) as Record<string, unknown>
-      const merged = { ...((local.cloudflare ?? {}) as Record<string, unknown>) }
-      for (const sub of new Set([...Object.keys(before), ...Object.keys(after)])) {
-        if (!sameValue(before[sub], after[sub])) merged[sub] = after[sub]
-      }
-      local.cloudflare = merged
-    } else {
-      local[key] = incoming[key] === undefined ? undefined : JSON.parse(JSON.stringify(incoming[key]))
+/**
+ * Takes over the fields that changed in the store. A field the user has edited since is kept,
+ * unless it is still what `sent` carried: then the store holds the saved result of that edit.
+ */
+function mergeStoreChanges(next: SiteInfo, sent?: SiteInfo) {
+  if (!site.value || !storeBaseline.value) return
+  const merge = (now: Fields, before: Fields, incoming: Fields, saved?: Fields): Fields => {
+    const out = { ...now }
+    for (const key of Object.keys({ ...now, ...before, ...incoming })) {
+      const untouched = sameValue(now[key], before[key]) || (!!saved && sameValue(now[key], saved[key]))
+      if (untouched) out[key] = incoming[key]
     }
+    return out
   }
-  normalizeSiteCopy(site.value)
-  storeBaseline = cloneSite(next)
+  const now = draft(site.value) as unknown as Fields
+  const before = draftOfStored(storeBaseline.value) as unknown as Fields
+  const incoming = normalizedCopy(next) as unknown as Fields
+  const merged = merge(now, before, incoming, sent as unknown as Fields)
+  const part = (from: Fields | undefined) => (from?.cloudflare ?? {}) as Fields
+  if (now.cloudflare && incoming.cloudflare) {
+    merged.cloudflare = merge(part(now), part(before), part(incoming), sent && part(sent as unknown as Fields))
+  }
+  storeBaseline.value = cloneSite(next)
+  site.value = merged as unknown as SiteInfo
 }
 
 const storeEntry = computed(() => sitesStore.sites.find(s => s.domain === domain.value))
 watch(storeEntry, (next) => {
   // Not loaded yet, site deleted, or a domain switch in progress — load() seeds those cases itself.
-  if (!next || !site.value || !storeBaseline) return
-  if (storeBaseline.domain !== next.domain || site.value.domain !== next.domain) return
-  if (sameValue(storeBaseline, next)) return
-  if (dirty.value) mergeStoreChanges(next)
-  else seedFromStore(next)
+  if (!next || !site.value || !storeBaseline.value) return
+  if (storeBaseline.value.domain !== next.domain || site.value.domain !== next.domain) return
+  // save() merges its own result, knowing what it has sent.
+  if (saving.value || sameValue(storeBaseline.value, next)) return
+  mergeStoreChanges(next)
 }, { deep: true })
 
 function discard() {
@@ -830,12 +853,12 @@ const stopNodeProcess = () => nodeAction(() => stopNodeSite(site.value!.domain),
 const restartNodeProcess = () => nodeAction(() => restartNodeSite(site.value!.domain), 'siteEditToast.nodeRestartFailed')
 
 // ── Plugin tabs ────────────────────────────────────────────────────────
-// Plugin tabs (SSL, Cloudflare) emit `update:site` with the part of the
-// record they edit; it is merged into the working copy and saved with it.
-function onPluginSiteUpdate(updated: SiteInfo) {
+// Plugin tabs (SSL, Cloudflare) emit `update:site` with the fields they
+// change; they are merged into the working copy and saved with it.
+function onPluginSiteUpdate(updated: Partial<SiteInfo>) {
   if (!site.value) return
-  site.value = { ...site.value, ...updated }
-  markDirty()
+  const cloudflare = updated.cloudflare && { ...site.value.cloudflare, ...updated.cloudflare }
+  site.value = { ...site.value, ...updated, ...(cloudflare ? { cloudflare } : {}) }
 }
 
 // ── Load / save ────────────────────────────────────────────────────────
@@ -877,23 +900,14 @@ async function save() {
     return
   }
   s.bindAddress = s.bindAddresses[0]
-  s.aliases = [...aliases.value]
-  if (selectedRuntime.value === 'node') {
-    s.nodeUpstreamPort = nodePort.value
-    s.nodeStartCommand = nodeCommand.value || ''
-  } else {
-    s.nodeUpstreamPort = 0
-    s.nodeStartCommand = ''
-  }
+  const sent = draft(s)
   saving.value = true
   try {
-    await siteApplyStore.track(s.domain, () => sitesStore.update(s.domain, s))
+    const updated = await siteApplyStore.track(s.domain, () => sitesStore.update(s.domain, sent))
+    if (site.value?.domain === updated.domain) mergeStoreChanges(updated, sent)
     ElMessage.success(t('siteEditToast.updated'))
     // The daemon's bind-IP / NIC warnings: Apache would fail to bind at the next start.
     for (const w of sitesStore.lastUpdateWarnings) ElMessage.warning({ message: w, duration: 8000, showClose: true })
-    seeding = true
-    dirty.value = false
-    void nextTick(() => { seeding = false; dirty.value = false })
     void refreshNodeStatus()
   } catch (e) {
     ElMessage.error(t('siteEditToast.updateFailed', { err: errorMessage(e) }))
@@ -984,7 +998,7 @@ async function confirmDelete() {
     ElMessage.error(t('sitesToast.deleteFailed', { err: errorMessage(e) }))
     return
   }
-  dirty.value = false
+  deleted.value = true
   ElMessage.success(t('sitesToast.deleted', { domain: s.domain }))
   void router.push('/sites')
 }
@@ -999,7 +1013,7 @@ function formatDate(s: string | number | undefined | null): string {
   return Number.isNaN(d.getTime()) ? String(s) : d.toLocaleString()
 }
 
-watch(domain, () => { void load() })
+watch(domain, () => { deleted.value = false; void load() })
 onMounted(() => {
   void load()
   window.addEventListener('keydown', onKeydown)
@@ -1188,7 +1202,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .toggle-line { display: inline-flex; align-items: center; gap: var(--wdc-space-2-5); cursor: pointer; }
 .toggle-label { color: var(--wdc-text); font-weight: 500; }
 
-.port-grid { display: flex; flex-wrap: wrap; gap: var(--wdc-space-4); }
+.port-grid { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wdc-space-4); margin: 0; }
+.port-grid dt { font-size: 0.8rem; color: var(--wdc-text-2); }
+.port-grid dd { margin: 0; }
 
 .framework-row { display: flex; gap: var(--wdc-space-2); }
 .framework-row :deep(.el-button > span) { display: inline-flex; align-items: center; gap: var(--wdc-space-1-5); }

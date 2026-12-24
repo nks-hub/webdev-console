@@ -4,11 +4,9 @@
        relied on the page-level Save & Apply to persist anything. That
        made the toggle feel broken: flip on → no fields → no immediate
        feedback → user had to remember to click Save & Apply at the very
-       top of the page. This version owns the per-site CF config inline:
-       subdomain, zone picker, local service, protocol — plus a
-       standalone "Apply" button that PUTs only this site and syncs the
-       Cloudflare CNAME + ingress rules without dragging the rest of the
-       SiteEdit form along. -->
+       top of the page. The fields edit the page's copy of the site, so its
+       save bar covers them too; the "Apply" button saves only this block
+       and syncs the Cloudflare CNAME + ingress rules right away. -->
   <el-tab-pane :name="name" lazy>
     <template #label>
       <span class="tab-label"><el-icon><Link /></el-icon> {{ label }}</span>
@@ -56,10 +54,10 @@
                full DNS / tunnel-ingress editor is still on /cloudflare;
                this is the "set the public host" minimum surface. -->
           <div v-if="enabled && hasCloudflareSetup" class="cf-config">
-              <el-form label-position="top" :model="form" class="cf-form">
+              <el-form label-position="top" class="cf-form" @submit.prevent>
                 <el-form-item :label="$t('cloudflareSite.subdomainLabel')">
                   <div class="subdomain-row">
-                    <el-input v-model="form.subdomain" placeholder="myapp" />
+                    <el-input :model-value="cf.subdomain ?? ''" placeholder="myapp" @update:model-value="(v: string) => patch({ subdomain: v.trim() })" />
                     <span class="subdomain-zone">.{{ activeZoneName || $t('cloudflareSite.zoneFallback') }}</span>
                     <el-button
                       v-if="props.site?.domain"
@@ -73,14 +71,15 @@
 
                 <el-form-item :label="$t('cloudflareSite.zoneLabel')">
                   <el-select
-                    v-model="form.zoneId"
+                    :model-value="cf.zoneId || undefined"
                     filterable
                     :placeholder="$t('cloudflareSite.zonePlaceholder')"
                     :loading="loadingZones"
                     style="width: 100%"
+                    @update:model-value="pickZone"
                   >
                     <el-option
-                      v-for="z in zones"
+                      v-for="z in zoneOptions"
                       :key="z.id"
                       :label="z.name"
                       :value="z.id"
@@ -97,11 +96,24 @@
                   <summary>{{ $t('cloudflareSite.advancedLabel') }}</summary>
                   <el-form-item :label="$t('cloudflareSite.localServiceLabel')">
                     <div class="local-service-row">
-                      <el-select v-model="form.protocol" style="width: 110px">
+                      <el-select
+                        :model-value="customService ? cf.protocol || 'http' : derivedProtocol"
+                        :disabled="!customService"
+                        :aria-label="$t('cloudflareSite.localServiceLabel')"
+                        style="width: 110px"
+                        @update:model-value="(v: 'http' | 'https') => patch({ protocol: v })"
+                      >
                         <el-option label="http" value="http" />
                         <el-option label="https" value="https" />
                       </el-select>
-                      <el-input v-model="form.localService" :placeholder="derivedLocalService" />
+                      <el-input
+                        :model-value="serviceText"
+                        :placeholder="derivedLocalService"
+                        clearable
+                        @update:model-value="setLocalService"
+                        @focus="serviceFocused = true"
+                        @blur="serviceFocused = false"
+                      />
                     </div>
                     <div class="hint">{{ $t('cloudflareSite.localServiceHint') }}</div>
                   </el-form-item>
@@ -153,7 +165,7 @@
 
 <script setup lang="ts">
 import { Link, DocumentCopy } from '@element-plus/icons-vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -161,9 +173,11 @@ import {
   fetchCloudflareZones,
   suggestCloudflareSubdomain,
   cloudflareSync,
-  updateSite,
 } from '../api/daemon'
-import type { SiteInfo } from '../api/types'
+import type { CloudflareSiteConfig, SiteInfo } from '../api/types'
+import { useDaemonStore } from '../stores/daemon'
+import { useSiteApplyStore } from '../stores/siteApply'
+import { useSitesStore } from '../stores/sites'
 import { useUiModeStore } from '../stores/uiMode'
 import { useI18n } from 'vue-i18n'
 
@@ -178,12 +192,14 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:site', site: SiteInfo): void
-  (e: 'dirty'): void
+  (e: 'update:site', site: Partial<SiteInfo>): void
 }>()
 
 const router = useRouter()
 const uiMode = useUiModeStore()
+const daemonStore = useDaemonStore()
+const siteApplyStore = useSiteApplyStore()
+const sitesStore = useSitesStore()
 
 // ── State ────────────────────────────────────────────────────────────
 
@@ -195,51 +211,55 @@ const cfHasDefaultZone = ref(false)
 const metaLoaded = ref(false)
 const opened = ref(false)
 
-const form = reactive({
-  subdomain: '',
-  zoneId: '',
-  zoneName: '',
-  localService: 'localhost:80',
-  protocol: 'http' as 'http' | 'https',
-})
+// The page owns the values: every edit goes straight into its copy of the site.
+const cf = computed<Partial<CloudflareSiteConfig>>(() => props.site?.cloudflare ?? {})
+function patch(change: Partial<CloudflareSiteConfig>) {
+  emit('update:site', { cloudflare: change as CloudflareSiteConfig })
+}
 
-const enabled = computed(() => Boolean(props.site?.cloudflare?.enabled))
+const enabled = computed(() => Boolean(cf.value.enabled))
 
 const hasCloudflareSetup = computed(() => cfHasAccount.value && cfHasTunnel.value)
 
-const activeZoneName = computed(() => {
-  const z = zones.value.find(x => x.id === form.zoneId)
-  return z?.name ?? form.zoneName
+// Zones are loaded late or not at all; the stored one must still show its name.
+const zoneOptions = computed(() => {
+  const { zoneId, zoneName } = cf.value
+  return !zoneId || zones.value.some(z => z.id === zoneId)
+    ? zones.value
+    : [{ id: zoneId, name: zoneName || zoneId }, ...zones.value]
 })
+const activeZoneName = computed(() => zones.value.find(z => z.id === cf.value.zoneId)?.name ?? cf.value.zoneName ?? '')
+function pickZone(id: string) {
+  patch({ zoneId: id, zoneName: zones.value.find(z => z.id === id)?.name ?? '' })
+}
 
-// Derive "where the tunnel forwards to" from the site's own config so
-// the user never has to type localhost:80 manually. SSL on → 443, off
-// → 80. Ports come from site.{httpsPort,httpPort} when set, fall back
-// to standard 443/80 otherwise.
-const derivedLocalService = computed(() => {
-  const s = props.site
-  if (!s) return 'localhost:80'
-  if (s.sslEnabled) {
-    const port = s.httpsPort || 443
-    return `localhost:${port}`
-  }
-  const port = s.httpPort || 80
-  return `localhost:${port}`
+// Where the tunnel leads unless the user types another address.
+const derivedProtocol = computed<'http' | 'https'>(() => (props.site?.sslEnabled ? 'https' : 'http'))
+const derivedLocalService = computed(() => `localhost:${daemonStore.webPorts[derivedProtocol.value]}`)
+
+/**
+ * The address the user typed, or empty. Same rule as the daemon: the field used to be stored with
+ * the web server's own address filled in, which is no choice of the user.
+ */
+const customService = computed(() => {
+  const service = cf.value.localService ?? ''
+  const own = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i.exec(service.trim())
+  const { http, https } = daemonStore.webPorts
+  const webServer = [80, 443, http, https, props.site?.httpPort, props.site?.httpsPort]
+  return own && webServer.includes(Number(own[2] ?? 80)) ? '' : service
 })
+// The text while it is being typed: "localhost" on the way to "localhost:3000" is no override yet.
+const serviceText = ref('')
+const serviceFocused = ref(false)
+watch([customService, serviceFocused], () => {
+  if (!serviceFocused.value) serviceText.value = customService.value
+}, { immediate: true })
+function setLocalService(v: string) {
+  serviceText.value = v
+  patch({ localService: v.trim(), protocol: customService.value ? cf.value.protocol : 'http' })
+}
 
-const derivedProtocol = computed<'http' | 'https'>(() =>
-  props.site?.sslEnabled ? 'https' : 'http'
-)
-
-// effective values used by Apply — form > derived. The Advanced
-// disclosure lets power users override; everyone else gets sensible
-// defaults without seeing the field.
-const effectiveLocalService = computed(() => form.localService || derivedLocalService.value)
-const effectiveProtocol = computed<'http' | 'https'>(() => form.protocol || derivedProtocol.value)
-
-const canApply = computed(() =>
-  Boolean(form.subdomain && form.zoneId)
-)
+const canApply = computed(() => Boolean(cf.value.subdomain && cf.value.zoneId))
 
 // Says why the apply button is greyed out instead of leaving it unexplained.
 const applyBlockedReason = computed(() => {
@@ -248,24 +268,16 @@ const applyBlockedReason = computed(() => {
   return ''
 })
 
-const publicUrl = computed(() => {
-  if (!form.subdomain || !activeZoneName.value) return ''
-  return `https://${form.subdomain}.${activeZoneName.value}`
-})
+const publicUrl = computed(() =>
+  cf.value.subdomain && activeZoneName.value ? `https://${cf.value.subdomain}.${activeZoneName.value}` : '')
 
-// "applied" = the form values match what's currently stored on the site,
-// so the apply button can show "Apply again" instead of pretending the
-// last apply didn't happen. Recomputed on every site update.
+// "applied" = the fields match what is stored for the site, so the button
+// can say "Apply again".
+const stored = computed(() => sitesStore.sites.find(s => s.domain === props.site?.domain))
 const applied = computed(() => {
-  const cf = props.site?.cloudflare
-  if (!cf) return false
-  return (
-    cf.enabled === true &&
-    (cf.subdomain ?? '') === form.subdomain &&
-    (cf.zoneId ?? '') === form.zoneId &&
-    (cf.localService ?? 'localhost:80') === form.localService &&
-    ((cf.protocol ?? 'http') as 'http' | 'https') === form.protocol
-  )
+  const saved = stored.value?.cloudflare
+  return !!saved?.enabled && (['subdomain', 'zoneId', 'localService', 'protocol'] as const)
+    .every(k => (saved[k] ?? '') === (cf.value[k] ?? ''))
 })
 
 const applying = ref(false)
@@ -295,10 +307,7 @@ async function loadZones() {
     if (r.success && Array.isArray(r.result)) {
       zones.value = r.result.map(z => ({ id: z.id, name: z.name }))
       // Default zone if none selected and only one zone exists.
-      if (!form.zoneId && zones.value.length === 1) {
-        form.zoneId = zones.value[0]!.id
-        form.zoneName = zones.value[0]!.name
-      }
+      if (!cf.value.zoneId && zones.value.length === 1) pickZone(zones.value[0]!.id)
     }
   } catch {
     /* daemon offline / no token — surfaced via hasCloudflareSetup */
@@ -306,36 +315,6 @@ async function loadZones() {
     loadingZones.value = false
   }
 }
-
-function syncFormFromSite() {
-  const cf = props.site?.cloudflare
-  if (!cf) return
-  form.subdomain = cf.subdomain ?? ''
-  form.zoneId = cf.zoneId ?? ''
-  form.zoneName = cf.zoneName ?? ''
-  form.localService = cf.localService ?? 'localhost:80'
-  form.protocol = (cf.protocol ?? 'http') as 'http' | 'https'
-}
-
-watch(() => props.site, syncFormFromSite, { immediate: true, deep: true })
-
-// Re-derive localService when protocol flips. We only overwrite when the
-// current value matches the OPPOSITE protocol's default — this means a
-// user who explicitly typed `localhost:8080` keeps their override across
-// http↔https flips, but the common case (just toggling protocol) auto-
-// matches the conventional port. Incident 2026-05-07: switching to https
-// kept "localhost:80" stale.
-watch(() => form.protocol, (proto) => {
-  const httpPort = props.site?.httpPort || 80
-  const httpsPort = props.site?.httpsPort || 443
-  const httpDefault = `localhost:${httpPort}`
-  const httpsDefault = `localhost:${httpsPort}`
-  if (proto === 'https' && (form.localService === '' || form.localService === httpDefault)) {
-    form.localService = httpsDefault
-  } else if (proto === 'http' && (form.localService === '' || form.localService === httpsDefault)) {
-    form.localService = httpDefault
-  }
-})
 
 // The tab costs the page nothing until it is opened; then the account state is read, and the zones only
 // when the tunnel is on for the site and an account with a token exists (without one Cloudflare answers 400).
@@ -353,10 +332,7 @@ async function suggest() {
   suggesting.value = true
   try {
     const r = await suggestCloudflareSubdomain(props.site.domain)
-    if (r?.suggestion) {
-      form.subdomain = r.suggestion
-      emit('dirty')
-    }
+    if (r?.suggestion) patch({ subdomain: r.suggestion })
   } catch (e) {
     ElMessage.warning(t('toast.suggestSubdomainFailed', { err: e instanceof Error ? e.message : '' }))
   } finally {
@@ -365,53 +341,35 @@ async function suggest() {
 }
 
 function onToggle(v: unknown) {
-  if (!props.site) return
-  const enabledNext = Boolean(v)
-  const next: SiteInfo = {
-    ...props.site,
-    cloudflare: { ...(props.site.cloudflare ?? {}), enabled: enabledNext },
-  }
-  emit('update:site', next)
-  emit('dirty')
+  patch({ enabled: Boolean(v) })
   // Auto-suggest subdomain on first enable when none stored.
-  if (enabledNext && !form.subdomain) {
-    void suggest()
-  }
+  if (v && !cf.value.subdomain) void suggest()
 }
 
-// Standalone Apply: PUT only this site (with the current cloudflare
-// form) and then run cloudflareSync() to push the CNAME + ingress
-// upserts. No global "Save & Apply" of unrelated SiteEdit fields.
+// Saves the tunnel block on top of the stored site, so other unsaved edits on
+// the page stay unsaved, then pushes the CNAME and ingress rule to Cloudflare.
 async function applyNow() {
-  if (!props.site || !canApply.value) return
+  const saved = stored.value
+  if (!saved || !canApply.value) return
   applying.value = true
   applyStatus.value = null
+  const url = publicUrl.value
+  let isSaved = false
   try {
-    const z = zones.value.find(x => x.id === form.zoneId)
-    const updated = await updateSite(props.site.domain, {
-      ...props.site,
-      cloudflare: {
-        enabled: true,
-        subdomain: form.subdomain,
-        zoneId: form.zoneId,
-        zoneName: z?.name ?? form.zoneName,
-        localService: effectiveLocalService.value,
-        protocol: effectiveProtocol.value,
-      },
-    })
-    // Reflect in parent (SiteEdit) so its dirty state clears too.
-    emit('update:site', updated as SiteInfo)
-    // Push CNAME + ingress to Cloudflare immediately.
+    const cloudflare = { ...cf.value, enabled: true, zoneName: activeZoneName.value } as CloudflareSiteConfig
+    await siteApplyStore.track(saved.domain, () => sitesStore.update(saved.domain, { ...saved, cloudflare }))
+    isSaved = true
     const sync = await cloudflareSync()
     applyStatus.value = {
       kind: 'success',
-      message: t('cloudflareSite.syncedStatus', { n: sync.synced ?? 0, url: publicUrl.value }),
+      message: t('cloudflareSite.syncedStatus', { n: sync.synced ?? 0, url }),
     }
-    ElMessage.success(t('toast.tunnelApplied', { url: publicUrl.value }))
+    ElMessage.success(t('toast.tunnelApplied', { url }))
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    applyStatus.value = { kind: 'error', message: msg }
-    ElMessage.error(t('toast.applyFailed', { err: msg }))
+    const err = e instanceof Error ? e.message : String(e)
+    const message = isSaved ? t('cloudflareSite.savedOnly', { err }) : t('toast.applyFailed', { err })
+    applyStatus.value = { kind: 'error', message }
+    ElMessage.error(message)
   } finally {
     applying.value = false
   }

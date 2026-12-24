@@ -18,7 +18,7 @@
             <div class="ssl-toggle-meta">
               <div class="ssl-toggle-title">{{ $t('sslSiteTab.enable') }}</div>
               <div class="ssl-toggle-desc">
-                {{ $t('sslSiteTab.enableDesc', { port: site?.httpsPort || 443 }) }}
+                {{ $t('sslSiteTab.enableDesc', { port: daemonStore.webPorts.https }) }}
               </div>
             </div>
             <el-switch :model-value="site?.sslEnabled ?? false" size="large" @update:model-value="onSslChange" />
@@ -30,7 +30,6 @@
                 {{ $t('sslSiteTab.redirectDesc') }}
               </div>
             </div>
-            <el-switch :model-value="redirectHttps" size="large" @update:model-value="onRedirectChange" />
           </div>
         </div>
       </section>
@@ -41,30 +40,24 @@
 <script setup lang="ts">
 import { Lock } from '@element-plus/icons-vue'
 import type { SiteInfo } from '../api/types'
+import { useDaemonStore } from '../stores/daemon'
+
+const daemonStore = useDaemonStore()
 
 // Plugin-contributed props (from C# Contribute()) + page context (domain, site)
 // are merged by <PluginSlot> before being passed here.
-const props = defineProps<{
+defineProps<{
   name: string      // tab id (from plugin props)
   label: string     // tab label (from plugin props)
   site?: SiteInfo | null   // from page context
-  redirectHttps?: boolean  // from page context
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:site', site: SiteInfo): void
-  (e: 'update:redirectHttps', value: boolean): void
-  (e: 'dirty'): void
+  (e: 'update:site', site: Partial<SiteInfo>): void
 }>()
 
 function onSslChange(v: unknown) {
-  if (!props.site) return
-  emit('update:site', { ...props.site, sslEnabled: Boolean(v) })
-  emit('dirty')
-}
-function onRedirectChange(v: unknown) {
-  emit('update:redirectHttps', Boolean(v))
-  emit('dirty')
+  emit('update:site', { sslEnabled: Boolean(v) })
 }
 </script>
 
