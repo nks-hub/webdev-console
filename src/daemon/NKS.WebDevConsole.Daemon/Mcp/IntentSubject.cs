@@ -28,15 +28,17 @@ public static class IntentSubject
     public static string Group(string groupId) => $"group:{groupId}";
     public static string Release(string host, string releaseId) => $"release:{host}:{releaseId}";
     public static string Snapshot(string snapshotId) => $"snapshot:{snapshotId}";
+    public static string Branch(string branch) => $"branch:{branch}";
     public static string DnsRecord(string recordId) => $"record:{recordId}";
 
     /// <summary>
     /// Refusal to send when the intent was approved for something else than
     /// <paramref name="expected"/>, or null. Does not use the intent up. The
     /// MCP token always needs a bound intent; other callers may still spend an
-    /// intent minted without a subject.
+    /// intent minted without a subject. A null <paramref name="expected"/> means the approval
+    /// must not name anything.
     /// </summary>
-    public static async Task<IResult?> CheckAsync(HttpContext ctx, string? token, string expected)
+    public static async Task<IResult?> CheckAsync(HttpContext ctx, string? token, string? expected)
     {
         // A missing or malformed token is the validator's business.
         if (string.IsNullOrEmpty(token)) return null;
@@ -61,8 +63,8 @@ public static class IntentSubject
             "SELECT matched_grant_id FROM deploy_intents WHERE id = @Id", new { Id = token.Split('.')[0] }) is not null;
     }
 
-    private static bool Matches(string? approved, string expected) =>
-        approved is not null && string.Equals(approved.Trim(), expected.Trim(), StringComparison.Ordinal);
+    private static bool Matches(string? approved, string? expected) =>
+        string.Equals(approved?.Trim(), expected?.Trim(), StringComparison.Ordinal);
 
     /// <summary>
     /// Describes the subject for the operator from the daemon's own data. An

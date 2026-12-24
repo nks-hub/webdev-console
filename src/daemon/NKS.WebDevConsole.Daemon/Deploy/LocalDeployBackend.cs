@@ -120,7 +120,8 @@ public sealed class LocalDeployBackend
     /// <summary>
     /// Deploy options resolved from per-domain settings JSON before the
     /// backend runs. Optional — empty record uses nksdeploy-equivalent
-    /// defaults (shared: log/+temp/, retention: 5).
+    /// defaults (shared: log/+temp/, retention: 5). With <c>ExportCommit</c> the release
+    /// holds the files of that git commit instead of a copy of the source folder.
     /// </summary>
     public sealed record Options(
         IReadOnlyList<string>? SharedDirs = null,
@@ -139,7 +140,8 @@ public sealed class LocalDeployBackend
         string? PhpBinaryPath = null,
         bool Snapshot = false,
         int SnapshotRetentionDays = 30,
-        int LockTimeoutSeconds = 600);
+        int LockTimeoutSeconds = 600,
+        string? ExportCommit = null);
 
     /// <summary>
     /// How a run ended. <paramref name="Status"/> is <c>completed</c>, <c>failed</c> or
@@ -262,8 +264,16 @@ public sealed class LocalDeployBackend
             deployCt.ThrowIfCancellationRequested();
 
             // ── 2. Copy source → release dir ─────────────────────────────
-            await PhaseAsync(deployId, "Fetching", $"Copying files to {releaseDir}");
-            CopyDirectory(sourcePath, releaseDir, tree.Root, deployCt);
+            if (options.ExportCommit is { } commit)
+            {
+                await PhaseAsync(deployId, "Fetching", $"Exporting commit {commit[..Math.Min(8, commit.Length)]} to {releaseDir}");
+                await GitSource.ExportAsync(sourcePath, commit, releaseDir, deployCt);
+            }
+            else
+            {
+                await PhaseAsync(deployId, "Fetching", $"Copying files to {releaseDir}");
+                CopyDirectory(sourcePath, releaseDir, tree.Root, deployCt);
+            }
 
             // post_fetch hooks: copy is done, shared not linked yet.
             await RunHooksAsync(hooks, "post_fetch", deployId, releaseDir, envVars, php, deployCt);
@@ -282,6 +292,11 @@ public sealed class LocalDeployBackend
 
             // pre_switch hooks: release is fully prepared, current still old.
             await RunHooksAsync(hooks, "pre_switch", deployId, releaseDir, envVars, php, deployCt);
+            if (options.ExportCommit is not null
+                && File.Exists(Path.Combine(sourcePath, "vendor", "autoload.php"))
+                && !File.Exists(Path.Combine(releaseDir, "vendor", "autoload.php")))
+                throw new InvalidOperationException(
+                    "The branch has no vendor/ folder, so the site would not start. Turn on composer install for this host.");
             // Last cancellation checkpoint BEFORE the symlink swap (PONR).
             // After this point we don't honor cancel — the deploy is committed.
             deployCt.ThrowIfCancellationRequested();
@@ -469,7 +484,7 @@ public sealed class LocalDeployBackend
         await RunProcessAsync(php, command, releaseDir, envVars, BuildStepTimeout, ct);
     }
 
-    private string PhpFor(Options options) =>
+    internal string PhpFor(Options options) =>
         options.PhpBinaryPath ?? DeployTools.FindPhp(_sites.GetSite(options.Domain ?? "")?.PhpVersion);
 
     private Task PhaseAsync(string deployId, string phase, string message) =>

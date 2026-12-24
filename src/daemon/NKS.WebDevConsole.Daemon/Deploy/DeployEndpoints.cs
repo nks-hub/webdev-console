@@ -57,6 +57,58 @@ internal static class DeployEndpoints
     private static string Trigger(string? intentToken) =>
         !string.IsNullOrEmpty(intentToken) || NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken ? "mcp" : "gui";
 
+    /// <summary>
+    /// Branch and commit a deploy of the folder records, or the error to answer with. A requested
+    /// branch must exist; without one it is whatever the folder has checked out, if it uses git.
+    /// </summary>
+    private static async Task<(string? Branch, string? Commit, IResult? Problem)> ResolveCommitAsync(
+        string source, string? branch, CancellationToken ct)
+    {
+        var head = await GitSource.HeadAsync(source, ct);
+        if (branch is null) return (head?.Branch, head?.Commit, null);
+        if (head is null)
+            return (null, null, Results.BadRequest(new
+            {
+                error = "not_a_git_repository",
+                detail = $"Branch {branch} cannot be deployed: {source} is not in a git repository, or git is not installed.",
+            }));
+        return await GitSource.FindBranchAsync(source, branch, ct) is { } commit
+            ? (branch, commit, null)
+            : (null, null, Results.BadRequest(new
+            {
+                error = "branch_not_found",
+                detail = $"The repository in {source} has no branch {branch}.",
+            }));
+    }
+
+    private static string? RequestedBranch(System.Text.Json.JsonElement root) =>
+        root.TryGetProperty("branch", out var el) && el.ValueKind == System.Text.Json.JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(el.GetString()) ? el.GetString()!.Trim() : null;
+
+    /// <summary>Commit of the release that is live on the host, when its deploy recorded one.</summary>
+    private static async Task<string?> LiveCommitAsync(
+        IDeployRunsRepository runs, string domain, string host, string target, CancellationToken ct)
+    {
+        if (Path.GetFileName(new ReleaseTree(target).ActiveRelease()) is not { Length: > 0 } live) return null;
+        return (await runs.ListForDomainAsync(domain, 200, ct))
+            .FirstOrDefault(r => string.Equals(r.Host, host, StringComparison.OrdinalIgnoreCase)
+                && r.BackendId == "local" && r.ReleaseId == live)?.CommitSha;
+    }
+
+    /// <summary>
+    /// Deploys already started, by the idempotency key of their request, so that a client that
+    /// repeats a request it got no answer to does not deploy twice. A restart ends running
+    /// deploys anyway, so memory is enough.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string DeployId, DateTimeOffset At)> StartedByKey = new();
+
+    private static string? StartedDeploy(string? key)
+    {
+        foreach (var (old, entry) in StartedByKey)
+            if (entry.At < DateTimeOffset.UtcNow.AddDays(-1)) StartedByKey.TryRemove(old, out _);
+        return key is not null && StartedByKey.TryGetValue(key, out var started) ? started.DeployId : null;
+    }
+
     /// <summary>History row for a rollback or a file restore; both are finished when it is written.</summary>
     private static DeployRunRow FinishedRun(
         string id, string domain, string host, string releaseId, string backendId, string triggeredBy,
@@ -702,8 +754,11 @@ internal static class DeployEndpoints
             if (string.IsNullOrEmpty(grpIntentToken)
                 && root.TryGetProperty("intentToken", out var grpTokenEl))
                 grpIntentToken = grpTokenEl.GetString();
+            var branch = RequestedBranch(root);
             if (!string.IsNullOrEmpty(grpIntentToken) || NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken)
             {
+                if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, grpIntentToken,
+                        branch is null ? null : NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Branch(branch)) is { } otherSubject) return otherSubject;
                 if (hosts.Any(h => h.Contains(',')))
                     return Results.BadRequest(new { error = "invalid_host_name", detail = "A host name may not contain a comma." });
                 var grpAllowUnconfirmed = string.Equals(
@@ -730,14 +785,18 @@ internal static class DeployEndpoints
             var releaseId = now.ToString("yyyyMMdd_HHmmss");
             var triggeredBy = Trigger(grpIntentToken);
             var snapshotRequested = SnapshotRequested(root);
-            var members = hosts.Select(name =>
+            var members = new List<DeployGroupRunner.Member>();
+            foreach (var h in hosts.Select(name => settings.FindHost(name)!))
             {
-                var h = settings.FindHost(name)!;
+                var wanted = branch ?? h.Branch;
+                var (sourceBranch, commit, refused) = await ResolveCommitAsync(h.LocalSourcePath!, wanted, ct);
+                if (refused is not null) return refused;
                 var options = LocalDeployBackend.OptionsFor(settings, h, domain, h.Name);
-                return new DeployGroupRunner.Member(Guid.NewGuid().ToString("D"), h.Name,
+                members.Add(new DeployGroupRunner.Member(Guid.NewGuid().ToString("D"), h.Name,
                     h.LocalSourcePath!, h.LocalTargetPath!,
-                    options with { Snapshot = options.Snapshot || snapshotRequested });
-            }).ToList();
+                    options with { Snapshot = options.Snapshot || snapshotRequested, ExportCommit = wanted is null ? null : commit },
+                    sourceBranch, commit));
+            }
 
             await groups.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployGroupRow(
                 Id: groupId, Domain: domain, Hosts: members.Select(m => m.Host).ToList(),
@@ -751,7 +810,7 @@ internal static class DeployEndpoints
                 await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
                     Id: m.DeployId, Domain: domain, Host: m.Host,
                     ReleaseId: releaseId,
-                    Branch: null, CommitSha: null,
+                    Branch: m.Branch, CommitSha: m.Commit,
                     Status: "queued", IsPastPonr: false,
                     StartedAt: now, CompletedAt: null,
                     ExitCode: null, ErrorMessage: null, DurationMs: null,
@@ -1136,7 +1195,9 @@ internal static class DeployEndpoints
         } // end if (legacyHostHandlersAtBoot) — restore alias block
 
         // Deploys the site to one host. POST body:
-        //   { "host": "...", "branch": "...", "intentToken": "<id>.<nonce>.<sig>" }
+        //   { "host": "...", "branch": "...", "idempotencyKey": "...", "intentToken": "<id>.<nonce>.<sig>" }
+        // With a branch (or a host set to deploy one) the release is that branch as committed;
+        // without it the source folder is copied as it is.
         // If intentToken is provided, validator runs first (kind='deploy' enforced).
         // Answers 202 + deployId at once; LocalDeployBackend runs in the background and
         // reports each phase over SSE.
@@ -1153,9 +1214,19 @@ internal static class DeployEndpoints
             using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var root = doc.RootElement;
             var host = root.TryGetProperty("host", out var hEl) ? hEl.GetString() ?? "production" : "production";
-            var branch = root.TryGetProperty("branch", out var bEl) ? bEl.GetString() : null;
+            var branch = RequestedBranch(root);
+            var dryRun = root.TryGetProperty("dryRun", out var drEl)
+                         && drEl.ValueKind == System.Text.Json.JsonValueKind.True;
             var intentToken = root.TryGetProperty("intentToken", out var tEl) ? tEl.GetString() : null;
             var triggeredBy = Trigger(intentToken);
+
+            // Answered before the approval is looked at: the first request has already spent it.
+            var requestKey = !dryRun && root.TryGetProperty("idempotencyKey", out var ikEl)
+                             && ikEl.ValueKind == System.Text.Json.JsonValueKind.String && ikEl.GetString() is { Length: > 0 } ik
+                ? $"{domain}|{host}|{ik}".ToLowerInvariant() : null;
+            if (StartedDeploy(requestKey) is { } running)
+                return Results.Accepted($"/api/nks.wdc.deploy/sites/{domain}/deploys/{running}",
+                    new { deployId = running, status = "queued", note = "this request was already accepted" });
 
             // An approval names the site and the host, so an AI client deploys what the
             // operator configured for that host and nothing else.
@@ -1208,6 +1279,14 @@ internal static class DeployEndpoints
                 });
             }
 
+            var subject = branch is null ? null : NKS.WebDevConsole.Daemon.Mcp.IntentSubject.Branch(branch);
+            if (await NKS.WebDevConsole.Daemon.Mcp.IntentSubject.CheckAsync(ctx, intentToken, subject) is { } otherSubject)
+                return otherSubject;
+            var wantedBranch = branch ?? hostSettings?.Branch;
+            var (sourceBranch, commit, refused) = await ResolveCommitAsync(localSource, wantedBranch, ct);
+            if (refused is not null) return refused;
+            if (wantedBranch is not null) deployOptions = deployOptions with { ExportCommit = commit };
+
             // Optional MCP gate. When token provided, must be valid + confirmed
             // (or the caller passes X-Allow-Unconfirmed for CI). Plugin-extensible
             // via the kinds registry — if mcp.strict_kinds is on, only registered
@@ -1236,8 +1315,6 @@ internal static class DeployEndpoints
             // copying files, or running hooks. Operator uses this to inspect
             // what a deploy WOULD do (which hooks fire, retention impact,
             // shared symlinks to apply) before committing.
-            var dryRun = root.TryGetProperty("dryRun", out var drEl)
-                         && drEl.ValueKind == System.Text.Json.JsonValueKind.True;
             if (dryRun)
             {
                 var existingReleases = Directory.Exists(Path.Combine(localTarget!, "releases"))
@@ -1318,7 +1395,9 @@ internal static class DeployEndpoints
                     sourceLastModified,
                     lastSuccessfulDeployAt,
                     sourceUnchangedSinceLastDeploy,
-                    branch,
+                    branch = sourceBranch,
+                    commit,
+                    fromBranch = wantedBranch is not null,
                     sharedDirs = deployOptions.SharedDirs ?? ["log", "temp"],
                     sharedFiles = deployOptions.SharedFiles ?? [],
                     keepReleases = keep,
@@ -1346,10 +1425,12 @@ internal static class DeployEndpoints
                 });
             }
 
+            if (requestKey is not null && !StartedByKey.TryAdd(requestKey, (deployId, now)))
+                return Results.Conflict(new { error = "already_started", detail = "The same deploy request is being processed." });
             await runs.InsertAsync(new NKS.WebDevConsole.Core.Interfaces.DeployRunRow(
                 Id: deployId, Domain: domain, Host: host,
                 ReleaseId: releaseId,
-                Branch: branch, CommitSha: null,
+                Branch: sourceBranch, CommitSha: commit,
                 Status: "queued", IsPastPonr: false,
                 StartedAt: now, CompletedAt: null,
                 ExitCode: null, ErrorMessage: null, DurationMs: null,
@@ -1366,6 +1447,31 @@ internal static class DeployEndpoints
             _ = Task.Run(() => localBackend.RunAsync(deployId, releaseId, localSource!, localTarget!, deployOptions));
             return Results.Accepted($"/api/nks.wdc.deploy/sites/{domain}/deploys/{deployId}",
                 new { deployId, status = "queued", note = "local backend — copying files" });
+        });
+
+        // GET .../hosts/{host}/changes — what a deploy of the host would bring since the live release.
+        app.MapGet("/api/nks.wdc.deploy/sites/{domain}/hosts/{host}/changes", async (
+            string domain, string host, HttpContext ctx, IDeployRunsRepository runs, CancellationToken ct) =>
+        {
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            if (settings.FindHost(host) is not { HasLocalPaths: true } h) return Results.NotFound(new { error = "host_without_paths", host });
+            var deployed = await LiveCommitAsync(runs, domain, h.Name, h.LocalTargetPath!, ct);
+            return Results.Ok(await DeployPreflight.ChangesAsync(h.LocalSourcePath!, h.Branch, deployed, ct));
+        });
+
+        // POST .../hosts/{host}/checks — pre-deploy checks. They start the project's console, so
+        // only the user asks for them.
+        app.MapPost("/api/nks.wdc.deploy/sites/{domain}/hosts/{host}/checks", async (
+            string domain, string host, HttpContext ctx, IDeployRunsRepository runs, LocalDeployBackend localBackend, CancellationToken ct) =>
+        {
+            if (NKS.WebDevConsole.Daemon.Mcp.McpCallerContext.IsMcpToken)
+                return Results.Json(new { error = "mcp_forbidden", detail = "Checks run project code, so only the user starts them." }, statusCode: 403);
+            if (!TryLoadSettings(ctx, domain, out var settings, out var problem)) return problem;
+            if (settings.FindHost(host) is not { HasLocalPaths: true } h) return Results.NotFound(new { error = "host_without_paths", host });
+            var options = LocalDeployBackend.OptionsFor(settings, h, domain, h.Name);
+            var deployed = await LiveCommitAsync(runs, domain, h.Name, h.LocalTargetPath!, ct);
+            var checks = await DeployPreflight.RunAsync(h.LocalSourcePath!, localBackend.PhpFor(options), deployed, settings.EnvVars, ct);
+            return Results.Ok(new { checks, branch = h.Branch });
         });
 
         // The host an intent for a whole group is bound to; services/mcp-server/src/tools/deploy.ts

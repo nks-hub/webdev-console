@@ -15,7 +15,8 @@ internal sealed record DeployHostSettings(
     bool RunMigrations,
     string? HealthCheckUrl,
     int SoakSeconds,
-    bool AutoRollback)
+    bool AutoRollback,
+    string? Branch)
 {
     public bool HasLocalPaths => !string.IsNullOrWhiteSpace(LocalSourcePath) && !string.IsNullOrWhiteSpace(LocalTargetPath);
 }
@@ -107,7 +108,10 @@ internal sealed record DeploySiteSettings(
         RunMigrations: Flag(h, "runMigrations", false),
         HealthCheckUrl: Text(h, "healthCheckUrl"),
         SoakSeconds: Number(h, "soakSeconds") ?? DefaultSoakSeconds,
-        AutoRollback: Flag(h, "autoRollback", true));
+        AutoRollback: Flag(h, "autoRollback", true),
+        // Every saved host has a branch, "main" by default, so on its own it does not mean the
+        // user wants that branch instead of the folder.
+        Branch: Flag(h, "deployFromBranch", false) ? Text(h, "branch") : null);
 
     private static LocalDeployBackend.HookSpec? ParseHook(JsonElement h)
     {

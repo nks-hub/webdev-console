@@ -15,7 +15,8 @@ internal sealed class DeployGroupRunner(
     ILogger<DeployGroupRunner> logger)
 {
     internal sealed record Member(
-        string DeployId, string Host, string Source, string Target, LocalDeployBackend.Options Options);
+        string DeployId, string Host, string Source, string Target, LocalDeployBackend.Options Options,
+        string? Branch = null, string? Commit = null);
 
     /// <returns>The final phase of the group.</returns>
     public async Task<string> RunAsync(

@@ -10,7 +10,7 @@
  *
  * Intent kinds and hosts the daemon checks per route:
  *   deploy          POST /sites/{d}/deploy                  kind deploy,   host = the host (token in body)
- *   group deploy    POST /sites/{d}/groups                  kind deploy,   host = hosts[0]
+ *   group deploy    POST /sites/{d}/groups                  kind deploy_group, host = all hosts, sorted
  *   rollback        POST /sites/{d}/deploys/{id}/rollback   kind rollback, host *
  *   group rollback  POST /sites/{d}/groups/{id}/rollback    kind rollback, host *
  *   cancel          DELETE /sites/{d}/deploys/{id}          kind cancel,   host *
@@ -61,7 +61,15 @@ export const IdempotencyKeySchema = z
   .string()
   .guid()
   .optional()
-  .describe('Caller-generated UUID sent with the deploy request, for correlating retries.')
+  .describe('Caller-generated UUID. A repeated call with the same key returns the first deploy instead of starting another.')
+
+const BranchSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .optional()
+  .describe('Git branch to deploy, as committed. Without it the host\'s own setting decides (normally the source folder as it is).')
 
 function intentTokenSchema(howToMint: string) {
   return z
@@ -100,13 +108,14 @@ export function deployIntentFor(
   return { kind: op.kind, host }
 }
 
-/** The deploy, group or snapshot an approval is bound to; none for a new deploy, which names its host. */
+/** The deploy, group, snapshot or branch an approval is bound to; none for a deploy of what the host is set to. */
 export function deploySubjectFor(
   operation: DeployIntentOperation,
   deployId: string | undefined,
   groupId: string | undefined,
+  branch?: string,
 ): string | undefined {
-  if (operation === 'deploy' || operation === 'group') return undefined
+  if (operation === 'deploy' || operation === 'group') return branch ? `branch:${branch}` : undefined
   if (operation === 'rollback' && groupId) return `group:${groupId}`
   if (!deployId) throw new Error(`deployId${operation === 'rollback' ? ' or groupId' : ''} is required to mint a ${operation} intent.`)
   return operation === 'restore' ? `snapshot:${deployId}` : `deploy:${deployId}`
@@ -117,6 +126,7 @@ const ANNOTATIONS_READ = { readOnlyHint: true, destructiveHint: false, idempoten
 interface DeploySettingsHost {
   name?: string
   branch?: string
+  deployFromBranch?: boolean
   sshHost?: string
   sshUser?: string
   sshPort?: number
@@ -148,8 +158,10 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         description:
           'List the deploy hosts configured for a site in its deploy settings.\n\n' +
           'Args:\n  domain: Local domain like "myapp.loc".\n\n' +
-          'Returns: { domain, configured, count, hosts: [{ name, branch, sshHost, sshUser, sshPort, remotePath, ' +
-          'localSourcePath, localTargetPath, healthCheckUrl, soakSeconds }] }. configured is false when no ' +
+          'Returns: { domain, configured, count, hosts: [{ name, deploysBranch, sshHost, sshUser, sshPort, remotePath, ' +
+          'localSourcePath, localTargetPath, healthCheckUrl, soakSeconds }] }. deploysBranch is the git branch ' +
+          'the host deploys, or null when it deploys the source folder as it is. A host without both local ' +
+          'paths cannot be deployed to. configured is false when no ' +
           'deploy settings were saved for the site yet (configure hosts in WDC → site → Deploy).\n\n' +
           'The deploy settings file also holds hooks, notification webhooks and env vars, so reading it needs ' +
           'the "Deploy configuration" capability enabled in WDC → Settings → AI clients (MCP).',
@@ -173,7 +185,7 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
             .filter(h => typeof h.name === 'string' && h.name)
             .map(h => ({
               name: h.name,
-              branch: h.branch,
+              deploysBranch: h.deployFromBranch ? h.branch ?? null : null,
               sshHost: h.sshHost,
               sshUser: h.sshUser,
               sshPort: h.sshPort,
@@ -358,6 +370,7 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           '  hosts: Every host of the group; required for operation=group, ignored otherwise.\n' +
           '  deployId: The deploy to roll back or cancel, or the snapshot id to restore; required for those operations.\n' +
           '  groupId: The deploy group to roll back, instead of deployId.\n' +
+          '  branch: For operation=deploy or group: the git branch you will pass to the deploy tool. The approval is for that branch only.\n' +
           '  ttlSeconds: TTL (60-3600, default 900).\n\n' +
           'Returns: { intentId, intentToken, expiresAt, kind, host, next } and a warning if the approval ' +
           'banner could not be shown. status ready with autoApproved: true means a trust grant the user created ' +
@@ -369,23 +382,24 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           hosts: GroupHostsSchema.optional(),
           deployId: DeployIdSchema.optional(),
           groupId: GroupIdSchema.optional(),
+          branch: BranchSchema,
           ttlSeconds: z.number().int().min(60).max(3600).default(900),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
-      async ({ domain, operation, host, hosts, deployId, groupId, ttlSeconds }) =>
+      async ({ domain, operation, host, hosts, deployId, groupId, branch, ttlSeconds }) =>
         // Intents live on the daemon (cross-plugin), not under the deploy
         // prefix. After creation a confirm-request makes the WDC app show
         // the Approve banner.
         safe(async () => {
           const intent = deployIntentFor(operation, host, hosts)
-          const subject = deploySubjectFor(operation, deployId, groupId)
+          const subject = deploySubjectFor(operation, deployId, groupId, branch)
           const created = await daemonClient.post<{ intentId: string; intentToken: string; expiresAt: string }>(
             '/api/mcp/intents',
             { domain, host: intent.host, kind: intent.kind, expiresIn: ttlSeconds, ...(subject ? { subject } : {}) },
           )
           const what = operation === 'deploy' || operation === 'group'
-            ? `deploy ${domain} → ${intent.host}`
+            ? `deploy ${branch ? `branch ${branch} of ` : ''}${domain} → ${intent.host}`
             : `${DEPLOY_INTENT_OPERATIONS[operation].describe} ${domain}`
           const result = { ...created, kind: intent.kind, domain, host: intent.host }
           let banner: unknown
@@ -438,12 +452,12 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           'the last successful deploy. Nothing is copied and no deploy run is recorded.\n\n' +
           'The daemon checks the deploy intent before the dry run and uses it up, so the real deploy needs ' +
           'a second approval.\n\n' +
-          'Args:\n  domain: Site domain.\n  host: Target host.\n  branch: Optional branch.\n' +
+          'Args:\n  domain: Site domain.\n  host: Target host.\n  branch: Optional branch, the one the intent was made for.\n' +
           '  intentToken: Approved intent from wdc_deploy_create_intent(operation: deploy, host).',
         inputSchema: {
           domain: DomainSchema,
           host: HostSchema,
-          branch: z.string().max(255).optional().describe('Optional git branch.'),
+          branch: BranchSchema,
           intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "deploy", host).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -471,13 +485,13 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           'Args:\n' +
           '  domain: Site domain.\n' +
           '  host: Target host from the deploy settings.\n' +
-          '  branch: Optional branch override.\n' +
+          '  branch: Optional git branch to deploy instead of what the host is set to; the intent must name it too.\n' +
           '  intentToken: Approved deploy intent for this host.\n' +
-          '  idempotencyKey: Optional UUID for correlating retries.',
+          '  idempotencyKey: Optional UUID; repeat it when you retry a call that got no answer, so nothing is deployed twice.',
         inputSchema: {
           domain: DomainSchema,
           host: HostSchema,
-          branch: z.string().max(255).optional().describe('Optional git branch to deploy.'),
+          branch: BranchSchema,
           intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "deploy", host).'),
           idempotencyKey: IdempotencyKeySchema,
         },
@@ -491,7 +505,7 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
             {
               host,
               ...(branch ? { branch } : {}),
-              idempotencyKey: idempotencyKey ?? randomUuid(),
+              ...(idempotencyKey ? { idempotencyKey } : {}),
               intentToken,
             },
             { 'X-Intent-Token': intentToken },
@@ -566,20 +580,22 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
           'Args:\n' +
           '  domain: Site domain.\n' +
           '  hosts: 2-20 host names from the deploy settings.\n' +
+          '  branch: Optional git branch to deploy to all of them; the intent must name it too.\n' +
           '  intentToken: Approved group intent for exactly these hosts.\n\n' +
           'Returns: { groupId, hostCount }. Follow it with wdc_deploy_group_status.',
         inputSchema: {
           domain: DomainSchema,
           hosts: GroupHostsSchema,
+          branch: BranchSchema,
           intentToken: intentTokenSchema('Mint it with wdc_deploy_create_intent(operation: "group", hosts).'),
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },
-      async ({ domain, hosts, intentToken }) =>
+      async ({ domain, hosts, branch, intentToken }) =>
         safe(() =>
           daemonClient.post(
             `${PREFIX}/sites/${encodeURIComponent(domain)}/groups`,
-            { hosts },
+            { hosts, ...(branch ? { branch } : {}) },
             { 'X-Intent-Token': intentToken },
           ),
         ),
@@ -640,16 +656,4 @@ export function registerDeployTools(server: McpServer, opts: RegisterOptions): v
         ),
     )
   }
-}
-
-/** Polyfill for crypto.randomUUID on older Node runtimes. */
-function randomUuid(): string {
-  const c = (globalThis as unknown as { crypto?: { randomUUID?: () => string } }).crypto
-  if (c?.randomUUID) return c.randomUUID()
-  // RFC4122 v4 fallback
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c2) => {
-    const r = (Math.random() * 16) | 0
-    const v = c2 === 'x' ? r : (r & 0x3) | 0x8
-    return v.toString(16)
-  })
 }

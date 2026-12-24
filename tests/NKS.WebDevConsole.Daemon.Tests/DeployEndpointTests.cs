@@ -87,6 +87,10 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
         _client.Dispose();
         await _app.DisposeAsync();
         SqliteConnection.ClearAllPools();
+        // Git keeps its objects read-only and Windows does not delete such files.
+        foreach (var file in new DirectoryInfo(_temp).EnumerateFiles("*",
+                     new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+            if (file.IsReadOnly) file.IsReadOnly = false;
         try { Directory.Delete(_temp, recursive: true); } catch (IOException) { }
     }
 
@@ -117,13 +121,18 @@ public abstract class DeployEndpointTestBase : IAsyncLifetime
             advanced = advanced ?? new { }, notifications = notifications ?? new { },
         }));
 
-    private protected async Task<RunView> DeployVersion(string version, bool expectSuccess = true, string host = "production")
+    private protected async Task<RunView> DeployVersion(string version, bool expectSuccess = true, string host = "production",
+        string? branch = null)
     {
         Write("version.txt", version);
         await NextReleaseId();
-        var (status, body) = await Post($"{Api}/deploy", new { host });
+        var (status, body) = await Post($"{Api}/deploy", new { host, branch });
         Assert.Equal(HttpStatusCode.Accepted, status);
-        var id = body.GetProperty("deployId").GetString()!;
+        return await Finished(body.GetProperty("deployId").GetString()!, expectSuccess);
+    }
+
+    private protected async Task<RunView> Finished(string id, bool expectSuccess = true)
+    {
         for (var i = 0; i < 300; i++)
         {
             var run = await Run(id);
@@ -396,6 +405,231 @@ public sealed class DeployRunEndpointTests : DeployEndpointTestBase
         var mail = await smtp.Message.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Contains("RCPT TO:<dev@example.com>", mail, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("deploy FAILED on production", mail);
+    }
+}
+
+/// <summary>Deploys of a git branch, and what the daemon says about the repository before one.</summary>
+public sealed class DeployGitEndpointTests : DeployEndpointTestBase
+{
+    private string Git(params string[] arguments)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", .. arguments])
+        {
+            WorkingDirectory = Source, RedirectStandardOutput = true, UseShellExecute = false,
+        };
+        using var git = System.Diagnostics.Process.Start(psi)!;
+        var output = git.StandardOutput.ReadToEnd().Trim();
+        git.WaitForExit();
+        Assert.Equal(0, git.ExitCode);
+        return output;
+    }
+
+    /// <summary>main holds version "main", release holds "release"; main is checked out.</summary>
+    private void CreateRepository(string file = "version.txt")
+    {
+        Git("init", "--quiet", "--initial-branch=main");
+        Commit("release", file, "initial");
+        Git("branch", "release");
+        Commit("main", file, "second");
+    }
+
+    private void Commit(string content, string file, string message)
+    {
+        Write(file, content);
+        Git("add", "-A");
+        Git("commit", "--quiet", "-m", message);
+    }
+
+    [Fact]
+    public async Task Branch_IsDeployedAsCommitted_AndTheSourceStaysUntouched()
+    {
+        SaveSettings([Host("production")]);
+        CreateRepository();
+
+        var run = await DeployVersion("not committed", branch: "release");
+
+        Assert.Equal("release", File.ReadAllText(Live("production", "version.txt")));
+        Assert.Equal("not committed", File.ReadAllText(Path.Combine(Source, "version.txt")));
+        Assert.Equal("main", Git("symbolic-ref", "--short", "HEAD"));
+        Assert.Equal("M version.txt", Git("status", "--porcelain"));
+        var entry = (await Get($"{Api}/history")).GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("deployId").GetString() == run.Id);
+        Assert.Equal("release", entry.GetProperty("branch").GetString());
+        Assert.Equal(Git("rev-parse", "release"), entry.GetProperty("commitSha").GetString());
+    }
+
+    [Fact]
+    public async Task HostSetToABranch_DeploysIt_AndWithoutOneTheFolderAsItIs()
+    {
+        SaveSettings([Host("production", ("branch", "release")), Host("staging", ("branch", "release"), ("deployFromBranch", true))]);
+        CreateRepository();
+
+        await DeployVersion("not committed");
+        await DeployVersion("not committed", host: "staging");
+
+        Assert.Equal("not committed", File.ReadAllText(Live("production", "version.txt")));
+        Assert.Equal("release", File.ReadAllText(Live("staging", "version.txt")));
+    }
+
+    [Fact]
+    public async Task Group_DeploysTheRequestedBranchEverywhere()
+    {
+        SaveSettings([Host("production"), Host("staging")]);
+        CreateRepository();
+
+        var (status, _) = await Post($"{Api}/groups", new { hosts = new[] { "production", "staging" }, branch = "release" });
+        Assert.Equal(HttpStatusCode.OK, status);
+        for (var i = 0; i < 300 && _events.Of("deploy:group-complete").Count == 0; i++) await Task.Delay(100);
+
+        foreach (var host in new[] { "production", "staging" })
+            Assert.Equal("release", File.ReadAllText(Live(host, "version.txt")));
+    }
+
+    [Fact]
+    public async Task ProjectInASubfolderOfTheRepository_IsDeployedWithoutTheRest()
+    {
+        CreateRepository("app/version.txt");
+        var host = Host("production");
+        host["localSourcePath"] = Path.Combine(Source, "app");
+        SaveSettings([host]);
+
+        await DeployVersion("x", branch: "release");
+
+        Assert.Equal("release", File.ReadAllText(Live("production", "version.txt")));
+        Assert.False(Directory.Exists(Live("production", "app")));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("--upload-pack=x")]
+    public async Task UnknownBranch_IsRefused_BeforeUsingTheApproval(string branch)
+    {
+        SaveSettings([Host("production")]);
+        CreateRepository();
+
+        var (status, body) = await PostAsAgent($"{Api}/deploy", new { host = "production", branch });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "branch_not_found"), (status, body.GetProperty("error").GetString()));
+        Assert.Empty(_validator.Invocations);
+    }
+
+    [Fact]
+    public async Task Branch_OfAFolderWithoutGit_IsRefused()
+    {
+        SaveSettings([Host("production")]);
+        var (status, body) = await Post($"{Api}/deploy", new { host = "production", branch = "main" });
+        Assert.Equal((HttpStatusCode.BadRequest, "not_a_git_repository"), (status, body.GetProperty("error").GetString()));
+    }
+
+    [Fact]
+    public async Task BranchWithoutVendor_DoesNotGoLive()
+    {
+        SaveSettings([Host("production")]);
+        Write(".gitignore", "vendor/");
+        CreateRepository();
+        Write("vendor/autoload.php", "<?php");
+        await DeployVersion("folder");
+
+        var run = await DeployVersion("x", expectSuccess: false, branch: "release");
+
+        Assert.Contains("composer install", run.Error);
+        Assert.Equal("folder", File.ReadAllText(Live("production", "version.txt")));
+    }
+
+    [Fact]
+    public async Task ApprovalOfOneBranch_CannotBeSpentOnAnother()
+    {
+        SaveSettings([Host("production")]);
+        CreateRepository();
+        using (var conn = _app.Services.GetRequiredService<Database>().CreateConnection())
+            foreach (var (id, subject) in new[] { ("release", "branch:release"), ("plain", null) })
+                conn.Execute("INSERT INTO deploy_intents (id, domain, host, kind, nonce, expires_at, hmac_signature, subject) " +
+                             "VALUES (@id, @domain, 'production', 'deploy', @id, '2030-01-01', 's', @subject)", new { id, domain = _domain, subject });
+
+        async Task<string> Try(string id, string? branch)
+        {
+            var (status, body) = await PostAsAgent($"{Api}/deploy",
+                new { host = "production", branch, dryRun = true, intentToken = $"{id}.n.s" }, $"{id}.n.s");
+            return status == HttpStatusCode.OK ? "ok" : body.GetProperty("reason").GetString()!;
+        }
+
+        Assert.Equal("subject_mismatch", await Try("release", "main"));
+        Assert.Equal("subject_mismatch", await Try("release", null));
+        Assert.Equal("subject_mismatch", await Try("plain", "release"));
+        Assert.Equal("ok", await Try("release", "release"));
+        Assert.Equal("ok", await Try("plain", null));
+    }
+
+    [Fact]
+    public async Task RepeatedRequest_WithTheSameKey_StartsOneDeploy()
+    {
+        SaveSettings([Host("production")]);
+        Write("version.txt", "one");
+        var request = new { host = "production", idempotencyKey = Guid.NewGuid() };
+
+        var (_, first) = await Post($"{Api}/deploy", request);
+        var (status, second) = await Post($"{Api}/deploy", request);
+
+        Assert.Equal(HttpStatusCode.Accepted, status);
+        Assert.Equal(first.GetProperty("deployId").GetString(), second.GetProperty("deployId").GetString());
+        await Finished(first.GetProperty("deployId").GetString()!);
+        Assert.Equal(1, (await Get($"{Api}/history")).GetProperty("count").GetInt32());
+    }
+
+    [Fact]
+    public async Task Changes_AreCountedFromTheLiveRelease()
+    {
+        SaveSettings([Host("production")]);
+        var path = $"{Api}/hosts/production/changes";
+        Assert.Equal("no_git", (await Get(path)).GetProperty("reason").GetString());
+        CreateRepository();
+        Assert.Equal("nothing_to_compare", (await Get(path)).GetProperty("reason").GetString());
+
+        Git("checkout", "--quiet", "release");
+        await DeployVersion("release");
+        Git("checkout", "--quiet", "main");
+        await DeployVersion("main");
+        await Post($"{Api}/rollback-to", new { host = "production", releaseId = ReleaseIds("production")[0] });
+        Commit("{}", "composer.lock", "lock");
+        Write("new.php", "<?php");
+
+        var changes = await Get(path);
+
+        Assert.True(changes.GetProperty("known").GetBoolean());
+        Assert.Equal(["lock", "second"], changes.GetProperty("commits").EnumerateArray().Select(c => c.GetProperty("message").GetString()));
+        Assert.Equal((2, 1, 1), (changes.GetProperty("filesAdded").GetInt32(), changes.GetProperty("filesModified").GetInt32(),
+            changes.GetProperty("uncommitted").GetInt32()));
+        Assert.True(changes.GetProperty("composerLockChanged").GetBoolean());
+    }
+
+    private string[] ReleaseIds(string host) =>
+        [.. Directory.GetDirectories(Path.Combine(Target(host), "releases")).Select(d => Path.GetFileName(d)!).Order(StringComparer.Ordinal)];
+
+    [Fact]
+    public async Task Checks_ReportWhatTheyFound_AndAreNotForAgents()
+    {
+        SaveSettings([Host("production")]);
+        CreateRepository();
+        Write("vite.config.js", "");
+        Write("www/manifest.json", """{ "name": "App", "icons": [] }""");
+
+        async Task<Dictionary<string, string>> Codes()
+        {
+            var (status, body) = await Post($"{Api}/hosts/production/checks");
+            Assert.Equal(HttpStatusCode.OK, status);
+            return body.GetProperty("checks").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!, c => c.GetProperty("code").GetString()!);
+        }
+
+        var codes = await Codes();
+        Assert.Equal(("git_dirty", "lint_nothing", "console_none", "schema_none", "manifest_missing"),
+            (codes["git_status"], codes["php_lint"], codes["di_container"], codes["schema_validate"], codes["manifest_check"]));
+
+        Write("www/build/.vite/manifest.json", """{ "src/main.js": { "file": "assets/main.js" } }""");
+        Git("add", "-A");
+        Git("commit", "--quiet", "-m", "built");
+        codes = await Codes();
+        Assert.Equal(("git_clean", "manifest_ok"), (codes["git_status"], codes["manifest_check"]));
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsAgent($"{Api}/hosts/production/checks", new { })).Status);
     }
 }
 

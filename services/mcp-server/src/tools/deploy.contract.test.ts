@@ -17,7 +17,7 @@ import { recorder, type RecordedCall } from '../testing/recorder.js'
 import { fakeServer, resultBody } from '../testing/fakeServer.js'
 import { DAEMON_SRC, matchRoute } from '../testing/daemonRoutes.js'
 import { CONFIRMABLE_OPERATIONS, intentFor } from './confirmation.js'
-import { IdempotencyKeySchema, deployIntentFor, registerDeployTools } from './deploy.js'
+import { IdempotencyKeySchema, deployIntentFor, deploySubjectFor, registerDeployTools } from './deploy.js'
 
 const P = '/api/nks.wdc.deploy/sites/shop.loc'
 const DEPLOY = '11111111-1111-4111-8111-111111111111'
@@ -181,13 +181,13 @@ describe('deploy tool results', () => {
 
   it('wdc_deploy_list_targets returns host fields only', async () => {
     recorder.reset(() => ({
-      hosts: [{ name: 'production', branch: 'main', sshHost: 'web', localTargetPath: '/srv/shop' }, { sshHost: 'nameless' }],
+      hosts: [{ name: 'production', branch: 'main', deployFromBranch: true, sshHost: 'web', localTargetPath: '/srv/shop' }, { sshHost: 'nameless' }],
       notifications: { slackWebhook: 'https://hooks.slack.com/secret' },
       advanced: { envVars: { DB_PASSWORD: 'x' } },
     }))
     const body = resultBody(await tools().call('wdc_deploy_list_targets', { domain: 'shop.loc' })) as Record<string, unknown>
     expect(body).toMatchObject({ domain: 'shop.loc', configured: true, count: 1 })
-    expect(body.hosts).toEqual([expect.objectContaining({ name: 'production', branch: 'main', localTargetPath: '/srv/shop' })])
+    expect(body.hosts).toEqual([expect.objectContaining({ name: 'production', deploysBranch: 'main', localTargetPath: '/srv/shop' })])
     expect(JSON.stringify(body)).not.toContain('secret')
     expect(JSON.stringify(body)).not.toContain('DB_PASSWORD')
   })
@@ -326,6 +326,14 @@ describe('scopes', () => {
   it('registers no write tools in read-only mode', () => {
     const t = tools({ readonly: true, deployScopes: ['*'] }).tools
     expect([...t.values()].every(x => x.config.annotations?.readOnlyHint)).toBe(true)
+  })
+})
+
+describe('branch', () => {
+  it('is what an approval of a deploy is bound to', () => {
+    expect(deploySubjectFor('deploy', undefined, undefined, 'develop')).toBe('branch:develop')
+    expect(deploySubjectFor('group', undefined, undefined, 'develop')).toBe('branch:develop')
+    expect(deploySubjectFor('deploy', undefined, undefined)).toBeUndefined()
   })
 })
 
