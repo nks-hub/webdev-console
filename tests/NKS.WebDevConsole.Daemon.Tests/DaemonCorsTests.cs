@@ -35,7 +35,9 @@ public class DaemonCorsTests
         if (withErrorHandler)
         {
             Assert.Equal("app://nks-wdc", Assert.Single(origins!));
-            Assert.Contains("No process is associated", await res.Content.ReadAsStringAsync());
+            // The renderer shows the "error" field first.
+            using var body = System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.StartsWith("No process is associated", body.RootElement.GetProperty("error").GetString());
         }
     }
 

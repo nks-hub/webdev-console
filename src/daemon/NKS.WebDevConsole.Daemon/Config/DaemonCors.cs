@@ -41,7 +41,7 @@ public static class DaemonCors
             ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Unhandled")
                 .LogError(ex, "Unhandled error on {Method} {Path}", ctx.Request.Method, ctx.Request.Path);
             ctx.Response.StatusCode = ex is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status500InternalServerError;
-            await ctx.Response.WriteAsJsonAsync(new { error = "internal_error", detail = ex.Message });
+            await ctx.Response.WriteAsJsonAsync(new { error = ex.Message, code = "internal_error" });
         }
     });
 }
