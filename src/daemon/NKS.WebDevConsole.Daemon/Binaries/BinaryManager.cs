@@ -374,6 +374,8 @@ public sealed class BinaryManager
             .Select(f => OperatingSystem.IsWindows() ? Path.GetFileNameWithoutExtension(f) : Path.GetFileName(f))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        // The system reports a process by its real path, on macOS /private/var for /var.
+        var realDir = NKS.WebDevConsole.Daemon.Mcp.McpSiteFolderGuard.TryRealPath(dir) ?? dir;
         string? found = null;
         foreach (var process in System.Diagnostics.Process.GetProcesses())
         {
@@ -384,7 +386,8 @@ public sealed class BinaryManager
                 {
                     if (names.Contains(process.ProcessName)
                         && process.MainModule?.FileName is { } exe
-                        && NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(dir, exe))
+                        && (NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(dir, exe)
+                            || NKS.WebDevConsole.Daemon.Config.PathContainment.IsUnder(realDir, exe)))
                         found = process.ProcessName;
                 }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)

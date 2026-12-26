@@ -105,7 +105,8 @@ public sealed class McpSiteFolderGuard
     private static bool Same(string a, string b) =>
         string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), PathComparison);
 
-    private static string? TryRealPath(string path)
+    /// <summary>Full path with links resolved, or null when it cannot be read.</summary>
+    internal static string? TryRealPath(string path)
     {
         try { return RealPath(path, depth: 0); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }

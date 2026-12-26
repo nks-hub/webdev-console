@@ -13,7 +13,9 @@ namespace NKS.WebDevConsole.Daemon.Tests;
 /// <summary>Which folders an AI client may publish as a site, on real folders and links.</summary>
 public sealed class McpSiteFolderGuardTests : IDisposable
 {
-    private readonly string _base = Path.Combine(Path.GetTempPath(), "wdc-guard-" + Guid.NewGuid().ToString("N")[..8]);
+    // The guard names real folders, and the temp folder of macOS is behind the /var link.
+    private readonly string _base = (OperatingSystem.IsMacOS() ? "/private" : "")
+        + Path.Combine(Path.GetTempPath(), "wdc-guard-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly McpSiteFolderGuard _guard;
 
     private string Home => Path.Combine(_base, "home");
