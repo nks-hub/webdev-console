@@ -52,7 +52,9 @@ public sealed class SitePhpIniWriter
         if (site.PhpSettings is null)
         {
             // The vhost uses this file whenever it exists.
-            File.Delete(Path.Combine(_sitesPhpRoot, site.Domain, "php.ini"));
+            var unused = Path.Combine(_sitesPhpRoot, site.Domain, "php.ini");
+            // File.Delete throws when the folder is missing, and a new site has none yet.
+            if (File.Exists(unused)) File.Delete(unused);
             return null;
         }
         if (string.IsNullOrEmpty(site.PhpVersion) || site.PhpVersion == "none") return null;

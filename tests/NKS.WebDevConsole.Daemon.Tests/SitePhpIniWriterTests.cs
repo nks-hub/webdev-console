@@ -48,6 +48,13 @@ public sealed class SitePhpIniWriterTests : IDisposable
             $"<VirtualHost *:80>\n    ServerName {Domain}\n{directives}</VirtualHost>\n");
 
     [Fact]
+    public void Write_NewSiteWithoutOverrides_NeedsNoFolder()
+    {
+        Assert.False(Directory.Exists(IniDir()));
+        Assert.Null(_writer.Write(Php()));
+    }
+
+    [Fact]
     public void WriteSiteLog_PhpSite_WritesAScanDirIniWithTheSiteLog()
     {
         var file = _writer.WriteSiteLog(Php());
