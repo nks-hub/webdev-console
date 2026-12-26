@@ -67,7 +67,9 @@ public sealed class BinaryManagerInstallTests : IDisposable
     {
         var dir = _bm.GetInstallPath("apache", _version);
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-        foreach (var file in Directory.GetFiles(Path.Combine(_bm.Root, ".cache"), "mod_fcgid*")) File.Delete(file);
+        var cache = Path.Combine(_bm.Root, ".cache");
+        if (!Directory.Exists(cache)) return;
+        foreach (var file in Directory.GetFiles(cache, "mod_fcgid*")) File.Delete(file);
     }
 
     private string Module => Path.Combine(_bm.GetInstallPath("apache", _version), "modules", "mod_fcgid.so");
