@@ -611,8 +611,9 @@ const BUSY_DAEMON_WAIT_MS = 30_000
 function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
   return new Promise((resolve) => {
-    const t = setTimeout(() => resolve(false), timeoutMs)
-    child.once('exit', () => { clearTimeout(t); resolve(true) })
+    const onExit = () => { clearTimeout(t); resolve(true) }
+    const t = setTimeout(() => { child.off('exit', onExit); resolve(false) }, timeoutMs)
+    child.once('exit', onExit)
   })
 }
 
