@@ -91,8 +91,9 @@ public sealed class WebSocketLogStreamer : IDisposable
             {
                 try
                 {
-                    await socket.CloseAsync(
-                        WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+                    // CloseAsync waits for the client's answer, which may never come.
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", limit.Token);
                 }
                 catch { /* best-effort close */ }
             }

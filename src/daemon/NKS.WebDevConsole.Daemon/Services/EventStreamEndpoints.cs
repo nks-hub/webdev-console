@@ -65,7 +65,8 @@ internal static class EventStreamEndpoints
             }
 
             // Stream new lines as they arrive
-            await streamer.StreamAsync(id, ws, ctx.RequestAborted, history.Position);
+            using var end = UntilClosedOrShutdown(ctx);
+            await streamer.StreamAsync(id, ws, end.Token, history.Position);
         });
 
         // SSE endpoint
@@ -77,10 +78,10 @@ internal static class EventStreamEndpoints
 
             var clientId = await sse.ConnectClientAsync(ctx.Response, ctx.RequestAborted);
 
-            // Keep connection alive until client disconnects
+            using var end = UntilClosedOrShutdown(ctx);
             try
             {
-                await Task.Delay(Timeout.Infinite, ctx.RequestAborted);
+                await Task.Delay(Timeout.Infinite, end.Token);
             }
             catch (TaskCanceledException) { }
             finally
@@ -89,4 +90,12 @@ internal static class EventStreamEndpoints
             }
         });
     }
+
+    /// <summary>
+    /// Cancelled when the client leaves or the daemon stops. The server waits 30 s for open
+    /// connections, so a stream that ignored the stop would hold the daemon for all of it.
+    /// </summary>
+    private static CancellationTokenSource UntilClosedOrShutdown(HttpContext ctx) =>
+        CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted,
+            ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
 }
