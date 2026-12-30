@@ -39,7 +39,7 @@
 | Tool     | Version | Notes                                                |
 | -------- | ------- | ---------------------------------------------------- |
 | .NET SDK | 9.0+    | macOS: `brew install dotnet@9`                       |
-| Node.js  | 20 LTS+ | Tested with 22 (CI) and 23.x                         |
+| Node.js  | 22.12+  | Minimum for Electron 44; CI uses 22 and 24           |
 | Git      | any     |                                                      |
 
 ## Installation
@@ -76,6 +76,8 @@ Output lands in `src/frontend/release/`.
 ## Quick Start
 
 Download the installer for your system from [GitHub Releases](https://github.com/nks-hub/webdev-console/releases) (file names are listed under [Installation](#installation)) and start the app. On Windows it asks for administrator rights once, at launch.
+
+On first launch a setup wizard lets you install Apache, PHP, MySQL and mkcert. The site below needs Apache, PHP 8.3 and mkcert.
 
 Create your first site (with the app running, see [CLI](#cli) for installing `wdc`):
 
@@ -221,7 +223,7 @@ webdev-console/
 │   │   ├── NKS.WebDevConsole.Core           # shared services + models
 │   │   ├── NKS.WebDevConsole.Cli            # `wdc` CLI (System.CommandLine)
 │   │   └── NKS.WebDevConsole.Plugin.SDK     # plugin contract
-│   └── frontend/                            # Electron 44 + Vue 3 + Element Plus + Tailwind v4
+│   └── frontend/                            # Electron 44 + Vue 3 + Element Plus
 ├── services/
 │   └── mcp-server/                          # TypeScript stdio MCP server (108 tools)
 ├── tests/                                   # xUnit tests (Daemon + Core)
@@ -236,7 +238,7 @@ NKS WebDev Console ships as four co-operating public repositories:
 | Repo | Purpose |
 |------|---------|
 | [`nks-hub/webdev-console`](https://github.com/nks-hub/webdev-console) | This repo: daemon, CLI, Electron frontend, Plugin SDK |
-| [`nks-hub/webdev-console-plugins`](https://github.com/nks-hub/webdev-console-plugins) | 13 official plugins (Apache, PHP, MySQL, …) |
+| [`nks-hub/webdev-console-plugins`](https://github.com/nks-hub/webdev-console-plugins) | 16 official plugins (Apache, PHP, MySQL, …) |
 | [`nks-hub/webdev-console-binaries`](https://github.com/nks-hub/webdev-console-binaries) | Versioned runtime binaries (PHP, Apache, Nginx, Caddy, …) |
 | [`nks-hub/wdc-catalog-api`](https://github.com/nks-hub/wdc-catalog-api) | FastAPI catalog + config-sync service |
 
@@ -261,8 +263,8 @@ On Windows, `run.cmd` from the repo root does both (supports `--no-build`, `--da
 ### Tests
 
 ```bash
-dotnet test WebDevConsole.sln                  # daemon + core
-cd services/mcp-server && node e2e-test.mjs    # MCP smoke tests (27 assertions)
+dotnet test WebDevConsole.sln                        # daemon + core
+cd services/mcp-server && npm ci && npm test         # MCP server (vitest)
 ```
 
 ### Cutting a release
